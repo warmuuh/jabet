@@ -147,13 +147,15 @@ expires; on a graceful shutdown (`runtime.close()`) the leases are released righ
 
 ```java
 JabetRuntime runtime = JabetRuntime.builder(services)
-    .persistence(runStore, codec)     // e.g. Postgres + JSON; in-memory + Java serialization in core
+    .persistence(runStore, new JacksonCodec())   // jabet-jackson; or JavaSerializationCodec in core
     .owner(podName)
     .build()
     .register("incident-investigation", tree, Incident.class);
 ```
 
-Every pod must register the same trees under the same names. Async tasks are described by data
+Task values are encoded with their class name; generic type arguments are lost, so use records or
+simple types as task inputs and results (not `List<MyRecord>`). Every pod must register the same
+trees under the same names. Async tasks are described by data
 (run, tree name, node ID, input), so a distributed executor can run them on any pod: the worker
 finds the work function in its own copy of the tree. Task inputs, results and the blackboard must
 be encodable by the codec.
@@ -190,8 +192,8 @@ state of the whole tree so the next tick starts fresh.
      takeover of runs with expired leases, hand-over on shutdown; in-memory store and
      Java-serialization codec in the core; contract tests every backend must pass
    - ~~Tasks described by data~~ (done): `TaskRequest` + `TaskWorkResolver`, so any pod can run them
-   - `jabet-jackson`: JSON codec (Jackson 3) for `TreeState` (polymorphic `NodeMemory`), blackboard
-     and task values
+   - ~~`jabet-jackson`~~ (done): `JacksonCodec` (Jackson 3) for `TreeState` (node memory with class
+     names, so custom memory types work), blackboard and task values
    - `TaskExecutor`: submit / poll / cancel by `taskId`, executable on any pod
    - Run ownership via leases (one pod ticks a run at a time; another pod takes over if it dies)
    - Wake-up events: task finished, task cancelled, external event, all routed to whichever pod owns the run

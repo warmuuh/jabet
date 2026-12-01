@@ -39,6 +39,9 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 
 - `jabet-core` – engine, builder, SPIs, in-memory runtime. **No runtime dependencies.** Also
   publishes a test-jar with test helpers and SPI contract tests for backend modules.
+- `jabet-jackson` – `JacksonCodec` (Jackson 3, `tools.jackson`; annotations are still in
+  `com.fasterxml.jackson.annotation`). Node memory gets an `@type` class name via a mixin, task
+  values an envelope `{type, value}`; decoding loads named classes, so stored data must be trusted.
 
 `jabet-core/src/main/java/com/github/warmuuh/jabet/`
 
