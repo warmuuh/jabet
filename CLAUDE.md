@@ -65,10 +65,11 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   `JabetSequence`, `JabetSelector`, `JabetParallel`, `JabetReactiveSequence`, `JabetReactiveSelector`; decorators (sealed base `JabetDecorator`) `JabetInverter`, `JabetForceSuccess`,
   `JabetForceFailure`, `JabetOnce`, `JabetRetry`, `JabetRepeat`, `JabetTimeout`, `JabetCooldown`.
   `TreeState` carries the run's `RunId`, the tree name and a transient wake-up request for the tick
-  loop. `JabetAsyncAction.execute(input)` is what workers call, also on other pods.
+  loop, plus the run's event inbox (`addEvent`, `takeEvent`). `JabetAsyncAction.execute(input)` is
+  what workers call, also on other pods. `JabetAwaitEvent` consumes events from the inbox.
 - `spi/` – interfaces for pluggable infrastructure: `TaskExecutor` (+ `TaskRequest`, `TaskId`,
-  `TaskStatus`, `TaskCompletionListener`, `TaskWorkResolver`), `RunStore` (+ `StoredRun`,
-  `RunStatus`), `JabetCodec`.
+  `TaskStatus`, `TaskCompletionListener`, `TaskWorkResolver`, `TaskContext`), `RunStore` (+
+  `StoredRun`, `RunStatus`, `StoredEvent`, `RunEventListener`), `JabetCodec`.
 - `runtime/` – `JabetRuntime` / `JabetRun` (named tree registry, event-driven tick loop with one
   virtual thread per run, mailbox for `update`/`wakeUp`, optional persistence with leases and
   recovery) and dependency-free SPI implementations: `InMemoryTaskExecutor`, `InMemoryRunStore`,
@@ -116,7 +117,13 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   `RUNNING`, otherwise the runtime only notices the deadline after its idle interval.
 - `TaskExecutor` implementations must call completion listeners only after `poll` returns the
   terminal status (the in-memory one uses `FutureTask.done()`), or a woken run sees `Pending` and
-  sleeps again.
+  sleeps again. They must run work inside `TaskContext.callWithin(request, ...)`.
+- `RunStore` implementations: `appendEvent` only for active runs; `save` deletes the consumed
+  events in the same transaction; once `addEventListener` returns, notifications must arrive
+  (the Postgres store waits until `LISTEN` is active). The runtime still rechecks pending events
+  after every idle wake-up, so a lost notification only delays an event.
+- Reusable fragments (e.g. from `jabet-agentic`) are `Consumer<SingleNodeBuilder<BB>>`s that users
+  add with `.subtree(fragment)`; fragments get the tree's services via `builder.services()`.
 - Async nodes: user code that touches the blackboard runs on the ticking thread only; the
   background part gets an explicit input value and returns a value. Memory stores the `TaskId`.
   Cancelling must call `TaskExecutor.cancel`.
@@ -156,10 +163,11 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   that compose generic core nodes (`AsyncAction`, `AwaitEvent`, decorators) and attach a node
   `kind` so tooling can still tell them apart. This keeps the sealed hierarchy closed and lets the
   agentic layer live in its own module.
-- **External events are data** (step 8): `runtime.signal(runId, event)` stores the event with the
-  run (via the `RunStore`, so it works from any pod) and wakes the owner; `awaitEvent` nodes in the
-  core consume matching events. This replaces `run.update(lambda)` for anything that must work
-  across pods. HITL is built on it.
+- **External events are data:** `runtime.signal(runId, event)` stores the event with the run (via
+  the `RunStore`, so it works from any pod) and wakes the owner, which moves it into the
+  `TreeState` inbox; `awaitEvent` nodes consume matching events. Each event is processed exactly
+  once: it is deleted from the store in the same transaction that saves the state containing it.
+  This replaces `run.update(lambda)` for anything that must work across pods. HITL is built on it.
 - **`jabet-agentic` module** (step 8): primitives and their SPIs (`LlmClient`, `HumanChannel`) in
   `com.github.warmuuh.jabet.agentic`; the Spring AI adapter in the `springai` sub-package with
   Spring AI as an *optional* dependency, so users without Spring AI don't pull it in. Only an

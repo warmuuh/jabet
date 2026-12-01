@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.RunId;
+import com.github.warmuuh.jabet.spi.TaskContext;
 import com.github.warmuuh.jabet.spi.TaskId;
 import com.github.warmuuh.jabet.spi.TaskRequest;
 import com.github.warmuuh.jabet.spi.TaskStatus;
@@ -39,6 +40,18 @@ class InMemoryTaskExecutorTest {
 
     // then
     assertThat(status).isEqualTo(new TaskStatus.Succeeded("input processed"));
+  }
+
+  @Test
+  void bindsTaskContextWhileRunningWork() throws Exception {
+    // given
+    TaskId taskId = executor.submit(REQUEST, input -> TaskContext.current().orElseThrow());
+
+    // when
+    TaskStatus status = awaitTerminal(taskId);
+
+    // then
+    assertThat(status).isEqualTo(new TaskStatus.Succeeded(new TaskContext(RUN, "tree", NodeId.root())));
   }
 
   @Test

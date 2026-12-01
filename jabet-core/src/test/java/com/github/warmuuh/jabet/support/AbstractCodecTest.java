@@ -63,6 +63,21 @@ public abstract class AbstractCodecTest {
   }
 
   @Test
+  void roundTripsEventInbox() {
+    // given
+    JabetCodec codec = createCodec();
+    Hypothesis event = new Hypothesis("from chat", 0.5, List.of("message"));
+    TreeState state = TreeState.restore(RunId.random(), "investigation", Map.of(),
+        List.of(event, "plain text"));
+
+    // when
+    TreeState decoded = codec.decodeState(codec.encodeState(state));
+
+    // then
+    assertThat(decoded.eventsSnapshot()).containsExactly(event, "plain text");
+  }
+
+  @Test
   void roundTripsEmptyTreeStateOfUnnamedTree() {
     // given
     JabetCodec codec = createCodec();

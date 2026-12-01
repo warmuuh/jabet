@@ -151,6 +151,58 @@ class JabetRuntimePersistenceTest {
   }
 
   @Test
+  void deliversEventSignalledOnAnotherPod() throws Exception {
+    // given
+    JabetRuntime podA = pod("pod-a");
+    JabetRuntime podB = pod("pod-b");
+    podA.register("approval", approvalTree(), Investigation.class);
+    podB.register("approval", approvalTree(), Investigation.class);
+    JabetRun<Investigation> run = podA.start("approval", new Investigation("INC-4"));
+
+    // when: e.g. a webhook hits pod B
+    boolean delivered = podB.signal(run.id(), "approved by alice");
+
+    // then
+    assertThat(delivered).isTrue();
+    assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    StoredRun finished = store.load(run.id()).orElseThrow();
+    assertThat(blackboard(finished).getLog()).containsExactly("approved by alice");
+    assertThat(store.pendingEvents(run.id())).isEmpty();
+  }
+
+  @Test
+  void keepsEventForRunThatMovesToAnotherPod() throws Exception {
+    // given: event arrives while the run waits for something else
+    JabetRuntime podA = pod("pod-a");
+    JabetRuntime podB = pod("pod-b");
+    JabetNode<Investigation, ?> twoStep = Jabet.tree(services, root -> root
+        .sequence(seq -> seq
+            .awaitEvent(String.class, (bb, first) -> bb.getLog().add(first))
+            .awaitEvent(String.class, (bb, second) -> bb.getLog().add(second))));
+    podA.register("two-step", twoStep, Investigation.class);
+    podB.register("two-step", twoStep, Investigation.class);
+    JabetRun<Investigation> run = podA.start("two-step", new Investigation("INC-5"));
+    podA.signal(run.id(), "first");
+    await(() -> blackboard(store.load(run.id()).orElseThrow()).getLog().contains("first"));
+
+    // when
+    podA.close();
+    podB.recoverRuns();
+    JabetRun<Investigation> moved = podB.<Investigation>find(run.id()).orElseThrow();
+    podA.signal(run.id(), "second"); // a closed runtime can still signal through the store
+
+    // then
+    assertThat(moved.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(blackboard(store.load(run.id()).orElseThrow()).getLog())
+        .containsExactly("first", "second");
+  }
+
+  private JabetNode<Investigation, ?> approvalTree() {
+    return Jabet.tree(services, root -> root
+        .awaitEvent(String.class, (bb, answer) -> bb.getLog().add(answer)));
+  }
+
+  @Test
   void resolvesWorkOfRegisteredAsyncNodesForOtherPods() {
     // given
     pod("pod-a");

@@ -4,6 +4,7 @@ import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.spi.JabetCodec;
 import com.github.warmuuh.jabet.spi.TaskCompletionListener;
+import com.github.warmuuh.jabet.spi.TaskContext;
 import com.github.warmuuh.jabet.spi.TaskExecutor;
 import com.github.warmuuh.jabet.spi.TaskId;
 import com.github.warmuuh.jabet.spi.TaskRequest;
@@ -208,7 +209,9 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
     String result = null;
     String error = null;
     try {
-      result = codec.encodeValue(work.get().apply(codec.decodeValue(task.input())));
+      Object input = codec.decodeValue(task.input());
+      TaskRequest request = new TaskRequest(task.runId(), task.treeName(), task.nodeId(), input);
+      result = codec.encodeValue(TaskContext.callWithin(request, () -> work.get().apply(input)));
     } catch (RuntimeException e) {
       error = e.toString();
     } finally {

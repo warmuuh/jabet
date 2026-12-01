@@ -6,7 +6,7 @@ import com.github.warmuuh.jabet.spi.TaskId;
 import com.github.warmuuh.jabet.spi.TaskRequest;
 import com.github.warmuuh.jabet.spi.TaskStatus;
 import java.util.List;
-import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 
 /**
@@ -15,7 +15,7 @@ import java.util.function.Function;
  *   <li>first tick: reads {@code input} from the blackboard, submits {@code work(input)} to the
  *       {@link TaskExecutor} and returns RUNNING;</li>
  *   <li>later ticks: polls the task; RUNNING while it is pending;</li>
- *   <li>when it is done: calls {@code apply(blackboard, result)} and returns SUCCESS.</li>
+ *   <li>when it is done: returns {@code apply(blackboard, result)}.</li>
  * </ol>
  * The work function never sees the blackboard, as it runs on another thread (or later another pod).
  * If input, work or apply throws, or the task is lost, the node fails. Cancelling interrupts the task.
@@ -27,10 +27,10 @@ public final class JabetAsyncAction<BB, I, R> extends JabetAbstractNode<BB, Asyn
   private final TaskExecutor taskExecutor;
   private final Function<BB, I> input;
   private final Function<I, R> work;
-  private final BiConsumer<BB, R> apply;
+  private final BiFunction<BB, R, TickResult> apply;
 
   public JabetAsyncAction(NodeId nodeId, TaskExecutor taskExecutor, Function<BB, I> input,
-      Function<I, R> work, BiConsumer<BB, R> apply) {
+      Function<I, R> work, BiFunction<BB, R, TickResult> apply) {
     super(nodeId, new AsyncMemory(null));
     this.taskExecutor = taskExecutor;
     this.input = input;
@@ -85,8 +85,8 @@ public final class JabetAsyncAction<BB, I, R> extends JabetAbstractNode<BB, Asyn
   @SuppressWarnings("unchecked")
   private TickResult applyResult(BB blackboard, Object value) {
     try {
-      apply.accept(blackboard, (R) value);
-      return TickResult.SUCCESS;
+      TickResult result = apply.apply(blackboard, (R) value);
+      return result == TickResult.RUNNING || result == null ? TickResult.FAILURE : result;
     } catch (Exception e) {
       return TickResult.FAILURE;
     }

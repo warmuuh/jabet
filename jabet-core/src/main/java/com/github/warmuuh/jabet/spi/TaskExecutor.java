@@ -12,7 +12,8 @@ public interface TaskExecutor {
   /**
    * Starts the task and returns immediately. Local executors call {@code work} with the request's
    * input; distributed executors may instead run the task on another pod, which looks up the same
-   * work function through its {@link TaskWorkResolver}.
+   * work function through its {@link TaskWorkResolver}. Either way the work runs within
+   * {@link TaskContext#callWithin}.
    */
   TaskId submit(TaskRequest request, Function<Object, ?> work);
 

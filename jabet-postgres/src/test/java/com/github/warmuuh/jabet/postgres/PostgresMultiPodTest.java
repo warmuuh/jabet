@@ -42,6 +42,7 @@ class PostgresMultiPodTest {
     for (AutoCloseable closeable : closeables.reversed()) {
       closeable.close();
     }
+    store.close();
   }
 
   @Test
@@ -85,6 +86,30 @@ class PostgresMultiPodTest {
     assertThat(codec.decodeBlackboard(store.load(runOnA.id()).orElseThrow().blackboard(),
         Investigation.class).getLog())
         .containsExactly("loaded INC-2", "hypothesis: bad deploy of INC-2 (0.8)");
+  }
+
+  @Test
+  void deliversEventSignalledOnAnotherPod() throws Exception {
+    // given: the run waits for a human answer on pod A
+    JabetRuntime podA = pod("pod-a", false);
+    JabetRuntime podB = pod("pod-b", false);
+    String approvalTree = treeName + "-approval";
+    for (JabetRuntime pod : List.of(podA, podB)) {
+      pod.register(approvalTree, Jabet.<Investigation>tree(root -> root
+          .awaitEvent(Hypothesis.class, (bb, h) -> bb.getLog().add("confirmed: " + h.summary()))),
+          Investigation.class);
+    }
+    JabetRun<Investigation> run = podA.start(approvalTree, new Investigation("INC-3"));
+
+    // when: the answer arrives on pod B (e.g. via a webhook)
+    boolean delivered = podB.signal(run.id(), new Hypothesis("bad deploy", 1.0, List.of()));
+
+    // then
+    assertThat(delivered).isTrue();
+    assertThat(run.result().get(20, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(codec.decodeBlackboard(store.load(run.id()).orElseThrow().blackboard(),
+        Investigation.class).getLog()).containsExactly("confirmed: bad deploy");
+    assertThat(store.pendingEvents(run.id())).isEmpty();
   }
 
   private JabetRuntime pod(String name, boolean blockWork) {

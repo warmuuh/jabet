@@ -1,6 +1,7 @@
 package com.github.warmuuh.jabet.runtime;
 
 import com.github.warmuuh.jabet.spi.TaskCompletionListener;
+import com.github.warmuuh.jabet.spi.TaskContext;
 import com.github.warmuuh.jabet.spi.TaskExecutor;
 import com.github.warmuuh.jabet.spi.TaskId;
 import com.github.warmuuh.jabet.spi.TaskRequest;
@@ -34,7 +35,8 @@ public final class InMemoryTaskExecutor implements TaskExecutor, AutoCloseable {
   @Override
   public TaskId submit(TaskRequest request, Function<Object, ?> work) {
     TaskId taskId = TaskId.random();
-    FutureTask<Object> task = new FutureTask<>(() -> work.apply(request.input())) {
+    FutureTask<Object> task = new FutureTask<>(
+        () -> TaskContext.callWithin(request, () -> work.apply(request.input()))) {
       @Override
       protected void done() {
         // called after the result is set, so a woken-up run sees the terminal status

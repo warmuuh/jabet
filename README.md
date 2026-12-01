@@ -59,6 +59,9 @@ JabetNode<Incident, ?> tree = Jabet.<Incident>tree(root -> root
 | `once(...)` | runs the child once and keeps its result until reset; for side effects in reactive branches |
 | `retry(n, ...)` | runs the child up to `n` times until it succeeds |
 | `repeat(n, ...)` | runs the child `n` times; fails as soon as the child fails |
+| `asyncActionWithResult(input, work, apply)` | like `asyncAction`, but `apply` returns `SUCCESS` or `FAILURE` |
+| `awaitEvent(type, [match,] apply)` | `RUNNING` until a matching event is signalled to the run; then applies it and succeeds |
+| `subtree(fragment)` | adds a reusable fragment (e.g. from `jabet-agentic`) at this position |
 | `reactiveSequence(...)` | like `sequence`, but re-checks all children every tick; a failing earlier child cancels the running one |
 | `reactiveSelector(...)` | like `selector`, but re-checks all children every tick; an earlier child that succeeds or runs cancels the running one |
 | `asyncAction(input, work, apply)` | runs `work` in the background, `RUNNING` until done; `FAILURE` if any step throws |
@@ -138,6 +141,27 @@ TickResult result = run.result().get();   // SUCCESS or FAILURE; cancelled by ru
 ```
 
 Only the run's thread touches the blackboard: change it from outside through `run.update(...)`.
+
+### Events
+
+External input (a human's answer, a new chat message, a webhook) reaches a run as an event:
+
+```java
+.timeout(Duration.ofHours(4), wait -> wait
+    .awaitEvent(Approval.class,
+        (bb, approval) -> approval.request().equals("deploy-fix"),
+        (bb, approval) -> bb.setApproved(approval.approved())))
+
+runtime.signal(runId, new Approval("deploy-fix", true));   // from any pod
+```
+
+Events wait in the run's inbox (part of `TreeState`) until an `awaitEvent` takes them, so an event
+that arrives early is not lost. With persistence, `signal` stores the event in the `RunStore` and the
+owning pod picks it up; it is removed in the same transaction that saves the state containing it.
+Use `signal` for anything that must work across pods; `run.update(...)` only reaches local runs.
+
+Work functions can find out which run they work for through `TaskContext.current()`, e.g. to tell an
+external system where to send its answer.
 
 ### Persistence and several pods
 
@@ -220,13 +244,12 @@ state of the whole tree so the next tick starts fresh.
      schema in `schema.sql`; tested with Testcontainers, including two pods sharing a database
    - Retention: delete finished runs and tasks after a configurable time
    - Contract test for `TaskExecutor` implementations
-   - External updates for runs owned by another pod: events as data instead of lambdas (together
-     with `AwaitEvent` in step 8); until then `run.update` only works on the owning pod
    - Later backends (e.g. Redis) implement the same SPIs and must pass a shared SPI test suite
 8. **Agentic primitives** (module `jabet-agentic`, built only from core nodes)
-   - Core prerequisites: events as data (`runtime.signal(runId, event)`, stored with the run so it
-     works from any pod) and an `awaitEvent` leaf that is `RUNNING` until a matching event arrives;
-     node metadata (`kind`, `label`) for tooling
+   - ~~Core prerequisites~~ (done): events as data (`runtime.signal(runId, event)`, stored with the
+     run so it works from any pod), `awaitEvent`, `asyncActionWithResult`, `subtree(fragment)` for
+     fragments from other modules, `TaskContext` for work functions
+   - Node metadata (`kind`, `label`) for tooling
    - `humanApproval` / `humanInput` (HITL): sends a request through a pluggable `HumanChannel`,
      waits durably for the answer (an event), writes it to the blackboard; with timeout. First only
      an in-memory channel for tests; Slack and web UI adapters later
@@ -244,7 +267,8 @@ state of the whole tree so the next tick starts fresh.
 - Work functions of async actions are plain `Function`s; wrap checked exceptions.
 - The JSON codec loses generic type arguments of task values; use records or simple types.
 - Changing a tree's structure breaks resuming runs that are in progress (no tree versioning yet).
-- `run.update(...)` only reaches runs owned by the same pod (events as data come with step 8).
+- `run.update(...)` only reaches runs owned by the same pod; use `runtime.signal(...)` across pods.
+- Events nobody waits for stay in the run's inbox until the run ends.
 
 ## Modules
 

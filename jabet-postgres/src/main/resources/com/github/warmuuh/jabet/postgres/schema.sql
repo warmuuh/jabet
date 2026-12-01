@@ -32,3 +32,12 @@ create table if not exists jabet_task (
 );
 
 create index if not exists jabet_task_open on jabet_task (created_at) where status in ('PENDING', 'RUNNING');
+
+create table if not exists jabet_run_event (
+    event_id   bigserial primary key,
+    run_id     text        not null references jabet_run (run_id) on delete cascade,
+    event      text        not null,
+    created_at timestamptz not null default now()
+);
+
+create index if not exists jabet_run_event_run on jabet_run_event (run_id, event_id);

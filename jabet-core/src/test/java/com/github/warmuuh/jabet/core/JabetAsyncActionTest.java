@@ -133,6 +133,23 @@ class JabetAsyncActionTest {
   }
 
   @Test
+  void applyCanDecideResult() {
+    // given
+    JabetNode<List<String>, ?> judge = Jabet.tree(services, root -> root
+        .asyncActionWithResult(bb -> bb.getFirst(), incident -> false,
+            (bb, verdict) -> verdict ? TickResult.SUCCESS : TickResult.FAILURE));
+    TreeState treeState = new TreeState();
+    judge.onTick(blackboard, treeState);
+    executor.completeAll();
+
+    // when
+    TickResult result = judge.onTick(blackboard, treeState);
+
+    // then
+    assertThat(result).isEqualTo(TickResult.FAILURE);
+  }
+
+  @Test
   void cancelCancelsRunningTask() {
     // given
     TreeState treeState = new TreeState();

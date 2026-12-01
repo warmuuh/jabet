@@ -32,6 +32,11 @@ public final class SingleNodeBuilder<BB> extends NodeBuilder<BB, SingleNodeBuild
     return build(parentId.child(0), parentType + " " + parentId, services, definition);
   }
 
+  static <BB> JabetNode<BB, ?> buildAt(NodeId id, String type, JabetServices services,
+      Consumer<SingleNodeBuilder<BB>> definition) {
+    return build(id, type + " " + id, services, definition);
+  }
+
   private static <BB> JabetNode<BB, ?> build(NodeId id, String owner, JabetServices services,
       Consumer<SingleNodeBuilder<BB>> definition) {
     SingleNodeBuilder<BB> builder = new SingleNodeBuilder<>(id, owner, services);

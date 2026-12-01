@@ -34,7 +34,8 @@ class JacksonCodecTest extends AbstractCodecTest {
 
     // then
     assertThat(json).isEqualTo("{\"runId\":\"run-1\",\"treeName\":\"investigation\",\"memory\":"
-        + "{\"root\":{\"@type\":\"com.github.warmuuh.jabet.core.JabetSequence$SequenceMemory\",\"index\":2}}}");
+        + "{\"root\":{\"@type\":\"com.github.warmuuh.jabet.core.JabetSequence$SequenceMemory\",\"index\":2}},"
+        + "\"events\":[]}");
   }
 
   @Test

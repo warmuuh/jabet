@@ -10,8 +10,10 @@ import com.github.warmuuh.jabet.core.TreeState;
 import com.github.warmuuh.jabet.exception.JabetException;
 import com.github.warmuuh.jabet.exception.RunConflictException;
 import com.github.warmuuh.jabet.spi.JabetCodec;
+import com.github.warmuuh.jabet.spi.RunEventListener;
 import com.github.warmuuh.jabet.spi.RunStatus;
 import com.github.warmuuh.jabet.spi.RunStore;
+import com.github.warmuuh.jabet.spi.StoredEvent;
 import com.github.warmuuh.jabet.spi.StoredRun;
 import com.github.warmuuh.jabet.spi.TaskCompletionListener;
 import com.github.warmuuh.jabet.spi.TaskWorkResolver;
@@ -20,6 +22,7 @@ import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -82,6 +85,12 @@ public final class JabetRuntime implements AutoCloseable {
       return resolveWork(treeName, nodeId);
     }
   };
+  private final RunEventListener eventListener = runId -> {
+    Run<?> run = runs.get(runId);
+    if (run != null) {
+      run.eventsArrived();
+    }
+  };
   private final Thread recoveryThread;
 
   /** In-memory runtime without persistence. */
@@ -101,6 +110,9 @@ public final class JabetRuntime implements AutoCloseable {
         : new Persistence(builder.store, builder.codec, builder.owner, builder.leaseDuration);
     services.taskExecutor().addCompletionListener(completionListener);
     services.taskExecutor().attach(workResolver);
+    if (persistence != null) {
+      persistence.store().addEventListener(eventListener);
+    }
     this.recoveryThread = persistence == null || !builder.recoverAutomatically ? null
         : Thread.ofVirtual().name("jabet-recovery-" + builder.owner).start(this::recoveryLoop);
   }
@@ -134,6 +146,25 @@ public final class JabetRuntime implements AutoCloseable {
           persistence.owner(), now.plus(persistence.leaseDuration()));
     }
     return launch(new Run<>(registration, blackboard, treeState, version));
+  }
+
+  /**
+   * Delivers an event to a run, e.g. a human's answer or a new chat message; {@code awaitEvent} nodes
+   * consume it. With persistence the event is stored with the run, so this works on any pod, also
+   * while the run moves between pods. Events must be encodable by the codec.
+   *
+   * @return false if the run is unknown or has finished
+   */
+  public boolean signal(RunId runId, Object event) {
+    if (persistence != null) {
+      return persistence.store().appendEvent(runId, persistence.codec().encodeValue(event));
+    }
+    Run<?> run = runs.get(runId);
+    if (run == null) {
+      return false;
+    }
+    run.deliver(event);
+    return true;
   }
 
   /** Looks up a run that is active in this runtime, e.g. to deliver a webhook event to it. */
@@ -189,6 +220,9 @@ public final class JabetRuntime implements AutoCloseable {
     }
     services.taskExecutor().detach(workResolver);
     services.taskExecutor().removeCompletionListener(completionListener);
+    if (persistence != null) {
+      persistence.store().removeEventListener(eventListener);
+    }
   }
 
   private <BB> JabetRun<BB> launch(Run<BB> run) {
@@ -326,12 +360,14 @@ public final class JabetRuntime implements AutoCloseable {
     private final BlockingQueue<Event<BB>> mailbox = new LinkedBlockingQueue<>();
     private volatile boolean cancelRequested;
     private volatile boolean handOverRequested;
+    private volatile boolean eventsPending = true; // check the store when (re)starting
 
     // only touched by the run's thread
     private long version;
     private String savedState;
     private String savedBlackboard;
     private Instant leaseRenewedAt;
+    private final Set<Long> unsavedEventIds = new HashSet<>();
 
     private Run(Registration<BB> registration, BB blackboard, TreeState treeState, long version) {
       this.tree = registration.tree();
@@ -372,6 +408,16 @@ public final class JabetRuntime implements AutoCloseable {
       wakeUp();
     }
 
+    void eventsArrived() {
+      eventsPending = true;
+      wakeUp();
+    }
+
+    /** Without persistence: puts the event into the inbox on the run's thread. */
+    void deliver(Object event) {
+      mailbox.add(new Event<>(blackboard -> treeState.addEvent(event), new CompletableFuture<>()));
+    }
+
     void handOver() {
       handOverRequested = true;
       wakeUp();
@@ -392,6 +438,7 @@ public final class JabetRuntime implements AutoCloseable {
             result.completeExceptionally(new JabetException("run " + id() + " was handed over"));
             return;
           }
+          fetchEvents();
           TickResult tickResult = tree.onTick(blackboard, treeState);
           if (tickResult != TickResult.RUNNING) {
             persist(tickResult == TickResult.SUCCESS ? RunStatus.SUCCEEDED : RunStatus.FAILED);
@@ -417,6 +464,19 @@ public final class JabetRuntime implements AutoCloseable {
       }
     }
 
+    /** Moves events from the store into the inbox; they are deleted from the store on the next save. */
+    private void fetchEvents() {
+      if (persistence == null || !eventsPending) {
+        return;
+      }
+      eventsPending = false; // set before reading, so events appended meanwhile trigger another fetch
+      for (StoredEvent event : persistence.store().pendingEvents(id())) {
+        if (unsavedEventIds.add(event.id())) {
+          treeState.addEvent(persistence.codec().decodeValue(event.event()));
+        }
+      }
+    }
+
     /** Saves state and blackboard if they changed, the run ended, or the lease needs renewal. */
     private void persist(RunStatus status) {
       if (persistence == null) {
@@ -426,12 +486,13 @@ public final class JabetRuntime implements AutoCloseable {
       String encodedBlackboard = persistence.codec().encodeBlackboard(blackboard);
       Instant now = services.clock().instant();
       boolean renewalDue = !now.isBefore(leaseRenewedAt.plus(persistence.leaseDuration().dividedBy(3)));
-      if (status == RunStatus.ACTIVE && !renewalDue
+      if (status == RunStatus.ACTIVE && !renewalDue && unsavedEventIds.isEmpty()
           && state.equals(savedState) && encodedBlackboard.equals(savedBlackboard)) {
         return;
       }
       version = persistence.store().save(id(), version, persistence.owner(), state, encodedBlackboard,
-          status, now.plus(persistence.leaseDuration()));
+          status, now.plus(persistence.leaseDuration()), Set.copyOf(unsavedEventIds));
+      unsavedEventIds.clear();
       savedState = state;
       savedBlackboard = encodedBlackboard;
       leaseRenewedAt = now;
@@ -456,6 +517,9 @@ public final class JabetRuntime implements AutoCloseable {
         wait = min(wait, untilRequested.isNegative() ? Duration.ZERO : untilRequested);
       }
       Event<BB> event = mailbox.poll(wait.toNanos(), TimeUnit.NANOSECONDS);
+      if (event == null) {
+        eventsPending = true; // woke up without an event: recheck the store in case a notification was lost
+      }
       while (event != null) {
         apply(event);
         event = mailbox.poll();

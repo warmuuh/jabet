@@ -3,14 +3,18 @@ package com.github.warmuuh.jabet.spi;
 import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.exception.RunConflictException;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
 /**
  * Persists runs and decides which runtime (pod) owns a run: only the holder of a run's lease ticks
  * it. A lease expires at {@code leaseUntil}; afterwards any runtime may take the run over.
+ *
+ * <p>It also queues events signalled to runs: any pod appends them, the owner reads them with
+ * {@link #pendingEvents} and deletes them atomically with the save that contains them.
  */
-public interface RunStore {
+public interface RunStore extends AutoCloseable {
 
   /** Stores a new run with version 0, leased to {@code owner}. */
   void create(StoredRun run, String owner, Instant leaseUntil);
@@ -19,13 +23,14 @@ public interface RunStore {
 
   /**
    * Saves a new state if the run still has {@code expectedVersion} and {@code owner} holds the lease,
-   * and extends the lease. A terminal status ends the lease.
+   * and extends the lease. A terminal status ends the lease. In the same transaction, deletes the
+   * events whose ids are in {@code consumedEventIds}, as the saved state now contains them.
    *
    * @return the new version
    * @throws RunConflictException if the version or the lease owner doesn't match
    */
   long save(RunId runId, long expectedVersion, String owner, String state, String blackboard,
-      RunStatus status, Instant leaseUntil) throws RunConflictException;
+      RunStatus status, Instant leaseUntil, Collection<Long> consumedEventIds) throws RunConflictException;
 
   /**
    * Takes the lease of an active run if it is free, expired or already held by {@code owner}.
@@ -39,4 +44,23 @@ public interface RunStore {
 
   /** Active runs whose lease is free or expired at {@code now}. */
   List<RunId> findTakeoverCandidates(Instant now, int limit);
+
+  /**
+   * Queues an event for an active run and notifies the listeners on all pods.
+   *
+   * @return false if the run doesn't exist or has finished
+   */
+  boolean appendEvent(RunId runId, String encodedEvent);
+
+  /** Events of the run that are not consumed yet, oldest first. */
+  List<StoredEvent> pendingEvents(RunId runId);
+
+  void addEventListener(RunEventListener listener);
+
+  void removeEventListener(RunEventListener listener);
+
+  /** Releases resources such as notification connections. */
+  @Override
+  default void close() {
+  }
 }

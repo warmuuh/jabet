@@ -3,6 +3,7 @@ package com.github.warmuuh.jabet.builder;
 import com.github.warmuuh.jabet.JabetServices;
 import com.github.warmuuh.jabet.core.JabetAction;
 import com.github.warmuuh.jabet.core.JabetAsyncAction;
+import com.github.warmuuh.jabet.core.JabetAwaitEvent;
 import com.github.warmuuh.jabet.core.JabetCondition;
 import com.github.warmuuh.jabet.core.JabetCooldown;
 import com.github.warmuuh.jabet.core.JabetForceFailure;
@@ -26,6 +27,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
+import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -73,7 +75,47 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
    * @param apply writes the result of the work to the blackboard
    */
   public <I, R> SELF asyncAction(Function<BB, I> input, Function<I, R> work, BiConsumer<BB, R> apply) {
+    return asyncActionWithResult(input, work, (blackboard, result) -> {
+      apply.accept(blackboard, result);
+      return TickResult.SUCCESS;
+    });
+  }
+
+  /**
+   * Like {@link #asyncAction}, but {@code apply} decides the result ({@code SUCCESS} or
+   * {@code FAILURE}), e.g. depending on an LLM's verdict.
+   */
+  public <I, R> SELF asyncActionWithResult(Function<BB, I> input, Function<I, R> work,
+      BiFunction<BB, R, TickResult> apply) {
     return add(new JabetAsyncAction<>(nextId(), services.taskExecutor(), input, work, apply));
+  }
+
+  /**
+   * RUNNING until an event of {@code type} arrives for the run (see
+   * {@code JabetRuntime.signal}); then applies it to the blackboard and succeeds.
+   */
+  public <E> SELF awaitEvent(Class<E> type, BiConsumer<BB, ? super E> apply) {
+    return awaitEvent(type, (blackboard, event) -> true, apply);
+  }
+
+  /** Like {@link #awaitEvent(Class, BiConsumer)}, but only takes events that match. */
+  public <E> SELF awaitEvent(Class<E> type, BiPredicate<BB, ? super E> matches,
+      BiConsumer<BB, ? super E> apply) {
+    return add(new JabetAwaitEvent<>(nextId(), type, matches, apply));
+  }
+
+  /**
+   * Adds a reusable fragment at this position, e.g. one provided by another module:
+   * {@code .subtree(Human.approval(...))}. The fragment defines exactly one node (wrap several in a
+   * sequence) and gets the same services as this tree.
+   */
+  public SELF subtree(Consumer<SingleNodeBuilder<BB>> fragment) {
+    return add(SingleNodeBuilder.buildAt(nextId(), "subtree", services, fragment));
+  }
+
+  /** The services of the tree being built, for fragments that need infrastructure. */
+  public JabetServices services() {
+    return services;
   }
 
   public SELF condition(Predicate<BB> condition) {

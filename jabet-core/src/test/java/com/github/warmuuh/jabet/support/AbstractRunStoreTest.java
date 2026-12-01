@@ -7,10 +7,14 @@ import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.exception.RunConflictException;
 import com.github.warmuuh.jabet.spi.RunStatus;
 import com.github.warmuuh.jabet.spi.RunStore;
+import com.github.warmuuh.jabet.spi.StoredEvent;
 import com.github.warmuuh.jabet.spi.StoredRun;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -33,6 +37,11 @@ public abstract class AbstractRunStoreTest {
     runId = RunId.random();
   }
 
+  @AfterEach
+  void tearDown() {
+    store.close();
+  }
+
   @Test
   void loadsCreatedRun() {
     // given
@@ -52,7 +61,7 @@ public abstract class AbstractRunStoreTest {
     create("pod-a", LATER);
 
     // when
-    long version = store.save(runId, 0, "pod-a", "state-1", "bb-1", RunStatus.ACTIVE, LATER);
+    long version = store.save(runId, 0, "pod-a", "state-1", "bb-1", RunStatus.ACTIVE, LATER, List.of());
 
     // then
     assertThat(version).isEqualTo(1);
@@ -64,10 +73,10 @@ public abstract class AbstractRunStoreTest {
   void saveFailsOnVersionMismatch() {
     // given
     create("pod-a", LATER);
-    store.save(runId, 0, "pod-a", "state-1", "bb-1", RunStatus.ACTIVE, LATER);
+    store.save(runId, 0, "pod-a", "state-1", "bb-1", RunStatus.ACTIVE, LATER, List.of());
 
     // when / then
-    assertThatThrownBy(() -> store.save(runId, 0, "pod-a", "stale", "stale", RunStatus.ACTIVE, LATER))
+    assertThatThrownBy(() -> store.save(runId, 0, "pod-a", "stale", "stale", RunStatus.ACTIVE, LATER, List.of()))
         .isInstanceOf(RunConflictException.class);
     assertThat(store.load(runId).orElseThrow().state()).isEqualTo("state-1");
   }
@@ -78,13 +87,13 @@ public abstract class AbstractRunStoreTest {
     create("pod-a", LATER);
 
     // when / then
-    assertThatThrownBy(() -> store.save(runId, 0, "pod-b", "state-1", "bb-1", RunStatus.ACTIVE, LATER))
+    assertThatThrownBy(() -> store.save(runId, 0, "pod-b", "state-1", "bb-1", RunStatus.ACTIVE, LATER, List.of()))
         .isInstanceOf(RunConflictException.class);
   }
 
   @Test
   void saveFailsForUnknownRun() {
-    assertThatThrownBy(() -> store.save(runId, 0, "pod-a", "state", "bb", RunStatus.ACTIVE, LATER))
+    assertThatThrownBy(() -> store.save(runId, 0, "pod-a", "state", "bb", RunStatus.ACTIVE, LATER, List.of()))
         .isInstanceOf(RunConflictException.class);
   }
 
@@ -99,9 +108,9 @@ public abstract class AbstractRunStoreTest {
     // then
     assertThat(store.findTakeoverCandidates(LATER.minusSeconds(1), 100)).doesNotContain(runId);
     assertThat(acquired).isTrue();
-    assertThatThrownBy(() -> store.save(runId, 0, "pod-a", "state", "bb", RunStatus.ACTIVE, LATER))
+    assertThatThrownBy(() -> store.save(runId, 0, "pod-a", "state", "bb", RunStatus.ACTIVE, LATER, List.of()))
         .isInstanceOf(RunConflictException.class);
-    assertThat(store.save(runId, 0, "pod-b", "state", "bb", RunStatus.ACTIVE, LATER)).isEqualTo(1);
+    assertThat(store.save(runId, 0, "pod-b", "state", "bb", RunStatus.ACTIVE, LATER, List.of())).isEqualTo(1);
   }
 
   @Test
@@ -169,12 +178,88 @@ public abstract class AbstractRunStoreTest {
     create("pod-a", LATER);
 
     // when
-    store.save(runId, 0, "pod-a", "state", "bb", RunStatus.SUCCEEDED, LATER);
+    store.save(runId, 0, "pod-a", "state", "bb", RunStatus.SUCCEEDED, LATER, List.of());
 
     // then
     assertThat(store.load(runId).orElseThrow().status()).isEqualTo(RunStatus.SUCCEEDED);
     assertThat(store.findTakeoverCandidates(LATER.plusSeconds(60), 100)).doesNotContain(runId);
     assertThat(store.tryAcquire(runId, "pod-b", LATER.plusSeconds(60), LATER.plusSeconds(90))).isFalse();
+  }
+
+  @Test
+  void queuesEventsForActiveRunInOrder() {
+    // given
+    create("pod-a", LATER);
+
+    // when
+    boolean first = store.appendEvent(runId, "event-1");
+    boolean second = store.appendEvent(runId, "event-2");
+
+    // then
+    assertThat(first).isTrue();
+    assertThat(second).isTrue();
+    assertThat(store.pendingEvents(runId)).extracting(StoredEvent::event)
+        .containsExactly("event-1", "event-2");
+  }
+
+  @Test
+  void rejectsEventsForUnknownOrFinishedRuns() {
+    // given
+    create("pod-a", LATER);
+    store.save(runId, 0, "pod-a", "state", "bb", RunStatus.SUCCEEDED, LATER, List.of());
+
+    // when / then
+    assertThat(store.appendEvent(runId, "late")).isFalse();
+    assertThat(store.appendEvent(RunId.random(), "unknown")).isFalse();
+    assertThat(store.pendingEvents(runId)).isEmpty();
+  }
+
+  @Test
+  void saveDeletesConsumedEventsOnly() {
+    // given
+    create("pod-a", LATER);
+    store.appendEvent(runId, "event-1");
+    store.appendEvent(runId, "event-2");
+    StoredEvent consumed = store.pendingEvents(runId).getFirst();
+
+    // when
+    store.save(runId, 0, "pod-a", "state", "bb", RunStatus.ACTIVE, LATER, List.of(consumed.id()));
+
+    // then
+    assertThat(store.pendingEvents(runId)).extracting(StoredEvent::event).containsExactly("event-2");
+  }
+
+  @Test
+  void keepsEventsWhenSaveFails() {
+    // given
+    create("pod-a", LATER);
+    store.appendEvent(runId, "event-1");
+    StoredEvent event = store.pendingEvents(runId).getFirst();
+
+    // when
+    assertThatThrownBy(() -> store.save(runId, 5, "pod-a", "state", "bb", RunStatus.ACTIVE, LATER,
+        List.of(event.id())))
+        .isInstanceOf(RunConflictException.class);
+
+    // then
+    assertThat(store.pendingEvents(runId)).containsExactly(event);
+  }
+
+  @Test
+  void notifiesListenersOfAppendedEvents() throws InterruptedException {
+    // given
+    create("pod-a", LATER);
+    List<RunId> notified = new CopyOnWriteArrayList<>();
+    store.addEventListener(notified::add);
+
+    // when
+    store.appendEvent(runId, "event-1");
+
+    // then: listeners may be called asynchronously (e.g. via database notifications)
+    for (int i = 0; i < 250 && !notified.contains(runId); i++) {
+      Thread.sleep(20);
+    }
+    assertThat(notified).contains(runId);
   }
 
   private void create(String owner, Instant leaseUntil) {

@@ -146,6 +146,23 @@ class JabetRuntimeTest {
   }
 
   @Test
+  void signalDeliversEventToWaitingRun() throws Exception {
+    // given
+    JabetNode<Investigation, ?> tree = Jabet.tree(services, root -> root
+        .awaitEvent(String.class, (bb, answer) -> bb.log.add("human said " + answer)));
+    JabetRun<Investigation> run = start(tree);
+
+    // when
+    boolean delivered = runtime.signal(run.id(), "go ahead");
+
+    // then
+    assertThat(delivered).isTrue();
+    assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(investigation.log).containsExactly("human said go ahead");
+    assertThat(runtime.signal(run.id(), "too late")).isFalse();
+  }
+
+  @Test
   void rejectsUnknownTree() {
     assertThatThrownBy(() -> runtime.start("unknown", investigation))
         .isInstanceOf(JabetException.class)

@@ -3,6 +3,7 @@ package com.github.warmuuh.jabet.support;
 import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.spi.TaskCompletionListener;
+import com.github.warmuuh.jabet.spi.TaskContext;
 import com.github.warmuuh.jabet.spi.TaskExecutor;
 import com.github.warmuuh.jabet.spi.TaskId;
 import com.github.warmuuh.jabet.spi.TaskRequest;
@@ -35,7 +36,7 @@ public final class ManualTaskExecutor implements TaskExecutor {
   @Override
   public synchronized TaskId submit(TaskRequest request, Function<Object, ?> work) {
     TaskId taskId = TaskId.random();
-    pending.put(taskId, () -> work.apply(request.input()));
+    pending.put(taskId, () -> TaskContext.callWithin(request, () -> work.apply(request.input())));
     nodes.put(taskId, request.nodeId());
     runs.put(taskId, request.runId());
     return taskId;

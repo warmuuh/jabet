@@ -4,20 +4,47 @@ import static com.github.warmuuh.jabet.postgres.Jdbc.timestamp;
 
 import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.exception.RunConflictException;
+import com.github.warmuuh.jabet.spi.RunEventListener;
 import com.github.warmuuh.jabet.spi.RunStatus;
 import com.github.warmuuh.jabet.spi.RunStore;
+import com.github.warmuuh.jabet.spi.StoredEvent;
 import com.github.warmuuh.jabet.spi.StoredRun;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
+import org.postgresql.PGConnection;
+import org.postgresql.PGNotification;
 
-/** {@link RunStore} on the {@code jabet_run} table; the lease is stored on the run row. */
+/**
+ * {@link RunStore} on the {@code jabet_run} table; the lease is stored on the run row. Events are
+ * queued in {@code jabet_run_event}; listeners on all pods are notified via {@code LISTEN/NOTIFY}
+ * (the listening connection is opened with the first listener; {@link #close()} it on shutdown).
+ * Notifications missed during a reconnect are caught up by the runtime, which rechecks pending
+ * events whenever a run wakes up after its idle interval.
+ */
 public final class PostgresRunStore implements RunStore {
 
+  private static final String CHANNEL_EVENT = "jabet_run_event";
+  private static final Duration LISTEN_POLL = Duration.ofMillis(500);
+
+  private final DataSource dataSource;
   private final Jdbc jdbc;
+  private final List<RunEventListener> listeners = new CopyOnWriteArrayList<>();
+  private final CountDownLatch listening = new CountDownLatch(1);
+  private Thread listenerThread;
+  private volatile boolean closed;
 
   public PostgresRunStore(DataSource dataSource) {
+    this.dataSource = dataSource;
     this.jdbc = new Jdbc(dataSource);
   }
 
@@ -42,19 +69,25 @@ public final class PostgresRunStore implements RunStore {
 
   @Override
   public long save(RunId runId, long expectedVersion, String owner, String state, String blackboard,
-      RunStatus status, Instant leaseUntil) {
+      RunStatus status, Instant leaseUntil, Collection<Long> consumedEventIds) {
     boolean active = status == RunStatus.ACTIVE;
-    int updated = jdbc.update("""
+    return jdbc.inTransaction(connection -> {
+      int updated = Jdbc.update(connection, """
         update jabet_run
            set state = ?, blackboard = ?, status = ?, version = version + 1,
                lease_owner = ?, lease_until = ?, updated_at = now()
          where run_id = ? and version = ? and lease_owner = ?""",
-        state, blackboard, status.name(), active ? owner : null, active ? timestamp(leaseUntil) : null,
-        runId.id(), expectedVersion, owner);
-    if (updated == 0) {
-      throw new RunConflictException("run " + runId + " was changed or taken over");
-    }
-    return expectedVersion + 1;
+          state, blackboard, status.name(), active ? owner : null, active ? timestamp(leaseUntil) : null,
+          runId.id(), expectedVersion, owner);
+      if (updated == 0) {
+        throw new RunConflictException("run " + runId + " was changed or taken over");
+      }
+      if (!consumedEventIds.isEmpty()) {
+        Jdbc.update(connection, "delete from jabet_run_event where run_id = ? and event_id = any(?)",
+            runId.id(), connection.createArrayOf("bigint", consumedEventIds.toArray()));
+      }
+      return expectedVersion + 1;
+    });
   }
 
   @Override
@@ -81,5 +114,82 @@ public final class PostgresRunStore implements RunStore {
          order by lease_until nulls first
          limit ?""",
         row -> new RunId(row.getString("run_id")), timestamp(now), limit);
+  }
+
+  @Override
+  public boolean appendEvent(RunId runId, String encodedEvent) {
+    return jdbc.inTransaction(connection -> {
+      int inserted = Jdbc.update(connection, """
+          insert into jabet_run_event (run_id, event)
+          select run_id, ? from jabet_run where run_id = ? and status = 'ACTIVE'""",
+          encodedEvent, runId.id());
+      if (inserted > 0) {
+        Jdbc.query(connection, "select pg_notify(?, ?)", row -> null, CHANNEL_EVENT, runId.id());
+      }
+      return inserted > 0;
+    });
+  }
+
+  @Override
+  public List<StoredEvent> pendingEvents(RunId runId) {
+    return jdbc.query("select event_id, event from jabet_run_event where run_id = ? order by event_id",
+        row -> new StoredEvent(row.getLong("event_id"), row.getString("event")), runId.id());
+  }
+
+  /** Returns once notifications are being received (or after 10 seconds if the database is down). */
+  @Override
+  public void addEventListener(RunEventListener listener) {
+    listeners.add(listener);
+    synchronized (this) {
+      if (listenerThread == null && !closed) {
+        listenerThread = Thread.ofVirtual().name("jabet-pg-run-events").start(this::listen);
+      }
+    }
+    try {
+      listening.await(10, TimeUnit.SECONDS);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
+  }
+
+  @Override
+  public void removeEventListener(RunEventListener listener) {
+    listeners.remove(listener);
+  }
+
+  @Override
+  public synchronized void close() {
+    closed = true;
+    if (listenerThread != null) {
+      listenerThread.interrupt();
+    }
+  }
+
+  private void listen() {
+    while (!closed) {
+      try (Connection connection = dataSource.getConnection();
+           Statement statement = connection.createStatement()) {
+        statement.execute("listen " + CHANNEL_EVENT);
+        PGConnection pgConnection = connection.unwrap(PGConnection.class);
+        listening.countDown();
+        while (!closed) {
+          PGNotification[] notifications = pgConnection.getNotifications((int) LISTEN_POLL.toMillis());
+          if (notifications != null) {
+            for (PGNotification notification : notifications) {
+              RunId runId = new RunId(notification.getParameter());
+              listeners.forEach(listener -> listener.eventAppended(runId));
+            }
+          }
+        }
+      } catch (SQLException e) {
+        if (!closed) {
+          try {
+            Thread.sleep(LISTEN_POLL);
+          } catch (InterruptedException interrupted) {
+            return;
+          }
+        }
+      }
+    }
   }
 }

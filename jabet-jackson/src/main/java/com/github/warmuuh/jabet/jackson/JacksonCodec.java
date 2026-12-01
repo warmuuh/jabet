@@ -8,6 +8,7 @@ import com.github.warmuuh.jabet.core.TreeState;
 import com.github.warmuuh.jabet.exception.JabetException;
 import com.github.warmuuh.jabet.spi.JabetCodec;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.function.Predicate;
@@ -18,9 +19,9 @@ import tools.jackson.databind.jsontype.BasicPolymorphicTypeValidator;
 /**
  * JSON codec on Jackson 3.
  * <ul>
- *   <li>Tree state: {@code {"runId": ..., "treeName": ..., "memory": {"root/0": {"@type": ..., ...}}}};
- *       node memory records are written with their class name, so custom {@link NodeMemory} types
- *       work without registration.</li>
+ *   <li>Tree state: {@code {"runId": ..., "treeName": ..., "memory": {"root/0": {"@type": ..., ...}},
+ *       "events": [...]}}; node memory records are written with their class name, so custom
+ *       {@link NodeMemory} types work without registration; inbox events like task values.</li>
  *   <li>Blackboard: plain JSON of the registered blackboard type.</li>
  *   <li>Task values: {@code {"type": <class name>, "value": ...}}. Generic type arguments are lost,
  *       so use records or simple types as inputs and results, not e.g. {@code List<MyRecord>}.</li>
@@ -33,7 +34,8 @@ public final class JacksonCodec implements JabetCodec {
   @JsonTypeInfo(use = JsonTypeInfo.Id.CLASS, property = "@type")
   private interface NodeMemoryMixin {}
 
-  private record EncodedState(String runId, String treeName, Map<String, NodeMemory> memory) {}
+  private record EncodedState(String runId, String treeName, Map<String, NodeMemory> memory,
+                              List<EncodedValue> events) {}
 
   private record EncodedValue(String type, JsonNode value) {}
 
@@ -63,7 +65,9 @@ public final class JacksonCodec implements JabetCodec {
   public String encodeState(TreeState state) {
     Map<String, NodeMemory> memory = new TreeMap<>(); // sorted for stable, diff-friendly output
     state.memorySnapshot().forEach((nodeId, nodeMemory) -> memory.put(nodeId.id(), nodeMemory));
-    return mapper.writeValueAsString(new EncodedState(state.runId().id(), state.treeName(), memory));
+    List<EncodedValue> events = state.eventsSnapshot().stream().map(this::toEncodedValue).toList();
+    return mapper.writeValueAsString(
+        new EncodedState(state.runId().id(), state.treeName(), memory, events));
   }
 
   @Override
@@ -71,7 +75,9 @@ public final class JacksonCodec implements JabetCodec {
     EncodedState decoded = mapper.readValue(encoded, EncodedState.class);
     Map<NodeId, NodeMemory> memory = new LinkedHashMap<>();
     decoded.memory().forEach((nodeId, nodeMemory) -> memory.put(new NodeId(nodeId), nodeMemory));
-    return TreeState.restore(new RunId(decoded.runId()), decoded.treeName(), memory);
+    List<Object> events = decoded.events() == null ? List.of()
+        : decoded.events().stream().map(this::fromEncodedValue).toList();
+    return TreeState.restore(new RunId(decoded.runId()), decoded.treeName(), memory, events);
   }
 
   @Override
@@ -86,21 +92,24 @@ public final class JacksonCodec implements JabetCodec {
 
   @Override
   public String encodeValue(Object value) {
-    if (value == null) {
-      return mapper.writeValueAsString(new EncodedValue(null, null));
-    }
-    return mapper.writeValueAsString(
-        new EncodedValue(value.getClass().getName(), mapper.valueToTree(value)));
+    return mapper.writeValueAsString(toEncodedValue(value));
   }
 
   @Override
   public Object decodeValue(String encoded) {
-    EncodedValue decoded = mapper.readValue(encoded, EncodedValue.class);
-    if (decoded.type() == null) {
+    return fromEncodedValue(mapper.readValue(encoded, EncodedValue.class));
+  }
+
+  private EncodedValue toEncodedValue(Object value) {
+    return value == null ? new EncodedValue(null, null)
+        : new EncodedValue(value.getClass().getName(), mapper.valueToTree(value));
+  }
+
+  private Object fromEncodedValue(EncodedValue encoded) {
+    if (encoded.type() == null) {
       return null;
     }
-    Class<?> type = loadValueType(decoded.type());
-    return mapper.treeToValue(decoded.value(), type);
+    return mapper.treeToValue(encoded.value(), loadValueType(encoded.type()));
   }
 
   private Class<?> loadValueType(String name) {
