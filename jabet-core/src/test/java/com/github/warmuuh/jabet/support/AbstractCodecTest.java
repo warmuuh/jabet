@@ -83,6 +83,23 @@ public abstract class AbstractCodecTest {
   }
 
   @Test
+  void roundTripsReceiveTimesOfEvents() {
+    // given
+    JabetCodec codec = createCodec();
+    Instant receivedAt = Instant.parse("2026-12-01T10:15:30.123Z");
+    TreeState state = new TreeState();
+    state.addEvent("timed", receivedAt);
+    state.addEvent("untimed");
+
+    // when
+    TreeState decoded = codec.decodeState(codec.encodeState(state));
+
+    // then
+    assertThat(decoded.inboxSnapshot()).containsExactly(
+        new TreeState.InboxEvent("timed", receivedAt), new TreeState.InboxEvent("untimed", null));
+  }
+
+  @Test
   void roundTripsEmptyTreeStateOfUnnamedTree() {
     // given
     JabetCodec codec = createCodec();

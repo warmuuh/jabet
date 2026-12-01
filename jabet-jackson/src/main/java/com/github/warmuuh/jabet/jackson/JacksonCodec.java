@@ -5,8 +5,10 @@ import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.NodeMemory;
 import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.core.TreeState;
+import com.github.warmuuh.jabet.core.TreeState.InboxEvent;
 import com.github.warmuuh.jabet.exception.JabetException;
 import com.github.warmuuh.jabet.spi.JabetCodec;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -46,9 +48,12 @@ public final class JacksonCodec implements JabetCodec {
   private interface NodeMemoryMixin {}
 
   private record EncodedState(String runId, String treeName, Map<String, NodeMemory> memory,
-                              List<EncodedValue> events) {}
+                              List<EncodedEvent> events) {}
 
   private record EncodedValue(String type, JsonNode value) {}
+
+  /** {@code receivedAt} is missing in states written before events could expire. */
+  private record EncodedEvent(String type, JsonNode value, Instant receivedAt) {}
 
   private final JsonMapper mapper;
   private final Predicate<Class<?>> allowedValueTypes;
@@ -77,7 +82,10 @@ public final class JacksonCodec implements JabetCodec {
   public String encodeState(TreeState state) {
     Map<String, NodeMemory> memory = new TreeMap<>(); // sorted for stable, diff-friendly output
     state.memorySnapshot().forEach((nodeId, nodeMemory) -> memory.put(nodeId.id(), nodeMemory));
-    List<EncodedValue> events = state.eventsSnapshot().stream().map(this::toEncodedValue).toList();
+    List<EncodedEvent> events = state.inboxSnapshot().stream().map(entry -> {
+      EncodedValue value = toEncodedValue(entry.event());
+      return new EncodedEvent(value.type(), value.value(), entry.receivedAt());
+    }).toList();
     return mapper.writeValueAsString(
         new EncodedState(state.runId().id(), state.treeName(), memory, events));
   }
@@ -87,9 +95,10 @@ public final class JacksonCodec implements JabetCodec {
     EncodedState decoded = mapper.readValue(encoded, EncodedState.class);
     Map<NodeId, NodeMemory> memory = new LinkedHashMap<>();
     decoded.memory().forEach((nodeId, nodeMemory) -> memory.put(new NodeId(nodeId), nodeMemory));
-    List<Object> events = decoded.events() == null ? List.of()
-        : decoded.events().stream().map(this::fromEncodedValue).toList();
-    return TreeState.restore(new RunId(decoded.runId()), decoded.treeName(), memory, events);
+    List<InboxEvent> inbox = decoded.events() == null ? List.of()
+        : decoded.events().stream().map(event -> new InboxEvent(
+            fromEncodedValue(new EncodedValue(event.type(), event.value())), event.receivedAt())).toList();
+    return TreeState.restoreWithInbox(new RunId(decoded.runId()), decoded.treeName(), memory, inbox);
   }
 
   @Override

@@ -16,17 +16,24 @@ import java.util.function.Predicate;
  * across many concurrent runs and the state can be persisted between ticks.
  *
  * <p>It also holds the run's event inbox: events signalled to the run (e.g. a human's answer) wait
- * here until an {@code awaitEvent} node consumes them. Events are persisted with the state.
+ * here until an {@code awaitEvent} node consumes them, or until they expire (see
+ * {@link #expireEvents}). Events are persisted with the state.
  *
  * <p>Besides that, nodes can leave a wake-up request for the tick loop (e.g. a timeout deadline).
  * It is only a hint for the current tick and is not part of the persisted state.
  */
 public class TreeState implements Serializable {
 
+  /**
+   * An event in the inbox with the time it was received; {@code receivedAt} is null for events added
+   * without a time, which never expire.
+   */
+  public record InboxEvent(Object event, Instant receivedAt) implements Serializable {}
+
   private final RunId runId;
   private final String treeName;
   private final Map<NodeId, NodeMemory> memory = new HashMap<>();
-  private final List<Object> events = new ArrayList<>();
+  private final List<InboxEvent> events = new ArrayList<>();
   private transient Instant wakeUpAt;
 
   /** State for a new run of an unnamed tree with a random {@link RunId}, e.g. for manual ticking. */
@@ -45,12 +52,19 @@ public class TreeState implements Serializable {
     return restore(runId, treeName, memory, List.of());
   }
 
-  /** Recreates a state including its event inbox, e.g. when decoding a persisted run. */
+  /** Recreates a state including its event inbox (events without receive time). */
   public static TreeState restore(RunId runId, String treeName, Map<NodeId, NodeMemory> memory,
       List<?> events) {
+    return restoreWithInbox(runId, treeName, memory,
+        events.stream().map(event -> new InboxEvent(event, null)).toList());
+  }
+
+  /** Recreates a state including its event inbox, e.g. when decoding a persisted run. */
+  public static TreeState restoreWithInbox(RunId runId, String treeName,
+      Map<NodeId, NodeMemory> memory, List<InboxEvent> inbox) {
     TreeState state = new TreeState(runId, treeName);
     state.memory.putAll(memory);
-    state.events.addAll(events);
+    state.events.addAll(inbox);
     return state;
   }
 
@@ -81,15 +95,20 @@ public class TreeState implements Serializable {
     return memory.isEmpty();
   }
 
-  /** Adds an event to the inbox. Events must be encodable by the run's codec. */
+  /** Adds an event that never expires to the inbox. Events must be encodable by the run's codec. */
   public void addEvent(Object event) {
-    events.add(event);
+    addEvent(event, null);
+  }
+
+  /** Adds an event received at {@code receivedAt} to the inbox. */
+  public void addEvent(Object event, Instant receivedAt) {
+    events.add(new InboxEvent(event, receivedAt));
   }
 
   /** Removes and returns the oldest event of the given type that matches. */
   public <E> Optional<E> takeEvent(Class<E> type, Predicate<? super E> matches) {
-    for (Iterator<Object> it = events.iterator(); it.hasNext(); ) {
-      Object event = it.next();
+    for (Iterator<InboxEvent> it = events.iterator(); it.hasNext(); ) {
+      Object event = it.next().event();
       if (type.isInstance(event) && matches.test(type.cast(event))) {
         it.remove();
         return Optional.of(type.cast(event));
@@ -98,8 +117,24 @@ public class TreeState implements Serializable {
     return Optional.empty();
   }
 
-  /** Copy of the event inbox, oldest first. */
+  /**
+   * Removes events received before {@code receivedBefore}, e.g. answers nobody waits for anymore.
+   *
+   * @return the number of removed events
+   */
+  public int expireEvents(Instant receivedBefore) {
+    int before = events.size();
+    events.removeIf(entry -> entry.receivedAt() != null && entry.receivedAt().isBefore(receivedBefore));
+    return before - events.size();
+  }
+
+  /** Copy of the events in the inbox, oldest first. */
   public List<Object> eventsSnapshot() {
+    return events.stream().map(InboxEvent::event).toList();
+  }
+
+  /** Copy of the inbox with receive times, oldest first, e.g. for encoding. */
+  public List<InboxEvent> inboxSnapshot() {
     return List.copyOf(events);
   }
 

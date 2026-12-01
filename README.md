@@ -290,6 +290,8 @@ Events wait in the run's inbox (part of `TreeState`) until an `awaitEvent` takes
 that arrives early is not lost. With persistence, `signal` stores the event in the `RunStore` and the
 owning pod picks it up; it is removed in the same transaction that saves the state containing it.
 Use `signal` for anything that must work across pods; `run.update(...)` only reaches local runs.
+Events nobody consumes stay until the run ends, or until they are older than the runtime's
+`eventExpiry(Duration)`.
 See [docs/event-handling.md](docs/event-handling.md) for how events travel to the run and why
 each is processed exactly once.
 
@@ -485,7 +487,6 @@ and the blackboard's fields are not final, since Jackson silently skips final fi
 - Changing a tree's structure breaks resuming runs that are in progress (no tree versioning yet).
 - Open work and known gaps are tracked in [GitHub issues](https://github.com/warmuuh/jabet/issues).
 - `run.update(...)` only reaches runs owned by the same pod; use `runtime.signal(...)` across pods.
-- Events nobody waits for stay in the run's inbox until the run ends.
 
 ## Modules
 

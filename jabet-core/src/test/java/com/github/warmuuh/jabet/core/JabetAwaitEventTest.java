@@ -7,6 +7,7 @@ import com.github.warmuuh.jabet.JabetServices;
 import com.github.warmuuh.jabet.support.ManualTaskExecutor;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.time.Instant;
 import java.util.List;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
@@ -40,6 +41,25 @@ class JabetAwaitEventTest {
         .containsExactly(TickResult.RUNNING, TickResult.RUNNING, TickResult.SUCCESS);
     assertThat(blackboard).containsExactly("approved: false");
     assertThat(treeState.eventsSnapshot()).containsExactly(new Approval("other", true), "unrelated");
+  }
+
+  @Test
+  void expiredEventsAreNotConsumed() {
+    // given
+    TreeState treeState = new TreeState();
+    Instant now = Instant.parse("2026-12-01T10:00:00Z");
+    treeState.addEvent(new Approval("deploy-fix", true), now.minusSeconds(120));
+    treeState.addEvent("recent", now.minusSeconds(10));
+    treeState.addEvent("untimed");
+
+    // when
+    int expired = treeState.expireEvents(now.minusSeconds(60));
+    TickResult result = tree.onTick(blackboard, treeState);
+
+    // then
+    assertThat(expired).isEqualTo(1);
+    assertThat(result).isEqualTo(TickResult.RUNNING);
+    assertThat(treeState.eventsSnapshot()).containsExactly("recent", "untimed");
   }
 
   @Test

@@ -67,6 +67,7 @@ public final class JabetRuntime implements AutoCloseable {
 
   private final JabetServices services;
   private final Duration idleInterval;
+  private final Duration eventExpiry;
   private final Persistence persistence;
   private final ConcurrentMap<String, Registration<?>> registry = new ConcurrentHashMap<>();
   private final ConcurrentMap<RunId, Run<?>> runs = new ConcurrentHashMap<>();
@@ -108,6 +109,7 @@ public final class JabetRuntime implements AutoCloseable {
   private JabetRuntime(Builder builder) {
     this.services = builder.services;
     this.idleInterval = builder.idleInterval;
+    this.eventExpiry = builder.eventExpiry;
     this.persistence = builder.store == null ? null
         : new Persistence(builder.store, builder.codec, builder.owner, builder.leaseDuration,
             builder.retention);
@@ -330,6 +332,7 @@ public final class JabetRuntime implements AutoCloseable {
     private Duration leaseDuration = DEFAULT_LEASE_DURATION;
     private boolean recoverAutomatically = true;
     private Duration retention;
+    private Duration eventExpiry;
 
     private Builder(JabetServices services) {
       this.services = services;
@@ -377,6 +380,19 @@ public final class JabetRuntime implements AutoCloseable {
         throw new IllegalArgumentException("retention must not be negative, was " + retention);
       }
       this.retention = retention;
+      return this;
+    }
+
+    /**
+     * Drops events that waited longer than {@code eventExpiry} in a run's inbox without being
+     * consumed, e.g. a late answer nobody waits for anymore. The age counts from when the run's
+     * owner received the event. By default events stay until the run ends.
+     */
+    public Builder eventExpiry(Duration eventExpiry) {
+      if (eventExpiry.isNegative()) {
+        throw new IllegalArgumentException("eventExpiry must not be negative, was " + eventExpiry);
+      }
+      this.eventExpiry = eventExpiry;
       return this;
     }
 
@@ -452,7 +468,8 @@ public final class JabetRuntime implements AutoCloseable {
 
     /** Without persistence: puts the event into the inbox on the run's thread. */
     void deliver(Object event) {
-      mailbox.add(new Event<>(blackboard -> treeState.addEvent(event), new CompletableFuture<>()));
+      mailbox.add(new Event<>(blackboard -> treeState.addEvent(event, services.clock().instant()),
+          new CompletableFuture<>()));
     }
 
     void handOver() {
@@ -478,6 +495,9 @@ public final class JabetRuntime implements AutoCloseable {
             return;
           }
           fetchEvents();
+          if (eventExpiry != null) {
+            treeState.expireEvents(services.clock().instant().minus(eventExpiry));
+          }
           TickResult tickResult = tree.onTick(blackboard, treeState);
           if (tickResult != TickResult.RUNNING) {
             persist(tickResult == TickResult.SUCCESS ? RunStatus.SUCCEEDED : RunStatus.FAILED);
@@ -520,7 +540,7 @@ public final class JabetRuntime implements AutoCloseable {
       eventsPending = false; // set before reading, so events appended meanwhile trigger another fetch
       for (StoredEvent event : persistence.store().pendingEvents(id())) {
         if (unsavedEventIds.add(event.id())) {
-          treeState.addEvent(persistence.codec().decodeValue(event.event()));
+          treeState.addEvent(persistence.codec().decodeValue(event.event()), services.clock().instant());
         }
       }
     }

@@ -256,8 +256,11 @@ These follow directly from the design. Keep them in mind when you build trees wi
 - **`pollEvent` takes everything of its type.** It has no match predicate, and every event it
   drains is gone, even if `apply` returned `FAILURE`. Don't wait with `awaitEvent` for an event
   type that a guard polls at the same time. The guard runs first and drains the events.
-- **Unconsumed events never expire.** Events that no node takes stay in the inbox (and so in every
-  saved state) until the run ends. Expiry is tracked in [#9](https://github.com/warmuuh/jabet/issues/9).
+- **Unconsumed events stay until they expire.** Events that no node takes stay in the inbox (and
+  so in every saved state) until the run ends, unless the runtime has an `eventExpiry`. Then they
+  are dropped before a tick once they are older than that. The age counts from when the owner moved
+  the event into the inbox (runtime clock), not from the `signal` call. Events added with
+  `treeState.addEvent(event)` (no time) never expire.
 - **Events are code-loading data.** The Jackson codec stores events like task values, with a class
   name envelope, and loads that class on decode. Only trusted parties may write to the store.
 - **Same trees everywhere.** The pod that decodes an event must have the event class on its

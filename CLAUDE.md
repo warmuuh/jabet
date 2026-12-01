@@ -94,7 +94,8 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   `JabetChoose` (decision as a task, input `Choice`, result mapped to the index by `apply`); decorators (sealed base `JabetDecorator`) `JabetInverter`, `JabetForceSuccess`,
   `JabetForceFailure`, `JabetOnce`, `JabetRetry`, `JabetRepeat`, `JabetTimeout`, `JabetCooldown`.
   `TreeState` carries the run's `RunId`, the tree name and a transient wake-up request for the tick
-  loop, plus the run's event inbox (`addEvent`, `takeEvent`). `JabetAsyncAction.execute(input)` is
+  loop, plus the run's event inbox (`addEvent`, `takeEvent`, `expireEvents`; entries are
+  `InboxEvent`s with a receive time, which the runtime sets and uses for `eventExpiry`). `JabetAsyncAction.execute(input)` is
   what workers call, also on other pods. `JabetAwaitEvent` (blocking) and `JabetPollEvent` (non-blocking, for guards) consume events from
   the inbox.
   `NodeMetadata` (kind, label) describes nodes; `TaskNode` marks nodes whose work runs as a task.

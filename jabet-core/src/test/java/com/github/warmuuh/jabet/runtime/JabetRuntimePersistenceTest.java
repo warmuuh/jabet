@@ -261,6 +261,38 @@ class JabetRuntimePersistenceTest {
     assertThat(clockedStore.load(run.id())).isEmpty();
   }
 
+  @Test
+  void dropsEventsThatNobodyConsumedInTime() throws Exception {
+    // given
+    MutableClock clock = new MutableClock();
+    JabetServices clocked = services.withClock(clock);
+    JabetRuntime pod = JabetRuntime.builder(clocked)
+        .persistence(store, codec)
+        .idleInterval(Duration.ofMinutes(1))
+        .recoverAutomatically(false)
+        .eventExpiry(Duration.ofMinutes(5))
+        .build()
+        .register(TREE, Jabet.tree(clocked, root -> root
+            .awaitEvent(Integer.class, (bb, number) -> bb.getLog().add("got " + number))), Investigation.class);
+    runtimes.add(pod);
+    JabetRun<Investigation> run = pod.start(TREE, new Investigation("INC-1"));
+    pod.signal(run.id(), "stray message");
+    await(() -> inbox(run.id()).contains("stray message"));
+
+    // when
+    clock.advance(Duration.ofMinutes(10));
+    run.wakeUp();
+
+    // then
+    await(() -> inbox(run.id()).isEmpty());
+    pod.signal(run.id(), 7);
+    assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+  }
+
+  private List<Object> inbox(RunId runId) {
+    return codec.decodeState(store.load(runId).orElseThrow().state()).eventsSnapshot();
+  }
+
   private JabetRuntime pod(String name) {
     JabetRuntime runtime = JabetRuntime.builder(services)
         .persistence(store, codec)
