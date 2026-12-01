@@ -78,8 +78,6 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   virtual thread per run, mailbox for `update`/`wakeUp`, optional persistence with leases and
   recovery) and dependency-free SPI implementations: `InMemoryTaskExecutor`, `InMemoryRunStore`,
   `JavaSerializationCodec`.
-- `agentic/` – `Prompt` is an old experiment; ignore it and don't build on it. The agentic
-  primitives of step 8 go into the separate `jabet-agentic` module.
 - `exception/` – `JabetException` (runtime) and subtypes.
 
 ## Conventions for node implementations
