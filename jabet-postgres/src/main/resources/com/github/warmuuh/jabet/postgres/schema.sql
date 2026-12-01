@@ -15,6 +15,8 @@ create table if not exists jabet_run (
 
 create index if not exists jabet_run_takeover on jabet_run (lease_until) where status = 'ACTIVE';
 
+create index if not exists jabet_run_finished on jabet_run (updated_at) where status <> 'ACTIVE';
+
 create table if not exists jabet_task (
     task_id       text primary key,
     run_id        text        not null,
@@ -32,6 +34,8 @@ create table if not exists jabet_task (
 );
 
 create index if not exists jabet_task_open on jabet_task (created_at) where status in ('PENDING', 'RUNNING');
+
+create index if not exists jabet_task_finished on jabet_task (finished_at) where finished_at is not null;
 
 create table if not exists jabet_run_event (
     event_id   bigserial primary key,

@@ -57,11 +57,13 @@ public final class JabetRuntime implements AutoCloseable {
   private static final Duration DEFAULT_LEASE_DURATION = Duration.ofSeconds(30);
   private static final Duration CLOSE_TIMEOUT = Duration.ofSeconds(10);
   private static final int RECOVERY_BATCH = 100;
+  private static final Duration PURGE_INTERVAL = Duration.ofMinutes(1);
 
   private record Registration<BB>(String name, JabetNode<BB, ?> tree, Class<BB> blackboardType,
                                   Map<NodeId, JabetNode<BB, ?>> nodes) {}
 
-  private record Persistence(RunStore store, JabetCodec codec, String owner, Duration leaseDuration) {}
+  private record Persistence(RunStore store, JabetCodec codec, String owner, Duration leaseDuration,
+                             Duration retention) {}
 
   private final JabetServices services;
   private final Duration idleInterval;
@@ -107,7 +109,8 @@ public final class JabetRuntime implements AutoCloseable {
     this.services = builder.services;
     this.idleInterval = builder.idleInterval;
     this.persistence = builder.store == null ? null
-        : new Persistence(builder.store, builder.codec, builder.owner, builder.leaseDuration);
+        : new Persistence(builder.store, builder.codec, builder.owner, builder.leaseDuration,
+            builder.retention);
     services.taskExecutor().addCompletionListener(completionListener);
     services.taskExecutor().attach(workResolver);
     if (persistence != null) {
@@ -194,6 +197,21 @@ public final class JabetRuntime implements AutoCloseable {
   }
 
   /**
+   * Deletes runs and tasks that finished at least the {@link Builder#retention retention} ago (no-op
+   * without persistence or retention). Runs automatically about once a minute together with the
+   * recovery; public for tests and manual use.
+   *
+   * @return the number of deleted runs
+   */
+  public int purgeFinished() {
+    if (persistence == null || persistence.retention() == null) {
+      return 0;
+    }
+    services.taskExecutor().deleteFinishedTasks(persistence.retention());
+    return persistence.store().deleteFinishedRuns(persistence.retention());
+  }
+
+  /**
    * Stops all local runs. With persistence they are saved and their leases released, so another
    * runtime takes them over (graceful pod shutdown). Without persistence they are cancelled.
    * Waits up to 10 seconds for the runs to stop.
@@ -255,10 +273,16 @@ public final class JabetRuntime implements AutoCloseable {
 
   private void recoveryLoop() {
     Duration interval = persistence.leaseDuration().dividedBy(2);
+    Instant nextPurge = services.clock().instant();
     while (!Thread.currentThread().isInterrupted()) {
       try {
         Thread.sleep(interval);
         recoverRuns();
+        Instant now = services.clock().instant();
+        if (!now.isBefore(nextPurge)) {
+          nextPurge = now.plus(PURGE_INTERVAL);
+          purgeFinished();
+        }
       } catch (InterruptedException e) {
         return;
       } catch (RuntimeException e) {
@@ -305,6 +329,7 @@ public final class JabetRuntime implements AutoCloseable {
     private String owner = "jabet-" + UUID.randomUUID();
     private Duration leaseDuration = DEFAULT_LEASE_DURATION;
     private boolean recoverAutomatically = true;
+    private Duration retention;
 
     private Builder(JabetServices services) {
       this.services = services;
@@ -338,6 +363,20 @@ public final class JabetRuntime implements AutoCloseable {
     /** Whether to look for runs to take over every half lease duration (default true). */
     public Builder recoverAutomatically(boolean recoverAutomatically) {
       this.recoverAutomatically = recoverAutomatically;
+      return this;
+    }
+
+    /**
+     * Deletes finished runs (with leftover events) and finished tasks once they are older than
+     * {@code retention}; by default they are kept forever. Every pod may purge, deleting is
+     * idempotent. Keep the retention well above the longest time a pod may be down: a task result
+     * that nobody has read yet is deleted as well.
+     */
+    public Builder retention(Duration retention) {
+      if (retention.isNegative()) {
+        throw new IllegalArgumentException("retention must not be negative, was " + retention);
+      }
+      this.retention = retention;
       return this;
     }
 

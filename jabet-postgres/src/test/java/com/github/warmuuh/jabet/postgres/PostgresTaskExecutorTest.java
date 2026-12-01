@@ -62,6 +62,31 @@ class PostgresTaskExecutorTest {
   }
 
   @Test
+  void deletesFinishedTasksAfterRetention() throws Exception {
+    // given
+    PostgresTaskExecutor executor = pod("pod-a", input -> input + " done");
+    CompletableFuture<TaskId> finished = new CompletableFuture<>();
+    executor.addCompletionListener((run, task) -> {
+      if (run.equals(runId)) {
+        finished.complete(task);
+      }
+    });
+    TaskId done = executor.submit(request("query"), input -> null);
+    finished.get(10, TimeUnit.SECONDS);
+    TaskId pending = pod("pod-b", null).submit(new TaskRequest(runId, "other-tree", NODE, "x"), input -> null);
+
+    // when
+    executor.deleteFinishedTasks(Duration.ofHours(1));
+    TaskStatus withinRetention = executor.poll(done);
+    executor.deleteFinishedTasks(Duration.ZERO);
+
+    // then
+    assertThat(withinRetention).isEqualTo(new TaskStatus.Succeeded("query done"));
+    assertThat(executor.poll(done)).isEqualTo(new TaskStatus.Unknown());
+    assertThat(executor.poll(pending)).isEqualTo(new TaskStatus.Pending());
+  }
+
+  @Test
   void runsTaskSubmittedOnAnotherPod() throws Exception {
     // given: pod A only submits (no runtime attached), pod B has the work function
     PostgresTaskExecutor podA = pod("pod-a", null);

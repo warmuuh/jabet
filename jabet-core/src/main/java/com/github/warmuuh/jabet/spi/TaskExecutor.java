@@ -1,5 +1,6 @@
 package com.github.warmuuh.jabet.spi;
 
+import java.time.Duration;
 import java.util.function.Function;
 
 /**
@@ -34,6 +35,16 @@ public interface TaskExecutor {
   void addCompletionListener(TaskCompletionListener listener);
 
   void removeCompletionListener(TaskCompletionListener listener);
+
+  /**
+   * Deletes tasks that finished at least {@code retention} ago. Only executors that keep finished
+   * tasks (e.g. so that a new run owner can read results) need to implement it.
+   *
+   * @return the number of deleted tasks
+   */
+  default int deleteFinishedTasks(Duration retention) {
+    return 0;
+  }
 
   /**
    * Called by a runtime so that this executor can run tasks submitted elsewhere. Local executors

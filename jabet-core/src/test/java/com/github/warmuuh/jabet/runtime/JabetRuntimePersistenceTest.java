@@ -17,6 +17,7 @@ import com.github.warmuuh.jabet.spi.StoredRun;
 import com.github.warmuuh.jabet.spi.TaskWorkResolver;
 import com.github.warmuuh.jabet.support.Fixtures.Investigation;
 import com.github.warmuuh.jabet.support.ManualTaskExecutor;
+import com.github.warmuuh.jabet.support.MutableClock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -230,6 +231,34 @@ class JabetRuntimePersistenceTest {
         .hasValueSatisfying(work -> assertThat(work.apply("INC-3")).isEqualTo("hypothesis for INC-3"));
     assertThat(resolver.resolve(TREE, new NodeId("root/0"))).isEmpty();   // not a task node
     assertThat(resolver.resolve("unknown", new NodeId("root/1"))).isEmpty();
+  }
+
+  @Test
+  void purgesRunsFinishedLongerThanTheRetention() throws Exception {
+    // given
+    MutableClock clock = new MutableClock();
+    InMemoryRunStore clockedStore = new InMemoryRunStore(clock);
+    JabetServices clocked = services.withClock(clock);
+    JabetRuntime pod = JabetRuntime.builder(clocked)
+        .persistence(clockedStore, codec)
+        .idleInterval(Duration.ofMinutes(1))
+        .recoverAutomatically(false)
+        .retention(Duration.ofHours(1))
+        .build()
+        .register(TREE, Jabet.tree(clocked, root -> root.action(bb -> { })), Investigation.class);
+    runtimes.add(pod);
+    JabetRun<Investigation> run = pod.start(TREE, new Investigation("INC-1"));
+    run.result().get(5, TimeUnit.SECONDS);
+
+    // when
+    int withinRetention = pod.purgeFinished();
+    clock.advance(Duration.ofHours(2));
+    int afterRetention = pod.purgeFinished();
+
+    // then
+    assertThat(withinRetention).isZero();
+    assertThat(afterRetention).isEqualTo(1);
+    assertThat(clockedStore.load(run.id())).isEmpty();
   }
 
   private JabetRuntime pod(String name) {

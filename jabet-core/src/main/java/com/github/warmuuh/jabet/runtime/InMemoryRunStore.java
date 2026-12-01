@@ -8,6 +8,8 @@ import com.github.warmuuh.jabet.spi.RunStatus;
 import com.github.warmuuh.jabet.spi.RunStore;
 import com.github.warmuuh.jabet.spi.StoredEvent;
 import com.github.warmuuh.jabet.spi.StoredRun;
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -19,22 +21,38 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 
-/** {@link RunStore} in this JVM; several runtimes sharing one instance behave like several pods. */
+/**
+ * {@link RunStore} in this JVM; several runtimes sharing one instance behave like several pods. Its
+ * {@link Clock} measures when runs finished (for {@link #deleteFinishedRuns}).
+ */
 public final class InMemoryRunStore implements RunStore {
 
-  private record Entry(StoredRun run, String owner, Instant leaseUntil) {}
+  private record Entry(StoredRun run, String owner, Instant leaseUntil, Instant updatedAt) {
+    Entry(StoredRun run, String owner, Instant leaseUntil) {
+      this(run, owner, leaseUntil, null);
+    }
+  }
 
   private final Map<RunId, Entry> runs = new LinkedHashMap<>();
   private final Map<RunId, List<StoredEvent>> events = new HashMap<>();
   private final List<RunEventListener> listeners = new CopyOnWriteArrayList<>();
+  private final Clock clock;
   private long nextEventId = 1;
+
+  public InMemoryRunStore() {
+    this(Clock.systemUTC());
+  }
+
+  public InMemoryRunStore(Clock clock) {
+    this.clock = clock;
+  }
 
   @Override
   public synchronized void create(StoredRun run, String owner, Instant leaseUntil) {
     if (runs.containsKey(run.runId())) {
       throw new JabetException("run " + run.runId() + " already exists");
     }
-    runs.put(run.runId(), new Entry(run, owner, leaseUntil));
+    runs.put(run.runId(), new Entry(run, owner, leaseUntil, clock.instant()));
   }
 
   @Override
@@ -53,7 +71,7 @@ public final class InMemoryRunStore implements RunStore {
     long version = expectedVersion + 1;
     StoredRun saved = new StoredRun(runId, entry.run().treeName(), state, blackboard, version, status);
     boolean active = status == RunStatus.ACTIVE;
-    runs.put(runId, new Entry(saved, active ? owner : null, active ? leaseUntil : null));
+    runs.put(runId, new Entry(saved, active ? owner : null, active ? leaseUntil : null, clock.instant()));
     List<StoredEvent> pending = events.get(runId);
     if (pending != null) {
       pending.removeIf(event -> consumedEventIds.contains(event.id()));
@@ -70,7 +88,7 @@ public final class InMemoryRunStore implements RunStore {
     if (!isFree(entry, now) && !owner.equals(entry.owner())) {
       return false;
     }
-    runs.put(runId, new Entry(entry.run(), owner, leaseUntil));
+    runs.put(runId, new Entry(entry.run(), owner, leaseUntil, entry.updatedAt()));
     return true;
   }
 
@@ -78,7 +96,7 @@ public final class InMemoryRunStore implements RunStore {
   public synchronized void release(RunId runId, String owner) {
     Entry entry = runs.get(runId);
     if (entry != null && owner.equals(entry.owner())) {
-      runs.put(runId, new Entry(entry.run(), null, null));
+      runs.put(runId, new Entry(entry.run(), null, null, entry.updatedAt()));
     }
   }
 
@@ -108,6 +126,20 @@ public final class InMemoryRunStore implements RunStore {
   @Override
   public synchronized List<StoredEvent> pendingEvents(RunId runId) {
     return List.copyOf(events.getOrDefault(runId, List.of()));
+  }
+
+  @Override
+  public synchronized int deleteFinishedRuns(Duration retention) {
+    Instant cutoff = clock.instant().minus(retention);
+    List<RunId> finished = runs.values().stream()
+        .filter(entry -> entry.run().status() != RunStatus.ACTIVE && !entry.updatedAt().isAfter(cutoff))
+        .map(entry -> entry.run().runId())
+        .toList();
+    finished.forEach(runId -> {
+      runs.remove(runId);
+      events.remove(runId);
+    });
+    return finished.size();
   }
 
   @Override

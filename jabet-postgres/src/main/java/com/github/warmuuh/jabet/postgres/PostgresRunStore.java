@@ -136,6 +136,14 @@ public final class PostgresRunStore implements RunStore {
         row -> new StoredEvent(row.getLong("event_id"), row.getString("event")), runId.id());
   }
 
+  @Override
+  public int deleteFinishedRuns(Duration retention) {
+    return jdbc.update("""
+        delete from jabet_run
+         where status <> 'ACTIVE' and updated_at <= now() - (? * interval '1 millisecond')""",
+        retention.toMillis()); // events are deleted by the foreign key cascade
+  }
+
   /** Returns once notifications are being received (or after 10 seconds if the database is down). */
   @Override
   public void addEventListener(RunEventListener listener) {

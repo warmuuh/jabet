@@ -262,6 +262,46 @@ public abstract class AbstractRunStoreTest {
     assertThat(notified).contains(runId);
   }
 
+  @Test
+  void deletesFinishedRunsWithTheirEvents() {
+    // given
+    create("pod-a", LATER);
+    store.appendEvent(runId, "never consumed");
+    store.save(runId, 0, "pod-a", "state-1", "bb-1", RunStatus.SUCCEEDED, LATER, List.of());
+
+    // when
+    store.deleteFinishedRuns(Duration.ZERO);
+
+    // then
+    assertThat(store.load(runId)).isEmpty();
+    assertThat(store.pendingEvents(runId)).isEmpty();
+  }
+
+  @Test
+  void neverDeletesActiveRuns() {
+    // given
+    create("pod-a", LATER);
+
+    // when
+    store.deleteFinishedRuns(Duration.ZERO);
+
+    // then
+    assertThat(store.load(runId)).isPresent();
+  }
+
+  @Test
+  void keepsFinishedRunWithinRetention() {
+    // given
+    create("pod-a", LATER);
+    store.save(runId, 0, "pod-a", "state-1", "bb-1", RunStatus.CANCELLED, LATER, List.of());
+
+    // when
+    store.deleteFinishedRuns(Duration.ofHours(1));
+
+    // then
+    assertThat(store.load(runId)).isPresent();
+  }
+
   private void create(String owner, Instant leaseUntil) {
     store.create(new StoredRun(runId, "investigation", "state-0", "bb-0", 0, RunStatus.ACTIVE),
         owner, leaseUntil);

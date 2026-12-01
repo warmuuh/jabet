@@ -356,9 +356,13 @@ expires; on a graceful shutdown (`runtime.close()`) the leases are released righ
 JabetRuntime runtime = JabetRuntime.builder(services)
     .persistence(runStore, new JacksonCodec())   // jabet-jackson; or JavaSerializationCodec in core
     .owner(podName)
+    .retention(Duration.ofDays(30))              // delete finished runs and tasks after 30 days
     .build()
     .register("incident-investigation", tree, Incident.class);
 ```
+
+Finished runs and tasks are kept (e.g. for audits) until they are older than the `retention`;
+without one they are never deleted.
 
 With the `jabet-postgres` module, pods share one database:
 

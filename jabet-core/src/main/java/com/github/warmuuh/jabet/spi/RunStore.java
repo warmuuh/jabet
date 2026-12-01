@@ -2,6 +2,7 @@ package com.github.warmuuh.jabet.spi;
 
 import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.exception.RunConflictException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
@@ -54,6 +55,14 @@ public interface RunStore extends AutoCloseable {
 
   /** Events of the run that are not consumed yet, oldest first. */
   List<StoredEvent> pendingEvents(RunId runId);
+
+  /**
+   * Deletes runs that finished (any status but {@link RunStatus#ACTIVE}) at least {@code retention}
+   * ago, together with their leftover events. The finish time is measured with the store's own time.
+   *
+   * @return the number of deleted runs
+   */
+  int deleteFinishedRuns(Duration retention);
 
   void addEventListener(RunEventListener listener);
 

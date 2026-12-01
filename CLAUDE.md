@@ -189,7 +189,8 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 - **Postgres executor:** workers only claim tasks whose `tree_name` is known to an attached
   resolver (`TaskWorkResolver.treeNames()`), so pods with different trees can share the table.
   Trees using it must therefore be registered in a runtime. Task rows are kept after completion so
-  a new run owner can still read results. Database time (`now()`) is used for task claims; the
+  a new run owner can still read results, until the runtime's `retention` purges them
+  (`deleteFinishedTasks` / `RunStore.deleteFinishedRuns`, both measured with the backend's time). Database time (`now()`) is used for task claims; the
   runtime's `Clock` for run leases.
 - **Run ownership:** the lease lives on the run row of the `RunStore`. Every save checks version and
   owner (`RunConflictException` otherwise); a run that hits a conflict stops locally *without*
@@ -222,7 +223,6 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 ## Known limitations
 
 - Changing a tree's structure breaks resuming runs that are in progress (no tree versioning yet).
-- Finished runs and tasks are never deleted (retention: issue #2).
 - Further gaps are tracked as GitHub issues; add new ones there.
 
 ## Tests

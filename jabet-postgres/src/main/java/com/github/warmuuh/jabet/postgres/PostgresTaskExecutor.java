@@ -42,7 +42,8 @@ import org.postgresql.PGNotification;
  *   <li>{@code LISTEN/NOTIFY} wakes workers on new tasks, notifies completion listeners on every pod
  *       and interrupts cancelled tasks. Workers also poll periodically in case a notification was
  *       missed.</li>
- *   <li>Rows are kept after completion, so a new owner of a run can still read results.</li>
+ *   <li>Rows are kept after completion, so a new owner of a run can still read results, until
+ *       {@link #deleteFinishedTasks} removes them (the runtime's retention).</li>
  * </ul>
  */
 public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
@@ -122,6 +123,15 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
       }
       return null;
     });
+  }
+
+  /** Deletes finished (succeeded, failed or cancelled) tasks, measured with database time. */
+  @Override
+  public int deleteFinishedTasks(Duration retention) {
+    return jdbc.update("""
+        delete from jabet_task
+         where status in ('SUCCEEDED', 'FAILED', 'CANCELLED')
+           and finished_at <= now() - (? * interval '1 millisecond')""", retention.toMillis());
   }
 
   @Override
