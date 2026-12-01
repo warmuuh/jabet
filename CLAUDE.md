@@ -46,7 +46,7 @@ source ~/.sdkman/bin/sdkman-init.sh && sdk use java 25-tem && mvn test
 - `core/` – engine: `JabetNode` (contract), `JabetAbstractNode` (holds `NodeId` + initial memory and
   `getMemory`/`setMemory`/`resetMemory` helpers), `TreeState`, `NodeMemory`, `TickResult`, and the
   node implementations: leaves `JabetAction`, `JabetCondition`, `JabetAsyncAction`; composites
-  `JabetSequence`, `JabetSelector`, `JabetParallel`; decorators (sealed base `JabetDecorator`) `JabetInverter`, `JabetForceSuccess`,
+  `JabetSequence`, `JabetSelector`, `JabetParallel`, `JabetReactiveSequence`, `JabetReactiveSelector`; decorators (sealed base `JabetDecorator`) `JabetInverter`, `JabetForceSuccess`,
   `JabetForceFailure`, `JabetOnce`, `JabetRetry`, `JabetRepeat`, `JabetTimeout`.
 - `spi/` – interfaces for pluggable infrastructure: `TaskExecutor`, `TaskId`, `TaskStatus`.
 - `runtime/` – in-memory implementations of the SPIs (`InMemoryTaskExecutor`, virtual threads).
@@ -78,6 +78,9 @@ source ~/.sdkman/bin/sdkman-init.sh && sdk use java 25-tem && mvn test
   starts a new iteration, or when the whole tree is reset / a fresh `TreeState` is used for a new run.
   `Once` is the one node whose memory outlives its terminal result.
 - Loops (`Retry`, `Repeat`) iterate within the same tick until the child returns `RUNNING`.
+- `cancel` on a node that is not running must have no effect, in particular it must not clear a
+  `Once` cache. Composites only cancel children that are actually running: reactive composites
+  preempt the previously running child only if it comes *after* the child that took over.
 - Composites pass the same `blackboard` and `treeState` down to children.
 - Memory records must stay serializable (`NodeMemory extends Serializable`): store IDs/handles, not
   live objects like `CompletableFuture`.

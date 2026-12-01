@@ -80,6 +80,9 @@ public final class JabetParallel<BB> extends JabetAbstractNode<BB, ParallelMemor
 
   @Override
   public void cancel(TreeState treeState) {
+    if (!hasMemory(treeState)) {
+      return; // not running
+    }
     cancelUnfinished(treeState, getMemory(treeState).finished());
     resetMemory(treeState);
   }

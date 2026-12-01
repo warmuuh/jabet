@@ -59,6 +59,8 @@ JabetNode<Incident, ?> tree = Jabet.<Incident>tree(root -> root
 | `once(...)` | runs the child once and keeps its result until reset; for side effects in reactive branches |
 | `retry(n, ...)` | runs the child up to `n` times until it succeeds |
 | `repeat(n, ...)` | runs the child `n` times; fails as soon as the child fails |
+| `reactiveSequence(...)` | like `sequence`, but re-checks all children every tick; a failing earlier child cancels the running one |
+| `reactiveSelector(...)` | like `selector`, but re-checks all children every tick; an earlier child that succeeds or runs cancels the running one |
 | `asyncAction(input, work, apply)` | runs `work` in the background, `RUNNING` until done; `FAILURE` if any step throws |
 | `parallel(policy, ...)` | ticks all children; `REQUIRE_ALL` or `REQUIRE_ONE` decides, the rest are cancelled |
 | `timeout(duration, ...)` | `FAILURE` and cancels the child if it still runs after `duration` |
@@ -86,6 +88,27 @@ in-memory executor on virtual threads and the system clock. Pass your own with
 `Jabet.tree(services, root -> ...)`, e.g. a fake clock in tests or, later, a distributed executor.
 Cancelling an async action (directly, through `timeout`, or because a `parallel` was decided)
 interrupts its thread.
+
+### Preemption
+
+Reactive composites start from the first child on every tick, so guards keep supervising running
+work:
+
+```java
+.reactiveSelector(sel -> sel
+    .sequence(abort -> abort                                   // checked on every tick
+        .condition(bb -> bb.chatSays("false alarm"))
+        .action(bb -> bb.reply("Aborting investigation.")))
+    .reactiveSequence(investigate -> investigate
+        .condition(bb -> bb.tokenBudgetLeft())                 // checked on every tick
+        .once(o -> o.asyncAction(bb -> bb.incident(), llm::proposeHypothesis, Incident::setHypothesis))
+        .asyncAction(bb -> bb.hypothesis(), honeycomb::queryTraces, Incident::addEvidence)))
+```
+
+When the abort guard succeeds, the running Honeycomb query is cancelled (its thread is interrupted).
+Children before the running one are ticked again on every tick, which is what you want for
+conditions. Wrap actions there in `once(...)`: otherwise they run again, and an async step that
+restarts preempts the work after it.
 
 ### Tree state
 
@@ -115,7 +138,7 @@ state of the whole tree so the next tick starts fresh.
 4. ~~**Async and concurrency**~~ (done): `asyncAction` (memory holds a `TaskId`), `parallel`,
    `timeout`; `TaskExecutor` SPI with an in-memory default on virtual threads; services (executor,
    clock) wired in at build time
-5. **Reactive preemption**: `ReactiveSequence`, `ReactiveSelector`
+5. ~~**Reactive preemption**~~ (done): `reactiveSequence`, `reactiveSelector`
 6. **Runtime**: event-driven tick loop (wakes on task completion, external events and timeout
    deadlines), `RunStore` SPI with an in-memory default, JSON serialization of `TreeState` and the
    blackboard, `Cooldown`

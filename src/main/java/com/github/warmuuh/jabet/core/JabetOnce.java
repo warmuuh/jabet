@@ -29,4 +29,11 @@ public final class JabetOnce<BB> extends JabetDecorator<BB, OnceMemory> {
     }
     return result;
   }
+
+  @Override
+  public void cancel(TreeState treeState) {
+    if (getMemory(treeState).result() == null) {
+      child.cancel(treeState); // only the child can be running; a cached result is kept
+    }
+  }
 }

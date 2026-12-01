@@ -10,6 +10,8 @@ import com.github.warmuuh.jabet.core.JabetInverter;
 import com.github.warmuuh.jabet.core.JabetNode;
 import com.github.warmuuh.jabet.core.JabetOnce;
 import com.github.warmuuh.jabet.core.JabetParallel;
+import com.github.warmuuh.jabet.core.JabetReactiveSelector;
+import com.github.warmuuh.jabet.core.JabetReactiveSequence;
 import com.github.warmuuh.jabet.core.JabetRepeat;
 import com.github.warmuuh.jabet.core.JabetRetry;
 import com.github.warmuuh.jabet.core.JabetSelector;
@@ -85,6 +87,23 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
   /** Runs children in order until one succeeds (logical OR, fallback). */
   public SELF selector(Consumer<CompositeBuilder<BB>> children) {
     return composite("selector", children, JabetSelector::new);
+  }
+
+  /**
+   * Sequence that re-checks all children from the first one on every tick, so earlier conditions
+   * guard the running child and cancel it as soon as they fail. Wrap actions before the running
+   * child in {@link #once} so they don't repeat.
+   */
+  public SELF reactiveSequence(Consumer<CompositeBuilder<BB>> children) {
+    return composite("reactiveSequence", children, JabetReactiveSequence::new);
+  }
+
+  /**
+   * Selector that re-checks all children from the first one on every tick; an earlier child that
+   * succeeds or runs cancels a later running child (priority preemption).
+   */
+  public SELF reactiveSelector(Consumer<CompositeBuilder<BB>> children) {
+    return composite("reactiveSelector", children, JabetReactiveSelector::new);
   }
 
   /**
