@@ -33,7 +33,7 @@ source ~/.sdkman/bin/sdkman-init.sh && sdk use java 25-tem && mvn test
 
 - Dependencies resolve through the corporate Artifactory mirror, which needs a VPN connection
   (otherwise 403). Without the VPN, `mvn -o test` still works if everything is in `~/.m2`.
-- `jabet-postgres` and `jabet-examples` tests need Docker (Testcontainers). Build a single module with
+- `jabet-postgres`, `jabet-starter` and `jabet-examples` tests need Docker (Testcontainers). Build a single module with
   `mvn test -pl jabet-core` (add `-am` to include the modules it depends on).
 - Lombok is used (`@Getter`, `@RequiredArgsConstructor`, `@StandardException`) and is wired as an
   annotation processor in `maven-compiler-plugin`.
@@ -67,6 +67,19 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   2.x, an `optional` dependency: never use Spring AI types outside the `springai` package.
   Fragments set a `kind` (and `Human.*` a label = question name). Tools for `Llm.agent` are passed
   to `LlmClient.withTools(...)`; for Spring AI they are objects with `@Tool` methods.
+- `jabet-starter` – Spring Boot 4 auto-configuration in `com.github.warmuuh.jabet.spring` (usage and
+  all properties in `jabet-starter/README.md`). `JabetAutoConfiguration` (services, runtime,
+  fallback in-memory executor and `JavaSerializationCodec`), `JabetJacksonAutoConfiguration`,
+  `JabetPostgresAutoConfiguration` (store, executor, schema init; needs a `DataSource`) and
+  `JabetAgenticAutoConfiguration` (`SpringAiLlmClient`, `InMemoryHumanChannel`); every bean is
+  `@ConditionalOnMissingBean`. The backend auto-configurations run *before* `JabetAutoConfiguration`
+  so that its fallbacks back off. Trees are `JabetTreeDefinition` beans (name, blackboard type,
+  `services -> node`), built with the application's services and registered by the runtime bean.
+  Settings are the `JabetProperties` record (`jabet.*`). All other jabet modules and Spring AI are
+  `optional` dependencies. The agentic auto-configuration is ordered last and keys on a
+  `ChatModel`/`ChatClient` bean, not on `ChatClient.Builder` (Spring AI defines a builder even
+  without a model, and its model auto-configurations declare no order). Tests use
+  `ApplicationContextRunner`; the Postgres test needs Docker.
 - `jabet-examples` – `examples/incident/IncidentInvestigationAgent`, the reference scenario of the
   project (see README). When an API change affects how agents are written, update it and its test,
   which runs the whole scenario with fakes (real runtime, scripted LLM, `InMemoryHumanChannel`).

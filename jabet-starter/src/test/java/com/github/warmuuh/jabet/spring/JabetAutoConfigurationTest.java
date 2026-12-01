@@ -1,0 +1,204 @@
+package com.github.warmuuh.jabet.spring;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.github.warmuuh.jabet.JabetServices;
+import com.github.warmuuh.jabet.core.TickResult;
+import com.github.warmuuh.jabet.jackson.JacksonCodec;
+import com.github.warmuuh.jabet.runtime.InMemoryRunStore;
+import com.github.warmuuh.jabet.runtime.InMemoryTaskExecutor;
+import com.github.warmuuh.jabet.runtime.JabetRun;
+import com.github.warmuuh.jabet.runtime.JabetRuntime;
+import com.github.warmuuh.jabet.runtime.JavaSerializationCodec;
+import com.github.warmuuh.jabet.spi.JabetCodec;
+import com.github.warmuuh.jabet.spi.RunStatus;
+import com.github.warmuuh.jabet.spi.RunStore;
+import com.github.warmuuh.jabet.spi.StoredRun;
+import com.github.warmuuh.jabet.spi.TaskExecutor;
+import com.github.warmuuh.jabet.support.ManualTaskExecutor;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.context.annotation.ImportCandidates;
+import org.springframework.boot.test.context.FilteredClassLoader;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+
+class JabetAutoConfigurationTest {
+
+  private final ApplicationContextRunner runner = new ApplicationContextRunner()
+      .withConfiguration(AutoConfigurations.of(JabetJacksonAutoConfiguration.class,
+          JabetPostgresAutoConfiguration.class, JabetAutoConfiguration.class))
+      .withPropertyValues("jabet.idle-interval=1m");
+
+  @Test
+  void runsTreeDefinitionsInMemory() {
+    runner.withBean("greeting", JabetTreeDefinition.class, () -> Greeting.tree("greeting"))
+        .run(context -> {
+          // given
+          JabetRuntime runtime = context.getBean(JabetRuntime.class);
+          Greeting greeting = new Greeting("world");
+
+          // when
+          JabetRun<Greeting> run = runtime.start("greeting", greeting);
+
+          // then
+          assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+          assertThat(greeting.getText()).isEqualTo("hello world");
+          assertThat(context).hasSingleBean(InMemoryTaskExecutor.class)
+              .doesNotHaveBean(RunStore.class);
+          assertThat(context.getBean(JabetServices.class).taskExecutor())
+              .isSameAs(context.getBean(TaskExecutor.class));
+        });
+  }
+
+  @Test
+  void usesJacksonCodecIfAvailable() {
+    runner.run(context -> assertThat(context.getBean(JabetCodec.class))
+        .isInstanceOf(JacksonCodec.class));
+  }
+
+  @Test
+  void fallsBackToJavaSerializationWithoutJackson() {
+    runner.withClassLoader(new FilteredClassLoader(JacksonCodec.class))
+        .run(context -> assertThat(context.getBean(JabetCodec.class))
+            .isInstanceOf(JavaSerializationCodec.class));
+  }
+
+  @Test
+  void bindsProperties() {
+    runner.withPropertyValues("jabet.owner=pod-1", "jabet.lease-duration=10s",
+            "jabet.retention=30d", "jabet.event-expiry=2h", "jabet.recover-automatically=false",
+            "jabet.postgres.concurrency=8")
+        .run(context -> {
+          // when
+          JabetProperties properties = context.getBean(JabetProperties.class);
+
+          // then
+          assertThat(properties.owner()).isEqualTo("pod-1");
+          assertThat(properties.idleInterval()).isEqualTo(Duration.ofMinutes(1));
+          assertThat(properties.leaseDuration()).isEqualTo(Duration.ofSeconds(10));
+          assertThat(properties.retention()).isEqualTo(Duration.ofDays(30));
+          assertThat(properties.eventExpiry()).isEqualTo(Duration.ofHours(2));
+          assertThat(properties.recoverAutomatically()).isFalse();
+          assertThat(properties.postgres().concurrency()).isEqualTo(8);
+          assertThat(properties.postgres().claimDuration()).isEqualTo(Duration.ofSeconds(30));
+        });
+  }
+
+  @Test
+  void generatesUniqueOwnerByDefault() {
+    runner.run(first -> runner.run(second ->
+        assertThat(first.getBean(JabetProperties.class).owner())
+            .isNotBlank()
+            .isNotEqualTo(second.getBean(JabetProperties.class).owner())));
+  }
+
+  @Test
+  void usesApplicationTaskExecutorAndClock() {
+    // given
+    ManualTaskExecutor executor = new ManualTaskExecutor();
+    Clock clock = Clock.fixed(Instant.parse("2026-12-01T10:00:00Z"), ZoneOffset.UTC);
+
+    runner.withBean(TaskExecutor.class, () -> executor)
+        .withBean(Clock.class, () -> clock)
+        .withBean("greeting", JabetTreeDefinition.class, () -> Greeting.tree("greeting"))
+        .run(context -> {
+          JabetRuntime runtime = context.getBean(JabetRuntime.class);
+          Greeting greeting = new Greeting("world");
+
+          // when
+          JabetRun<Greeting> run = runtime.start("greeting", greeting);
+          awaitPendingTask(executor);
+          executor.completeAll();
+
+          // then
+          assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+          assertThat(greeting.getText()).isEqualTo("hello world");
+          assertThat(context).doesNotHaveBean(InMemoryTaskExecutor.class);
+          assertThat(context.getBean(JabetServices.class).clock()).isSameAs(clock);
+        });
+  }
+
+  @Test
+  void persistsRunsWithApplicationRunStore() {
+    // given
+    InMemoryRunStore store = new InMemoryRunStore();
+    ManualTaskExecutor executor = new ManualTaskExecutor();
+
+    runner.withBean(RunStore.class, () -> store)
+        .withBean(TaskExecutor.class, () -> executor)
+        .withBean("greeting", JabetTreeDefinition.class, () -> Greeting.tree("greeting"))
+        .run(context -> {
+          JabetRuntime runtime = context.getBean(JabetRuntime.class);
+
+          // when
+          JabetRun<Greeting> run = runtime.start("greeting", new Greeting("world"));
+
+          // then
+          StoredRun stored = store.load(run.id()).orElseThrow();
+          assertThat(stored.treeName()).isEqualTo("greeting");
+          assertThat(stored.status()).isEqualTo(RunStatus.ACTIVE);
+          assertThat(stored.blackboard()).contains("world");
+        });
+  }
+
+  @Test
+  void cancelsRunsWhenContextCloses() throws Exception {
+    // given
+    JabetRun<?>[] run = new JabetRun<?>[1];
+    runner.withBean("endless", JabetTreeDefinition.class, () -> Greeting.endless("endless"))
+        .run(context -> {
+          run[0] = context.getBean(JabetRuntime.class).start("endless", new Greeting("world"));
+          assertThat(run[0].result()).isNotDone();
+        });
+
+    // when: the context is closed after run()
+
+    // then
+    assertThat(run[0].result()).isCancelled();
+  }
+
+  @Test
+  void failsOnDuplicateTreeNames() {
+    runner.withBean("first", JabetTreeDefinition.class, () -> Greeting.tree("greeting"))
+        .withBean("second", JabetTreeDefinition.class, () -> Greeting.tree("greeting"))
+        .run(context -> assertThat(context).hasFailed()
+            .getFailure().rootCause().hasMessageContaining("greeting is already registered"));
+  }
+
+  @Test
+  void backsOffIfApplicationDefinesRuntime() {
+    // given
+    JabetRuntime custom = new JabetRuntime(JabetServices.defaults());
+
+    runner.withBean(JabetRuntime.class, () -> custom)
+        .run(context -> assertThat(context.getBean(JabetRuntime.class)).isSameAs(custom));
+    custom.close();
+  }
+
+  @Test
+  void registersAllAutoConfigurations() {
+    // when
+    var candidates = ImportCandidates.load(AutoConfiguration.class, getClass().getClassLoader());
+
+    // then
+    assertThat(candidates.getCandidates()).contains(
+        JabetAutoConfiguration.class.getName(),
+        JabetJacksonAutoConfiguration.class.getName(),
+        JabetPostgresAutoConfiguration.class.getName(),
+        JabetAgenticAutoConfiguration.class.getName());
+  }
+
+  private static void awaitPendingTask(ManualTaskExecutor executor) throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (executor.pendingTasks().isEmpty()) {
+      assertThat(System.nanoTime()).as("task submitted in time").isLessThan(deadline);
+      Thread.sleep(10);
+    }
+  }
+}
