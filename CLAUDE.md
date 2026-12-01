@@ -10,8 +10,10 @@ It is early-stage and design-driven. The goals that shape every change:
   and the state can be serialized between ticks (persistence, crash recovery, time-travel debugging).
 - **Separation of control flow and data.** The tree only returns `TickResult`
   (`SUCCESS` / `FAILURE` / `RUNNING`). Domain data lives in the blackboard (`BB`), never in nodes.
-- **Async leaves and preemption (planned).** Slow leaves (LLM / tool calls) run on virtual threads
-  and return `RUNNING`; reactive composites re-evaluate guards each tick and `cancel` running subtrees.
+- **Async leaves and preemption.** Slow leaves (LLM / tool calls) run as tasks outside the tick and
+  return `RUNNING`; reactive composites re-evaluate guards each tick and `cancel` running subtrees.
+- **Distributed runs.** Runs are persisted after every tick and owned via leases; tasks are data and
+  can run on any pod. A run survives pod restarts and moves to another pod if its pod dies.
 
 ## Working on this project
 
@@ -30,6 +32,8 @@ source ~/.sdkman/bin/sdkman-init.sh && sdk use java 25-tem && mvn test
 
 - Dependencies resolve through the corporate Artifactory mirror, which needs a VPN connection
   (otherwise 403). Without the VPN, `mvn -o test` still works if everything is in `~/.m2`.
+- `jabet-postgres` tests need Docker (Testcontainers). Build a single module with
+  `mvn test -pl jabet-core` (add `-am` to include the modules it depends on).
 - Lombok is used (`@Getter`, `@RequiredArgsConstructor`, `@StandardException`) and is wired as an
   annotation processor in `maven-compiler-plugin`.
 
@@ -60,7 +64,8 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   node implementations: leaves `JabetAction`, `JabetCondition`, `JabetAsyncAction`; composites
   `JabetSequence`, `JabetSelector`, `JabetParallel`, `JabetReactiveSequence`, `JabetReactiveSelector`; decorators (sealed base `JabetDecorator`) `JabetInverter`, `JabetForceSuccess`,
   `JabetForceFailure`, `JabetOnce`, `JabetRetry`, `JabetRepeat`, `JabetTimeout`, `JabetCooldown`.
-  `TreeState` carries the run's `RunId` and a transient wake-up request for the tick loop.
+  `TreeState` carries the run's `RunId`, the tree name and a transient wake-up request for the tick
+  loop. `JabetAsyncAction.execute(input)` is what workers call, also on other pods.
 - `spi/` – interfaces for pluggable infrastructure: `TaskExecutor` (+ `TaskRequest`, `TaskId`,
   `TaskStatus`, `TaskCompletionListener`, `TaskWorkResolver`), `RunStore` (+ `StoredRun`,
   `RunStatus`), `JabetCodec`.
@@ -68,7 +73,8 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   virtual thread per run, mailbox for `update`/`wakeUp`, optional persistence with leases and
   recovery) and dependency-free SPI implementations: `InMemoryTaskExecutor`, `InMemoryRunStore`,
   `JavaSerializationCodec`.
-- `agentic/` – `Prompt` is an old experiment; ignore it and don't build on it.
+- `agentic/` – `Prompt` is an old experiment; ignore it and don't build on it. The agentic
+  primitives of step 8 go into the separate `jabet-agentic` module.
 - `exception/` – `JabetException` (runtime) and subtypes.
 
 ## Conventions for node implementations
@@ -123,12 +129,12 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 - **Core has no runtime dependencies** (Lombok is `provided` only). LLM clients, databases,
   Slack etc. live in separate modules.
 - **Concurrency:** nodes are immutable and safe to share between threads. A `TreeState` is not
-  thread-safe: exactly one thread ticks a given run at a time (later enforced across pods by `RunLease`).
+  thread-safe: exactly one thread ticks a given run at a time (across pods enforced by the `RunStore` lease).
 - **Node IDs depend on structure.** Inserting, removing or reordering a node shifts the IDs of its
   later siblings and their subtrees, so a persisted `TreeState` no longer matches. Changing a tree's
   structure means runs that are still in progress cannot be resumed (versioning of trees is open).
 - **Distribution** goes through SPIs in the core (`RunStore` incl. leases, `TaskExecutor`,
-  `JabetCodec`; later `EventBus`) with in-memory defaults. Nodes must only use these interfaces, never a concrete
+  `JabetCodec`; next: event delivery) with in-memory defaults. Nodes must only use these interfaces, never a concrete
   backend. Backends (Postgres first, more later) are separate Maven modules and must pass a shared
   SPI test suite.
 - **Tasks are data:** `TaskRequest(runId, treeName, nodeId, input)`. A pod that did not submit a
@@ -150,6 +156,23 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   that compose generic core nodes (`AsyncAction`, `AwaitEvent`, decorators) and attach a node
   `kind` so tooling can still tell them apart. This keeps the sealed hierarchy closed and lets the
   agentic layer live in its own module.
+- **External events are data** (step 8): `runtime.signal(runId, event)` stores the event with the
+  run (via the `RunStore`, so it works from any pod) and wakes the owner; `awaitEvent` nodes in the
+  core consume matching events. This replaces `run.update(lambda)` for anything that must work
+  across pods. HITL is built on it.
+- **`jabet-agentic` module** (step 8): primitives and their SPIs (`LlmClient`, `HumanChannel`) in
+  `com.github.warmuuh.jabet.agentic`; the Spring AI adapter in the `springai` sub-package with
+  Spring AI as an *optional* dependency, so users without Spring AI don't pull it in. Only an
+  in-memory `HumanChannel` for now, no Slack adapter.
+
+## Known limitations
+
+- Work functions of async actions are plain `Function`s: checked exceptions (e.g. `IOException`
+  from HTTP/LLM clients) must be wrapped.
+- Task values lose generic type arguments in the JSON codec: use records or simple types as task
+  inputs and results, not `List<MyRecord>`.
+- Changing a tree's structure breaks resuming runs that are in progress (no tree versioning yet).
+- Finished runs and tasks are never deleted (retention is on the roadmap).
 
 ## Tests
 
@@ -160,10 +183,11 @@ JUnit Jupiter 6 + AssertJ, in each module's `src/test/java`. Assert on results; 
 - The node hierarchy is sealed, so tests cannot write fake nodes. To get `RUNNING`, use
   `actionWithResult(bb -> done.get() ? SUCCESS : RUNNING)`. To set up a specific state, put memory
   records into `TreeState` by hand, e.g. `treeState.put(NodeId.root(), new SequenceMemory(1))`.
-- Test helpers live in `jabet-core/src/test/.../support/` (shared via the test-jar): `ManualTaskExecutor` (tasks run only when the test
-  calls `complete`/`completeAll`; also `lose`, `cancelledTasks`, `pendingTaskOf(nodeId)`) and
-  `MutableClock`. Use them instead of sleeping; only `InMemoryTaskExecutorTest` and
-  `JabetRuntimeTest` use real threads.
+- Test helpers live in `jabet-core/src/test/.../support/` (shared via the test-jar):
+  `ManualTaskExecutor` (thread-safe; tasks run only when the test calls `complete`/`completeAll`;
+  also `lose`, `cancelledTasks`, `pendingTaskOf(nodeId)`, `attachedResolvers`), `MutableClock` and
+  `Fixtures`. Use them instead of sleeping. Real threads are only used in the runtime and
+  executor tests and in `jabet-postgres`.
 - Runtime tests use a long idle interval (1 minute) with 5-second timeouts, so they fail if a wake-up
   is not event-driven. When asserting that a task was interrupted, first wait until the task has
   started: a task cancelled before it starts is never interrupted.
