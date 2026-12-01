@@ -194,8 +194,9 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   resolver (`TaskWorkResolver.treeNames()`), so pods with different trees can share the table.
   Trees using it must therefore be registered in a runtime. Task rows are kept after completion so
   a new run owner can still read results, until the runtime's `retention` purges them
-  (`deleteFinishedTasks` / `RunStore.deleteFinishedRuns`, both measured with the backend's time). Database time (`now()`) is used for task claims; the
-  runtime's `Clock` for run leases.
+  (`deleteFinishedTasks` / `RunStore.deleteFinishedRuns`, both measured with the backend's time). Database time (`now()`) is used for task claims and run
+  leases (`RunStore` methods take a lease `Duration`, the store measures it); the runtime's `Clock`
+  only for local timing (renewal cadence, node deadlines).
 - **Run ownership:** the lease lives on the run row of the `RunStore`. Every save checks version and
   owner (`RunConflictException` otherwise); a run that hits a conflict stops locally *without*
   cancelling the tasks of its saved state (the new owner polls them), but cancels those its lost

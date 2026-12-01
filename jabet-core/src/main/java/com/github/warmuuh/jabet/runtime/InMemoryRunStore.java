@@ -23,7 +23,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * {@link RunStore} in this JVM; several runtimes sharing one instance behave like several pods. Its
- * {@link Clock} measures when runs finished (for {@link #deleteFinishedRuns}).
+ * {@link Clock} measures leases and when runs finished (for {@link #deleteFinishedRuns}).
  */
 public final class InMemoryRunStore implements RunStore {
 
@@ -48,7 +48,8 @@ public final class InMemoryRunStore implements RunStore {
   }
 
   @Override
-  public synchronized void create(StoredRun run, String owner, Instant leaseUntil) {
+  public synchronized void create(StoredRun run, String owner, Duration lease) {
+    Instant leaseUntil = clock.instant().plus(lease);
     if (runs.containsKey(run.runId())) {
       throw new JabetException("run " + run.runId() + " already exists");
     }
@@ -62,7 +63,8 @@ public final class InMemoryRunStore implements RunStore {
 
   @Override
   public synchronized long save(RunId runId, long expectedVersion, String owner, String state,
-      String blackboard, RunStatus status, Instant leaseUntil, Collection<Long> consumedEventIds) {
+      String blackboard, RunStatus status, Duration lease, Collection<Long> consumedEventIds) {
+    Instant leaseUntil = clock.instant().plus(lease);
     Entry entry = runs.get(runId);
     if (entry == null || entry.run().version() != expectedVersion
         || !Objects.equals(entry.owner(), owner)) {
@@ -80,7 +82,9 @@ public final class InMemoryRunStore implements RunStore {
   }
 
   @Override
-  public synchronized boolean tryAcquire(RunId runId, String owner, Instant now, Instant leaseUntil) {
+  public synchronized boolean tryAcquire(RunId runId, String owner, Duration lease) {
+    Instant now = clock.instant();
+    Instant leaseUntil = now.plus(lease);
     Entry entry = runs.get(runId);
     if (entry == null || entry.run().status() != RunStatus.ACTIVE) {
       return false;
@@ -105,7 +109,8 @@ public final class InMemoryRunStore implements RunStore {
   }
 
   @Override
-  public synchronized List<RunId> findTakeoverCandidates(Instant now, int limit) {
+  public synchronized List<RunId> findTakeoverCandidates(int limit) {
+    Instant now = clock.instant();
     return runs.values().stream()
         .filter(entry -> entry.run().status() == RunStatus.ACTIVE && isFree(entry, now))
         .map(entry -> entry.run().runId())

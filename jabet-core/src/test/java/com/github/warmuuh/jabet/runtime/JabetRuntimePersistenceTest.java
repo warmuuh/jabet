@@ -106,7 +106,7 @@ class JabetRuntimePersistenceTest {
     RunId runId = RunId.random();
     store.create(new StoredRun(runId, TREE, codec.encodeState(new TreeState(runId, TREE)),
         codec.encodeBlackboard(new Investigation("INC-2")), 0, RunStatus.ACTIVE),
-        "dead-pod", Instant.now().minusSeconds(1));
+        "dead-pod", Duration.ZERO);
     JabetRuntime pod = pod("pod-b");
 
     // when
@@ -135,7 +135,7 @@ class JabetRuntimePersistenceTest {
     state.put(asyncNode, new AsyncMemory(saved));
     store.create(new StoredRun(runId, TREE, codec.encodeState(state),
         codec.encodeBlackboard(new Investigation("INC-2")), 0, RunStatus.ACTIVE),
-        "dead-pod", Instant.now().minusSeconds(1));
+        "dead-pod", Duration.ZERO);
     JabetRuntime pod = pod("pod-b");
 
     // when
@@ -167,7 +167,7 @@ class JabetRuntimePersistenceTest {
     JabetRun<Investigation> run = podA.start(TREE, new Investigation("INC-1"));
     await(() -> store.load(run.id()).orElseThrow().version() > 0); // first tick saved
     store.release(run.id(), "pod-a");                       // pod A was paused too long
-    store.tryAcquire(run.id(), "pod-b", Instant.now(), Instant.now().plusSeconds(30));
+    store.tryAcquire(run.id(), "pod-b", Duration.ofSeconds(30));
 
     // when: pod A's next tick submits a task, then its save fails
     run.update(bb -> bb.setAbortRequested(true));
@@ -230,7 +230,7 @@ class JabetRuntimePersistenceTest {
     await(() -> executor.pendingTasks().size() == 1);
     await(() -> store.load(run.id()).orElseThrow().version() > 0); // the task is saved
     store.release(run.id(), "pod-a");                       // e.g. pod A was paused too long
-    store.tryAcquire(run.id(), "pod-b", Instant.now(), Instant.now().plusSeconds(30));
+    store.tryAcquire(run.id(), "pod-b", Duration.ofSeconds(30));
 
     // when: pod A's next save fails
     run.update(bb -> bb.getLog().add("late message"));

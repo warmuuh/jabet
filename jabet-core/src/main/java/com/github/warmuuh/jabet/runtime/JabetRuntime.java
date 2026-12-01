@@ -161,11 +161,10 @@ public final class JabetRuntime implements AutoCloseable {
     TreeState treeState = new TreeState(RunId.random(), treeName);
     long version = 0;
     if (persistence != null) {
-      Instant now = services.clock().instant();
       persistence.store().create(
           new StoredRun(treeState.runId(), treeName, persistence.codec().encodeState(treeState),
               persistence.codec().encodeBlackboard(blackboard), version, RunStatus.ACTIVE),
-          persistence.owner(), now.plus(persistence.leaseDuration()));
+          persistence.owner(), persistence.leaseDuration());
     }
     return launch(new Run<>(registration, blackboard, treeState, version));
   }
@@ -206,9 +205,8 @@ public final class JabetRuntime implements AutoCloseable {
       return 0;
     }
     int recovered = 0;
-    Instant now = services.clock().instant();
-    for (RunId runId : persistence.store().findTakeoverCandidates(now, RECOVERY_BATCH)) {
-      if (!runs.containsKey(runId) && tryRecover(runId, now)) {
+    for (RunId runId : persistence.store().findTakeoverCandidates(RECOVERY_BATCH)) {
+      if (!runs.containsKey(runId) && tryRecover(runId)) {
         recovered++;
       }
     }
@@ -274,20 +272,19 @@ public final class JabetRuntime implements AutoCloseable {
   private void recoverReleased(RunId runId) {
     try {
       if (!closed && !runs.containsKey(runId)) {
-        tryRecover(runId, services.clock().instant());
+        tryRecover(runId);
       }
     } catch (RuntimeException e) {
       // the recovery poll will try again
     }
   }
 
-  private boolean tryRecover(RunId runId, Instant now) {
+  private boolean tryRecover(RunId runId) {
     Optional<StoredRun> candidate = persistence.store().load(runId);
     if (candidate.isEmpty() || !registry.containsKey(candidate.get().treeName())) {
       return false; // e.g. a tree only other pods know
     }
-    if (!persistence.store().tryAcquire(runId, persistence.owner(), now,
-        now.plus(persistence.leaseDuration()))) {
+    if (!persistence.store().tryAcquire(runId, persistence.owner(), persistence.leaseDuration())) {
       return false;
     }
     StoredRun stored = persistence.store().load(runId).orElseThrow(); // reload after acquiring
@@ -616,7 +613,7 @@ public final class JabetRuntime implements AutoCloseable {
         return;
       }
       version = persistence.store().save(id(), version, persistence.owner(), state, encodedBlackboard,
-          status, now.plus(persistence.leaseDuration()), Set.copyOf(unsavedEventIds));
+          status, persistence.leaseDuration(), Set.copyOf(unsavedEventIds));
       unsavedEventIds.clear();
       savedTasks = pendingTasks(nodes, treeState);
       savedState = state;

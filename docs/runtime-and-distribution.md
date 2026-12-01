@@ -141,11 +141,11 @@ owner doesn't know them. The local `result()` future completes exceptionally.
 
 ### Clocks
 
-Leases use the runtime's `Clock` (`JabetServices.clock()`), so lease expiry is judged by the clock
-of the pod that wants to take the run over. Pod clocks must be roughly in sync (NTP). A skew of
-several seconds against a 30 s lease leads to early takeovers, which the version check catches as
-conflicts. Task claims, on the other hand, use the database's `now()` and don't depend on pod
-clocks.
+Leases are measured by the store: the runtime only passes the lease *duration*, and the store
+computes expiry with its own time (`now()` in Postgres, the `Clock` given to `InMemoryRunStore`).
+Like task claims, leases therefore don't depend on pod clocks, and a skewed pod can't take a run
+over early. The runtime's `Clock` is still used for local timing: when to renew a lease (every third
+of its duration), node deadlines, retention and event expiry.
 
 ## Takeover and recovery
 
@@ -341,7 +341,8 @@ dies, its runs are gone. Use this mode for tests, demos and single-process apps.
 - **Same trees on all pods.** Node ids derive from structure. A pod that builds a different tree
   under the same name resolves the wrong node for tasks and decodes state that doesn't match its
   tree. Tree versioning is tracked in [#6](https://github.com/warmuuh/jabet/issues/6).
-- **Pod clock skew** affects leases (runtime `Clock`), not task claims (database `now()`).
+- **Pod clock skew** doesn't affect leases or task claims (both use database time), but it does
+  affect node deadlines (`timeout`, `cooldown`) when a run moves to a pod with another clock.
 - **Lost ticks are repeated.** Side effects outside tasks can run twice, and tasks can run more
   than once (resubmits of a lost tick before its orphan was cancelled, expired claims). Make task
   work idempotent.

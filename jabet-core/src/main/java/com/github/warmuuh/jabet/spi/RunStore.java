@@ -3,42 +3,44 @@ package com.github.warmuuh.jabet.spi;
 import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.exception.RunConflictException;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
 /**
  * Persists runs and decides which runtime (pod) owns a run: only the holder of a run's lease ticks
- * it. A lease expires at {@code leaseUntil}; afterwards any runtime may take the run over.
+ * it. A lease lasts {@code lease} from when the store grants or renews it; afterwards any runtime may
+ * take the run over. Lease times are measured with the store's own time (e.g. the database clock),
+ * so pods with skewed clocks still agree on who owns a run.
  *
  * <p>It also queues events signalled to runs: any pod appends them, the owner reads them with
  * {@link #pendingEvents} and deletes them atomically with the save that contains them.
  */
 public interface RunStore extends AutoCloseable {
 
-  /** Stores a new run with version 0, leased to {@code owner}. */
-  void create(StoredRun run, String owner, Instant leaseUntil);
+  /** Stores a new run with version 0, leased to {@code owner} for {@code lease}. */
+  void create(StoredRun run, String owner, Duration lease);
 
   Optional<StoredRun> load(RunId runId);
 
   /**
    * Saves a new state if the run still has {@code expectedVersion} and {@code owner} holds the lease,
-   * and extends the lease. A terminal status ends the lease. In the same transaction, deletes the
+   * and extends the lease by {@code lease}. A terminal status ends the lease. In the same transaction, deletes the
    * events whose ids are in {@code consumedEventIds}, as the saved state now contains them.
    *
    * @return the new version
    * @throws RunConflictException if the version or the lease owner doesn't match
    */
   long save(RunId runId, long expectedVersion, String owner, String state, String blackboard,
-      RunStatus status, Instant leaseUntil, Collection<Long> consumedEventIds) throws RunConflictException;
+      RunStatus status, Duration lease, Collection<Long> consumedEventIds) throws RunConflictException;
 
   /**
-   * Takes the lease of an active run if it is free, expired or already held by {@code owner}.
+   * Takes the lease of an active run for {@code lease} if it is free, expired or already held by
+   * {@code owner}.
    *
    * @return whether {@code owner} holds the lease now
    */
-  boolean tryAcquire(RunId runId, String owner, Instant now, Instant leaseUntil);
+  boolean tryAcquire(RunId runId, String owner, Duration lease);
 
   /**
    * Gives up the lease so that another runtime can take the run over right away, and notifies the
@@ -46,8 +48,8 @@ public interface RunStore extends AutoCloseable {
    */
   void release(RunId runId, String owner);
 
-  /** Active runs whose lease is free or expired at {@code now}. */
-  List<RunId> findTakeoverCandidates(Instant now, int limit);
+  /** Active runs whose lease is free or expired. */
+  List<RunId> findTakeoverCandidates(int limit);
 
   /**
    * Queues an event for an active run and notifies the listeners on all pods.

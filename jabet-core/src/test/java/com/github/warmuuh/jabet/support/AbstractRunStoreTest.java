@@ -11,8 +11,6 @@ import com.github.warmuuh.jabet.spi.RunStore;
 import com.github.warmuuh.jabet.spi.StoredEvent;
 import com.github.warmuuh.jabet.spi.StoredRun;
 import java.time.Duration;
-import java.time.Instant;
-import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.AfterEach;
@@ -22,9 +20,8 @@ import org.junit.jupiter.api.Test;
 /** Contract every {@link RunStore} must fulfil; extend it in the backend's tests. */
 public abstract class AbstractRunStoreTest {
 
-  private static final Instant NOW = Instant.now().truncatedTo(ChronoUnit.MILLIS);
-  private static final Instant LATER = NOW.plus(Duration.ofSeconds(30));
-  private static final Instant EARLIER = NOW.minus(Duration.ofSeconds(30));
+  private static final Duration LEASE = Duration.ofSeconds(30);
+  private static final Duration EXPIRED = Duration.ZERO; // expired as soon as it is granted
 
   private RunStore store;
   private RunId runId;
@@ -49,7 +46,7 @@ public abstract class AbstractRunStoreTest {
     StoredRun run = new StoredRun(runId, "investigation", "state-0", "bb-0", 0, RunStatus.ACTIVE);
 
     // when
-    store.create(run, "pod-a", LATER);
+    store.create(run, "pod-a", LEASE);
 
     // then
     assertThat(store.load(runId)).contains(run);
@@ -59,10 +56,10 @@ public abstract class AbstractRunStoreTest {
   @Test
   void saveStoresNewStateWithIncreasedVersion() {
     // given
-    create("pod-a", LATER);
+    create("pod-a", LEASE);
 
     // when
-    long version = store.save(runId, 0, "pod-a", "state-1", "bb-1", RunStatus.ACTIVE, LATER, List.of());
+    long version = store.save(runId, 0, "pod-a", "state-1", "bb-1", RunStatus.ACTIVE, LEASE, List.of());
 
     // then
     assertThat(version).isEqualTo(1);
@@ -73,11 +70,11 @@ public abstract class AbstractRunStoreTest {
   @Test
   void saveFailsOnVersionMismatch() {
     // given
-    create("pod-a", LATER);
-    store.save(runId, 0, "pod-a", "state-1", "bb-1", RunStatus.ACTIVE, LATER, List.of());
+    create("pod-a", LEASE);
+    store.save(runId, 0, "pod-a", "state-1", "bb-1", RunStatus.ACTIVE, LEASE, List.of());
 
     // when / then
-    assertThatThrownBy(() -> store.save(runId, 0, "pod-a", "stale", "stale", RunStatus.ACTIVE, LATER, List.of()))
+    assertThatThrownBy(() -> store.save(runId, 0, "pod-a", "stale", "stale", RunStatus.ACTIVE, LEASE, List.of()))
         .isInstanceOf(RunConflictException.class);
     assertThat(store.load(runId).orElseThrow().state()).isEqualTo("state-1");
   }
@@ -85,55 +82,55 @@ public abstract class AbstractRunStoreTest {
   @Test
   void saveFailsForOtherOwner() {
     // given
-    create("pod-a", LATER);
+    create("pod-a", LEASE);
 
     // when / then
-    assertThatThrownBy(() -> store.save(runId, 0, "pod-b", "state-1", "bb-1", RunStatus.ACTIVE, LATER, List.of()))
+    assertThatThrownBy(() -> store.save(runId, 0, "pod-b", "state-1", "bb-1", RunStatus.ACTIVE, LEASE, List.of()))
         .isInstanceOf(RunConflictException.class);
   }
 
   @Test
   void saveFailsForUnknownRun() {
-    assertThatThrownBy(() -> store.save(runId, 0, "pod-a", "state", "bb", RunStatus.ACTIVE, LATER, List.of()))
+    assertThatThrownBy(() -> store.save(runId, 0, "pod-a", "state", "bb", RunStatus.ACTIVE, LEASE, List.of()))
         .isInstanceOf(RunConflictException.class);
   }
 
   @Test
   void runWithExpiredLeaseCanBeTakenOver() {
     // given
-    create("pod-a", EARLIER);
+    create("pod-a", EXPIRED);
 
     // when
-    boolean acquired = store.tryAcquire(runId, "pod-b", NOW, LATER);
+    boolean acquired = store.tryAcquire(runId, "pod-b", LEASE);
 
     // then
-    assertThat(store.findTakeoverCandidates(LATER.minusSeconds(1), 100)).doesNotContain(runId);
+    assertThat(store.findTakeoverCandidates(100)).doesNotContain(runId);
     assertThat(acquired).isTrue();
-    assertThatThrownBy(() -> store.save(runId, 0, "pod-a", "state", "bb", RunStatus.ACTIVE, LATER, List.of()))
+    assertThatThrownBy(() -> store.save(runId, 0, "pod-a", "state", "bb", RunStatus.ACTIVE, LEASE, List.of()))
         .isInstanceOf(RunConflictException.class);
-    assertThat(store.save(runId, 0, "pod-b", "state", "bb", RunStatus.ACTIVE, LATER, List.of())).isEqualTo(1);
+    assertThat(store.save(runId, 0, "pod-b", "state", "bb", RunStatus.ACTIVE, LEASE, List.of())).isEqualTo(1);
   }
 
   @Test
   void runWithValidLeaseCannotBeTakenOver() {
     // given
-    create("pod-a", LATER);
+    create("pod-a", LEASE);
 
     // when
-    boolean acquired = store.tryAcquire(runId, "pod-b", NOW, LATER);
+    boolean acquired = store.tryAcquire(runId, "pod-b", LEASE);
 
     // then
     assertThat(acquired).isFalse();
-    assertThat(store.findTakeoverCandidates(NOW, 100)).doesNotContain(runId);
+    assertThat(store.findTakeoverCandidates(100)).doesNotContain(runId);
   }
 
   @Test
   void ownerCanRenewItsLease() {
     // given
-    create("pod-a", LATER);
+    create("pod-a", LEASE);
 
     // when
-    boolean acquired = store.tryAcquire(runId, "pod-a", NOW, LATER.plusSeconds(30));
+    boolean acquired = store.tryAcquire(runId, "pod-a", LEASE);
 
     // then
     assertThat(acquired).isTrue();
@@ -142,55 +139,55 @@ public abstract class AbstractRunStoreTest {
   @Test
   void listsRunsWithExpiredLeaseAsCandidates() {
     // given
-    create("pod-a", EARLIER);
+    create("pod-a", EXPIRED);
 
     // when / then
-    assertThat(store.findTakeoverCandidates(NOW, 100)).contains(runId);
+    assertThat(store.findTakeoverCandidates(100)).contains(runId);
   }
 
   @Test
   void releasedRunCanBeTakenOverRightAway() {
     // given
-    create("pod-a", LATER);
+    create("pod-a", LEASE);
 
     // when
     store.release(runId, "pod-a");
 
     // then
-    assertThat(store.findTakeoverCandidates(NOW, 100)).contains(runId);
-    assertThat(store.tryAcquire(runId, "pod-b", NOW, LATER)).isTrue();
+    assertThat(store.findTakeoverCandidates(100)).contains(runId);
+    assertThat(store.tryAcquire(runId, "pod-b", LEASE)).isTrue();
   }
 
   @Test
   void releaseByOtherOwnerHasNoEffect() {
     // given
-    create("pod-a", LATER);
+    create("pod-a", LEASE);
 
     // when
     store.release(runId, "pod-b");
 
     // then
-    assertThat(store.findTakeoverCandidates(NOW, 100)).doesNotContain(runId);
+    assertThat(store.findTakeoverCandidates(100)).doesNotContain(runId);
   }
 
   @Test
   void finishedRunIsNeitherCandidateNorAcquirable() {
     // given
-    create("pod-a", LATER);
+    create("pod-a", LEASE);
 
     // when
-    store.save(runId, 0, "pod-a", "state", "bb", RunStatus.SUCCEEDED, LATER, List.of());
+    store.save(runId, 0, "pod-a", "state", "bb", RunStatus.SUCCEEDED, LEASE, List.of());
 
     // then
     assertThat(store.load(runId).orElseThrow().status()).isEqualTo(RunStatus.SUCCEEDED);
-    assertThat(store.findTakeoverCandidates(LATER.plusSeconds(60), 100)).doesNotContain(runId);
-    assertThat(store.tryAcquire(runId, "pod-b", LATER.plusSeconds(60), LATER.plusSeconds(90))).isFalse();
+    assertThat(store.findTakeoverCandidates(100)).doesNotContain(runId);
+    assertThat(store.tryAcquire(runId, "pod-b", LEASE)).isFalse();
   }
 
   @Test
   void queuesEventsForActiveRunInOrder() {
     // given
-    create("pod-a", LATER);
+    create("pod-a", LEASE);
 
     // when
     boolean first = store.appendEvent(runId, "event-1");
@@ -206,8 +203,8 @@ public abstract class AbstractRunStoreTest {
   @Test
   void rejectsEventsForUnknownOrFinishedRuns() {
     // given
-    create("pod-a", LATER);
-    store.save(runId, 0, "pod-a", "state", "bb", RunStatus.SUCCEEDED, LATER, List.of());
+    create("pod-a", LEASE);
+    store.save(runId, 0, "pod-a", "state", "bb", RunStatus.SUCCEEDED, LEASE, List.of());
 
     // when / then
     assertThat(store.appendEvent(runId, "late")).isFalse();
@@ -218,13 +215,13 @@ public abstract class AbstractRunStoreTest {
   @Test
   void saveDeletesConsumedEventsOnly() {
     // given
-    create("pod-a", LATER);
+    create("pod-a", LEASE);
     store.appendEvent(runId, "event-1");
     store.appendEvent(runId, "event-2");
     StoredEvent consumed = store.pendingEvents(runId).getFirst();
 
     // when
-    store.save(runId, 0, "pod-a", "state", "bb", RunStatus.ACTIVE, LATER, List.of(consumed.id()));
+    store.save(runId, 0, "pod-a", "state", "bb", RunStatus.ACTIVE, LEASE, List.of(consumed.id()));
 
     // then
     assertThat(store.pendingEvents(runId)).extracting(StoredEvent::event).containsExactly("event-2");
@@ -233,12 +230,12 @@ public abstract class AbstractRunStoreTest {
   @Test
   void keepsEventsWhenSaveFails() {
     // given
-    create("pod-a", LATER);
+    create("pod-a", LEASE);
     store.appendEvent(runId, "event-1");
     StoredEvent event = store.pendingEvents(runId).getFirst();
 
     // when
-    assertThatThrownBy(() -> store.save(runId, 5, "pod-a", "state", "bb", RunStatus.ACTIVE, LATER,
+    assertThatThrownBy(() -> store.save(runId, 5, "pod-a", "state", "bb", RunStatus.ACTIVE, LEASE,
         List.of(event.id())))
         .isInstanceOf(RunConflictException.class);
 
@@ -249,7 +246,7 @@ public abstract class AbstractRunStoreTest {
   @Test
   void notifiesListenersOfAppendedEvents() throws InterruptedException {
     // given
-    create("pod-a", LATER);
+    create("pod-a", LEASE);
     List<RunId> notified = new CopyOnWriteArrayList<>();
     store.addEventListener(notified::add);
 
@@ -266,7 +263,7 @@ public abstract class AbstractRunStoreTest {
   @Test
   void notifiesListenersOfReleasedLeases() throws InterruptedException {
     // given
-    create("pod-a", LATER);
+    create("pod-a", LEASE);
     List<RunId> released = new CopyOnWriteArrayList<>();
     store.addEventListener(new RunEventListener() {
       @Override
@@ -294,9 +291,9 @@ public abstract class AbstractRunStoreTest {
   @Test
   void deletesFinishedRunsWithTheirEvents() {
     // given
-    create("pod-a", LATER);
+    create("pod-a", LEASE);
     store.appendEvent(runId, "never consumed");
-    store.save(runId, 0, "pod-a", "state-1", "bb-1", RunStatus.SUCCEEDED, LATER, List.of());
+    store.save(runId, 0, "pod-a", "state-1", "bb-1", RunStatus.SUCCEEDED, LEASE, List.of());
 
     // when
     store.deleteFinishedRuns(Duration.ZERO);
@@ -309,7 +306,7 @@ public abstract class AbstractRunStoreTest {
   @Test
   void neverDeletesActiveRuns() {
     // given
-    create("pod-a", LATER);
+    create("pod-a", LEASE);
 
     // when
     store.deleteFinishedRuns(Duration.ZERO);
@@ -321,8 +318,8 @@ public abstract class AbstractRunStoreTest {
   @Test
   void keepsFinishedRunWithinRetention() {
     // given
-    create("pod-a", LATER);
-    store.save(runId, 0, "pod-a", "state-1", "bb-1", RunStatus.CANCELLED, LATER, List.of());
+    create("pod-a", LEASE);
+    store.save(runId, 0, "pod-a", "state-1", "bb-1", RunStatus.CANCELLED, LEASE, List.of());
 
     // when
     store.deleteFinishedRuns(Duration.ofHours(1));
@@ -331,8 +328,8 @@ public abstract class AbstractRunStoreTest {
     assertThat(store.load(runId)).isPresent();
   }
 
-  private void create(String owner, Instant leaseUntil) {
+  private void create(String owner, Duration lease) {
     store.create(new StoredRun(runId, "investigation", "state-0", "bb-0", 0, RunStatus.ACTIVE),
-        owner, leaseUntil);
+        owner, lease);
   }
 }
