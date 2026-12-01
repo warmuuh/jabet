@@ -10,6 +10,7 @@ import com.github.warmuuh.jabet.core.JabetAwaitEvent;
 import com.github.warmuuh.jabet.core.JabetChoose;
 import com.github.warmuuh.jabet.core.JabetCondition;
 import com.github.warmuuh.jabet.core.JabetCooldown;
+import com.github.warmuuh.jabet.core.JabetForEach;
 import com.github.warmuuh.jabet.core.JabetForceFailure;
 import com.github.warmuuh.jabet.core.JabetForceSuccess;
 import com.github.warmuuh.jabet.core.JabetInverter;
@@ -21,6 +22,7 @@ import com.github.warmuuh.jabet.core.JabetReactiveSelector;
 import com.github.warmuuh.jabet.core.JabetReactiveSequence;
 import com.github.warmuuh.jabet.core.JabetRequestReply;
 import com.github.warmuuh.jabet.core.JabetRepeat;
+import com.github.warmuuh.jabet.core.JabetRepeatWhile;
 import com.github.warmuuh.jabet.core.JabetRetry;
 import com.github.warmuuh.jabet.core.JabetSelector;
 import com.github.warmuuh.jabet.core.JabetSequence;
@@ -296,6 +298,27 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
     return decorator("repeat", child, (id, node) -> new JabetRepeat<>(id, times, node));
   }
 
+  /**
+   * Runs the child as long as {@code condition} holds, checked before every iteration; succeeds
+   * once it is false. Fails if the child fails or the condition still holds after
+   * {@code maxIterations} iterations.
+   */
+  public SELF repeatWhile(Predicate<BB> condition, int maxIterations,
+      Consumer<SingleNodeBuilder<BB>> child) {
+    return decorator("repeatWhile", child,
+        (id, node) -> new JabetRepeatWhile<>(id, condition, maxIterations, node));
+  }
+
+  /**
+   * Runs the child for every element of {@code items}, one after the other; {@code bind} writes the
+   * current element to the blackboard before the child runs for it. Fails as soon as the child
+   * fails.
+   */
+  public <T> SELF forEach(Function<BB, ? extends List<? extends T>> items,
+      BiConsumer<BB, ? super T> bind, Consumer<SingleNodeBuilder<BB>> child) {
+    return decorator("forEach", child, (id, node) -> new JabetForEach<>(id, items, bind, node));
+  }
+
   /** Fails and cancels the child if it is still running after {@code duration}. */
   public SELF timeout(Duration duration, Consumer<SingleNodeBuilder<BB>> child) {
     return decorator("timeout", child,
@@ -423,6 +446,16 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
 
   public SELF repeat(String label, int times, Consumer<SingleNodeBuilder<BB>> child) {
     return labeled(label, repeat(times, child));
+  }
+
+  public SELF repeatWhile(String label, Predicate<BB> condition, int maxIterations,
+      Consumer<SingleNodeBuilder<BB>> child) {
+    return labeled(label, repeatWhile(condition, maxIterations, child));
+  }
+
+  public <T> SELF forEach(String label, Function<BB, ? extends List<? extends T>> items,
+      BiConsumer<BB, ? super T> bind, Consumer<SingleNodeBuilder<BB>> child) {
+    return labeled(label, forEach(items, bind, child));
   }
 
   public SELF timeout(String label, Duration duration, Consumer<SingleNodeBuilder<BB>> child) {

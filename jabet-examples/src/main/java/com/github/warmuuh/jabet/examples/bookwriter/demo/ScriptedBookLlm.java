@@ -9,8 +9,6 @@ import com.github.warmuuh.jabet.examples.bookwriter.ChapterOutline;
 import com.github.warmuuh.jabet.examples.bookwriter.ResearchReport;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -18,9 +16,7 @@ import java.util.stream.IntStream;
 
 /**
  * Stands in for a real LLM in the demo and tests: outlines a book about behavior trees in
- * {@value #CHAPTERS} chapters. To show that chapters are written in parallel, the research of a
- * chapter waits until the research of all chapters has started (at most 5 seconds); see
- * {@link #chaptersResearchedInParallel()}.
+ * {@value #CHAPTERS} chapters.
  */
 public final class ScriptedBookLlm implements LlmClient {
 
@@ -37,10 +33,8 @@ public final class ScriptedBookLlm implements LlmClient {
   private static final Pattern CHAPTER_TITLE = Pattern.compile("Chapter title: (.+)");
 
   private final List<LlmPrompt<?>> prompts = new CopyOnWriteArrayList<>();
-  private final CountDownLatch chapterResearchStarted = new CountDownLatch(CHAPTERS);
   private final Consumer<String> log;
   private final int outlineChapters;
-  private volatile boolean parallel = true;
 
   public ScriptedBookLlm(Consumer<String> log) {
     this(log, CHAPTERS);
@@ -94,26 +88,12 @@ public final class ScriptedBookLlm implements LlmClient {
     }
     String title = chapter.group(1);
     log.accept("LLM researches chapter \"" + title + "\"");
-    chapterResearchStarted.countDown();
-    try {
-      if (!chapterResearchStarted.await(5, TimeUnit.SECONDS)) {
-        parallel = false;
-      }
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      throw new IllegalStateException("cancelled", e);
-    }
     return new ResearchReport("Research for " + title, List.of("key point of " + title));
   }
 
   @Override
   public LlmClient withTools(Object... tools) {
     return this; // the script doesn't call tools
-  }
-
-  /** Whether the research of all chapters was running at the same time. */
-  public boolean chaptersResearchedInParallel() {
-    return parallel && chapterResearchStarted.getCount() == 0;
   }
 
   /** All prompts sent so far, in order. */

@@ -5,11 +5,12 @@ import com.github.warmuuh.jabet.agentic.LlmUsageTracking;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /**
  * Blackboard of one book. Only the run's thread touches it. Fields are not final, so that a JSON
- * codec can fill them. Research and chapters are indexed like the outline's chapters; a chapter
- * slot of the tree only writes its own index.
+ * codec can fill them. Research and chapters are indexed like the outline's chapters;
+ * {@code currentChapter} is the index of the chapter being researched and written.
  */
 public class BookProject implements LlmUsageTracking {
 
@@ -19,6 +20,7 @@ public class BookProject implements LlmUsageTracking {
   private BookOutline outline;
   private List<ResearchReport> chapterResearch = new ArrayList<>();
   private List<Chapter> chapters = new ArrayList<>();
+  private int currentChapter;
   private String publishedTo;
   private LlmUsage llmUsage = LlmUsage.NONE;
 
@@ -73,24 +75,41 @@ public class BookProject implements LlmUsageTracking {
     return outline == null ? 0 : outline.chapterOutlines().size();
   }
 
-  public ChapterOutline chapterOutline(int index) {
-    return outline.chapterOutlines().get(index);
+  /** Indexes of the outline's chapters, to loop over. */
+  public List<Integer> chapterIndexes() {
+    return IntStream.range(0, chapterCount()).boxed().toList();
+  }
+
+  public int getCurrentChapter() {
+    return currentChapter;
+  }
+
+  public void setCurrentChapter(int currentChapter) {
+    this.currentChapter = currentChapter;
+  }
+
+  public ChapterOutline currentChapterOutline() {
+    return outline.chapterOutlines().get(currentChapter);
+  }
+
+  public ResearchReport currentChapterResearch() {
+    return chapterResearch.get(currentChapter);
   }
 
   public List<ResearchReport> getChapterResearch() {
     return chapterResearch;
   }
 
-  public void setChapterResearch(int index, ResearchReport report) {
-    chapterResearch.set(index, report);
+  public void setChapterResearch(ResearchReport report) {
+    chapterResearch.set(currentChapter, report);
   }
 
   public List<Chapter> getChapters() {
     return chapters;
   }
 
-  public void setChapter(int index, Chapter chapter) {
-    chapters.set(index, chapter);
+  public void setChapter(Chapter chapter) {
+    chapters.set(currentChapter, chapter);
   }
 
   public Book book() {

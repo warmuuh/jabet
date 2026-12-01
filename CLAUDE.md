@@ -98,11 +98,10 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   shuts down while waiting for the human, pod B takes over). This is where codec problems of the
   agent show up: blackboard fields must not be final (Jackson 3 can't set them;
   `JacksonCodec.checkBlackboardType` rejects such blackboards at `register`).
-  `examples/bookwriter/BookWriterAgent` ports Embabel's BookWriter (research, outline, chapters in
-  parallel, publish). The dynamic chapter list maps onto `MAX_CHAPTERS` fixed slots in a `parallel`
-  that skip themselves past the outline's end (no dynamic fan-out yet, #22). `demo/ScriptedBookLlm`
-  makes chapter research wait for all chapters, so the test proves they ran in parallel;
-  `demo/BookWriterDemo` (`-Dexec.mainClass=...bookwriter.demo.BookWriterDemo`, `claude` as first
+  `examples/bookwriter/BookWriterAgent` ports Embabel's BookWriter (research, outline, chapters,
+  publish). The chapters run in a sequential `forEach` over the outline's chapter indexes, which
+  binds `BookProject.currentChapter` (no parallel fan-out over a dynamic list yet, #22); the test
+  checks the order of the chapter prompts. `demo/BookWriterDemo` (`-Dexec.mainClass=...bookwriter.demo.BookWriterDemo`, `claude` as first
   arg) reuses `incident/demo/ClaudeLlm`.
 
 `jabet-core/src/main/java/com/github/warmuuh/jabet/`
@@ -123,7 +122,8 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   node implementations: leaves `JabetAction`, `JabetCondition`, `JabetAsyncAction`, `JabetRequestReply`; composites
   `JabetSequence`, `JabetSelector`, `JabetParallel`, `JabetReactiveSequence`, `JabetReactiveSelector`,
   `JabetChoose` (decision as a task, input `Choice`, result mapped to the index by `apply`); decorators (sealed base `JabetDecorator`) `JabetInverter`, `JabetForceSuccess`,
-  `JabetForceFailure`, `JabetOnce`, `JabetRetry`, `JabetRepeat`, `JabetTimeout`, `JabetCooldown`.
+  `JabetForceFailure`, `JabetOnce`, `JabetRetry`, `JabetRepeat`, `JabetRepeatWhile`, `JabetForEach`,
+  `JabetTimeout`, `JabetCooldown`.
   `TreeState` carries the run's `RunId`, the tree name and a transient wake-up request for the tick
   loop, plus the run's event inbox (`addEvent`, `takeEvent`, `expireEvents`; entries are
   `InboxEvent`s with a receive time, which the runtime sets and uses for `eventExpiry`). `JabetAsyncAction.execute(input)` is
@@ -164,7 +164,12 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   `Once` caches inside it must survive. Subtrees are reset only when a loop (`Retry`, `Repeat`)
   starts a new iteration, or when the whole tree is reset / a fresh `TreeState` is used for a new run.
   `Once` and `Cooldown` are the nodes whose memory outlives their terminal result.
-- Loops (`Retry`, `Repeat`) iterate within the same tick until the child returns `RUNNING`.
+- Loops (`Retry`, `Repeat`, `RepeatWhile`, `ForEach`) iterate within the same tick until the child
+  returns `RUNNING`. Every loop needs a bound (a count, `maxIterations`, the list size), otherwise a
+  child that finishes synchronously spins forever inside one tick. A running iteration is resumed
+  without re-checking the loop's condition or binding its element again.
+- `ForEach` is sequential: elements share the child's node ids, one at a time; the current element
+  goes into the blackboard via `bind`, never into node memory.
 - `cancel` on a node that is not running must have no effect, in particular it must not clear a
   `Once` cache. Composites only cancel children that are actually running: reactive composites
   preempt the previously running child only if it comes *after* the child that took over.

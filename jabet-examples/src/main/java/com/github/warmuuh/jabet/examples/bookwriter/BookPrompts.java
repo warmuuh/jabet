@@ -60,8 +60,8 @@ final class BookPrompts {
         project.getResearch().describe(), maxChapters), BookOutline.class);
   }
 
-  static LlmPrompt<ResearchReport> researchChapter(BookProject project, int index) {
-    ChapterOutline chapter = project.chapterOutline(index);
+  static LlmPrompt<ResearchReport> researchChapter(BookProject project) {
+    ChapterOutline chapter = project.currentChapterOutline();
     return LlmPrompt.of(RESEARCHER, """
         Book request:
         %s
@@ -78,8 +78,8 @@ final class BookPrompts {
             chapter.title(), chapter.content()), ResearchReport.class);
   }
 
-  static LlmPrompt<Chapter> writeChapter(BookProject project, int index) {
-    ChapterOutline chapter = project.chapterOutline(index);
+  static LlmPrompt<Chapter> writeChapter(BookProject project) {
+    ChapterOutline chapter = project.currentChapterOutline();
     return LlmPrompt.of(WRITER, """
         Book request:
         %s
@@ -97,7 +97,7 @@ final class BookPrompts {
 
         Answer with the chapter's 'title' and its 'content'.""".formatted(
         project.getRequest().describe(), project.getOutline().describe(),
-        project.getChapterResearch().get(index).describe(), project.getRequest().wordsPerChapter(),
+        project.currentChapterResearch().describe(), project.getRequest().wordsPerChapter(),
         chapter.title(), chapter.content()), Chapter.class);
   }
 }

@@ -183,6 +183,8 @@ JabetNode<Incident, ?> tree = Jabet.<Incident>tree(root -> root
 | `once(...)` | runs the child once and keeps its result until reset; for side effects in reactive branches |
 | `retry(n, ...)` | runs the child up to `n` times until it succeeds |
 | `repeat(n, ...)` | runs the child `n` times; fails as soon as the child fails |
+| `repeatWhile(condition, maxIterations, ...)` | runs the child while `condition` holds (checked before every iteration); `SUCCESS` once it is false, `FAILURE` if the child fails or it still holds after `maxIterations` |
+| `forEach(items, bind, ...)` | runs the child for every element of the list `items(bb)`, one after the other; `bind(bb, element)` writes the current element to the blackboard first; fails as soon as the child fails |
 | `asyncActionWithResult(input, work, apply)` | like `asyncAction`, but `apply` returns `SUCCESS` or `FAILURE` |
 | `awaitEvent(type, [match,] apply)` | `RUNNING` until a matching event is signalled to the run; then applies it and succeeds |
 | `requestReply(input, send, replyType, correlationOf, apply)` | sends a request with a new correlation id as a task, then `RUNNING` until the reply with that id arrives; `apply` decides the result; replies to its earlier requests are discarded |
@@ -524,7 +526,7 @@ fields have setters, since Jackson can't restore final fields (registering such 
 `BookWriterAgent` (package `examples.bookwriter`) is a port of Embabel's
 [BookWriter](https://github.com/embabel/embabel-agent-examples/blob/main/examples-java/src/main/java/com/embabel/example/crew/bookwriter/BookWriter.java)
 (itself based on CrewAI's "write a book with flows"): research the topic, outline the book, research
-and write every chapter in parallel, publish the result as markdown. Where Embabel plans the order
+and write every chapter, publish the result as markdown. Where Embabel plans the order
 of its actions from their types, the tree states it; and where Embabel asks for a form, the tree asks
 a human in free text and lets the LLM extract the `BookRequest`.
 
@@ -533,15 +535,16 @@ sequence
 ├── book request         selector(condition request given, Human.input → llm.call parse request)
 ├── research topic       llm.withTools(research tools).call
 ├── create outline       retry(3) → sequence(llm.call outline, condition 1..10 chapters)
-├── write chapters       parallel(REQUIRE_ALL) of 10 chapter slots
-│   └── chapter n        selector(condition not in outline, sequence(researcher.call research, llm.call write))
+├── write chapters       forEach(chapter index of the outline → bb.currentChapter)
+│   └── chapter          sequence(researcher.call research, llm.call write)
 └── publish book         asyncAction (BookPublisher)
 ```
 
-Embabel's `parallelMap` over the outline's chapters has no direct counterpart yet
-([#22](https://github.com/warmuuh/jabet/issues/22)): a tree's structure is fixed, so the tree has
-ten chapter slots, and a slot whose chapter isn't in the outline succeeds right away. Since every
-chapter is its own pair of tasks, a run that moves to another pod keeps the finished chapters.
+Embabel's `parallelMap` over the outline's chapters becomes a `forEach`: one chapter subtree that
+runs once per chapter, reading the current chapter's index from the blackboard. The chapters are
+written one after the other; parallel fan-out over a dynamic list is still open
+([#22](https://github.com/warmuuh/jabet/issues/22)). Since every chapter is its own pair of tasks, a
+run that moves to another pod keeps the finished chapters.
 
 ```bash
 mvn -q -pl jabet-examples exec:java \

@@ -11,7 +11,9 @@ import com.github.warmuuh.jabet.core.JabetReactiveSelector.ReactiveSelectorMemor
 import com.github.warmuuh.jabet.core.JabetReactiveSequence.ReactiveSequenceMemory;
 import com.github.warmuuh.jabet.core.JabetRequestReply.RequestReplyMemory;
 import com.github.warmuuh.jabet.core.CorrelatedRequest;
+import com.github.warmuuh.jabet.core.JabetForEach.ForEachMemory;
 import com.github.warmuuh.jabet.core.JabetRepeat.RepeatMemory;
+import com.github.warmuuh.jabet.core.JabetRepeatWhile.RepeatWhileMemory;
 import com.github.warmuuh.jabet.core.JabetRetry.RetryMemory;
 import com.github.warmuuh.jabet.core.JabetSelector.SelectorMemory;
 import com.github.warmuuh.jabet.core.JabetSequence.SequenceMemory;
@@ -59,7 +61,9 @@ public abstract class AbstractCodecTest {
         Map.entry(new NodeId("root/11"), new ChooseMemory(new TaskId("task-2"), null)),
         Map.entry(new NodeId("root/12"), new ChooseMemory(null, 1)),
         Map.entry(new NodeId("root/13"), new RequestReplyMemory(new TaskId("task-3"), "root/13#a")),
-        Map.entry(new NodeId("root/14"), new RequestReplyMemory(null, "root/14#b")));
+        Map.entry(new NodeId("root/14"), new RequestReplyMemory(null, "root/14#b")),
+        Map.entry(new NodeId("root/15"), new RepeatWhileMemory(4)),
+        Map.entry(new NodeId("root/16"), new ForEachMemory(2)));
     TreeState state = TreeState.restore(RunId.random(), "investigation", memory);
 
     // when

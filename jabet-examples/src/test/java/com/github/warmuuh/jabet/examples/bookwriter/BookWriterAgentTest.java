@@ -37,7 +37,7 @@ class BookWriterAgentTest {
   }
 
   @Test
-  void writesChaptersInParallelAndPublishesBook() throws Exception {
+  void writesChaptersOneAfterTheOtherAndPublishesBook() throws Exception {
     // given
     ScriptedBookLlm llm = new ScriptedBookLlm(line -> { });
     BookProject project = new BookProject(ScriptedBookLlm.REQUEST);
@@ -47,7 +47,12 @@ class BookWriterAgentTest {
 
     // then
     assertThat(run.result().get(10, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
-    assertThat(llm.chaptersResearchedInParallel()).isTrue();
+    assertThat(llm.prompts().stream().skip(2)) // after topic research and outline
+        .extracting(p -> p.type().getSimpleName() + " " + chapterOf(p.user()))
+        .containsExactly(
+            "ResearchReport Ticks and Results", "Chapter Ticks and Results",
+            "ResearchReport Composites and Decorators", "Chapter Composites and Decorators",
+            "ResearchReport Agents as Trees", "Chapter Agents as Trees");
     assertThat(published).singleElement().satisfies(book -> {
       assertThat(book.title()).isEqualTo("Trees That Think");
       assertThat(book.request()).isEqualTo(ScriptedBookLlm.REQUEST);
@@ -115,6 +120,14 @@ class BookWriterAgentTest {
     assertThat(Files.readString(file))
         .startsWith("# Trees That Think\n" + ScriptedBookLlm.REQUEST.goal())
         .contains("## Composites and Decorators\nAll about composites and decorators.");
+  }
+
+  private static String chapterOf(String prompt) {
+    return ScriptedBookLlm.OUTLINE.chapterOutlines().stream()
+        .map(ChapterOutline::title)
+        .filter(title -> prompt.contains("\"" + title + "\"") || prompt.contains("Chapter title: " + title))
+        .findFirst()
+        .orElse("?");
   }
 
   private String record(Book book) {
