@@ -1,10 +1,134 @@
 # jabet – Java Behavior Trees for agents
 
-jabet is a small behavior tree engine for building LLM agents on the JVM, for example an incident
-investigation agent that forms hypotheses, gathers evidence from Grafana, Honeycomb, Kibana, GitHub
-and Jira, and confirms or rejects each hypothesis.
+jabet runs LLM agents as behavior trees on the JVM. LLM calls, tool queries and human approvals
+are ordinary tree nodes that you combine with `retry`, `timeout`, `parallel` and reactive guards.
+A run's state is plain data, so the agent can wait hours for a human, survive a deployment and
+continue on another pod.
 
 > Status: early prototype; the API will change.
+
+## At a glance: an incident copilot
+
+A Grafana alert fires. The copilot suggests a root cause, checks it against metrics, logs and
+deploys, and drops the hypotheses the evidence rules out. It asks the on-call engineer to confirm
+the result before posting it. A "false alarm" in the incident channel stops it at any point.
+
+```java
+JabetNode<Investigation, ?> copilot = Jabet.<Investigation>tree(services, root -> root
+    .reactiveSelector(top -> top
+        // guard, re-checked on every tick: a "false alarm" message cancels whatever is running
+        .pollEvent(ChatMessage.class, (bb, msg) -> msg.isFalseAlarm() ? SUCCESS : FAILURE)
+        .sequence(investigate -> investigate
+            .retry(4, attempt -> attempt.sequence(cycle -> cycle
+                .subtree(Llm.call(llm, Prompts::proposeHypothesis, Hypothesis.class,
+                    Investigation::setHypothesis))                     // LLM proposes a root cause
+                .parallel(ParallelPolicy.REQUIRE_ALL, evidence -> evidence
+                    .subtree(evidence(grafana::metrics))               // all tools at once,
+                    .subtree(evidence(kibana::logs))                   // each optional and
+                    .subtree(evidence(github::recentDeploys)))         // time-boxed
+                .subtree(Llm.condition(llm, Prompts::evaluate,
+                    Investigation::recordVerdict))))                   // LLM as judge: fails → retry
+            .subtree(Human.approval(humans, "confirm-root-cause",
+                Prompts::confirmation, Investigation::confirm))        // durable wait for a human
+            .asyncAction(Investigation::rootCausePost, chat::post, (bb, posted) -> { }))));
+
+static Consumer<SingleNodeBuilder<Investigation>> evidence(Work<Hypothesis, Evidence> tool) {
+  return source -> source.forceSuccess(optional -> optional.timeout(Duration.ofSeconds(30),
+      bounded -> bounded.asyncAction(Investigation::getHypothesis, tool, Investigation::addEvidence)));
+}
+```
+
+This is a shortened version of
+[`IncidentInvestigationAgent`](jabet-examples/src/main/java/com/github/warmuuh/jabet/examples/incident/IncidentInvestigationAgent.java),
+which also loads the incident, reads the channel and posts on abort.
+
+```mermaid
+flowchart TD
+  root["<strong>reactiveSelector</strong>"]
+  guard["<strong>pollEvent</strong> ChatMessage<br /><i>false alarm?</i>"]
+  inv["<strong>sequence</strong><br />investigate"]
+  retry["<strong>retry</strong> (max 4)"]
+  cycle["<strong>sequence</strong><br />hypothesis cycle"]
+  propose["<strong>Llm.call</strong><br />propose hypothesis"]
+  par["<strong>parallel</strong> (REQUIRE_ALL)<br />gather evidence"]
+  grafana["forceSuccess → timeout(30s)<br /><strong>asyncAction</strong> Grafana"]
+  kibana["forceSuccess → timeout(30s)<br /><strong>asyncAction</strong> Kibana"]
+  github["forceSuccess → timeout(30s)<br /><strong>asyncAction</strong> GitHub"]
+  judge["<strong>Llm.condition</strong><br />prove or disprove"]
+  human["<strong>Human.approval</strong><br />confirm root cause"]
+  post["<strong>asyncAction</strong><br />post to chat"]
+
+  root -->|"1st: re-checked every tick,<br />cancels running work"| guard
+  root -->|2nd| inv
+  inv --> retry --> cycle
+  cycle --> propose
+  cycle --> par
+  cycle --> judge
+  par --> grafana
+  par --> kibana
+  par --> github
+  inv --> human
+  inv --> post
+
+  classDef llm fill:#e8dcff,stroke:#7c4dff
+  classDef tool fill:#dcefff,stroke:#2f80ed
+  classDef human fill:#ffe9d6,stroke:#f2994a
+  classDef guard fill:#ffdede,stroke:#eb5757
+  class propose,judge llm
+  class grafana,kibana,github,post tool
+  class human human
+  class guard guard
+```
+
+Purple nodes are LLM calls, blue ones tool calls (tasks that run on any pod), orange the human,
+red the guard that preempts everything else.
+
+Here it runs on two pods that share a Postgres database. pod-a goes down for a deployment while
+the copilot waits for the human
+([`MultiPodDemo`](#on-two-pods), shortened):
+
+```
+pod-a started run 6c27ffaa-...
+[pod-a] Grafana: loaded incident INC-7
+[pod-b] LLM proposes: checkout-db is overloaded                        ①
+[pod-b] Grafana: checkout-db CPU at 35%, connections normal            ②
+[pod-a] Kibana: no database errors
+[pod-a] GitHub: deploy abc123 of checkout at 10:02
+[pod-a] LLM judges: disproven (database metrics are normal)            ③
+[pod-b] LLM proposes: deploy abc123 introduced a NullPointerException in checkout
+[pod-b] Kibana: NullPointerException since deploy abc123 at 10:02
+[pod-a] LLM judges: proven (logs show the exception right after the deploy)
+Human asked: Root cause of Checkout error rate above 5%: deploy abc123 ... Confirm?
+pod-a shuts down (rolling deployment), the run waits in the database   ④
+pod-b took over run 6c27ffaa-...                                       ⑤
+Human: alice approves, the answer arrives on pod-b                     ⑥
+[pod-b] Chat: posted to #inc-7: Root cause: deploy abc123 ... (confirmed by alice)
+Run finished on pod-b with SUCCESS
+```
+
+1. **Agentic primitives are nodes.** `Llm.call`, `Llm.condition` and `Human.approval` come from
+   `jabet-agentic`. They are built from generic core nodes, so `retry`, `timeout` and guards work
+   on them like on any other node.
+2. **Tasks run on any pod.** Every LLM and tool call is a task in the shared queue. The prefix
+   shows which pod's worker ran it. Results come back as values, and only the pod that owns the run
+   applies them to the blackboard.
+3. **Composable control flow.** The judge fails the first hypothesis, so `retry` starts a new
+   attempt. The disproven hypothesis stays on the blackboard and goes into the next prompt. A slow
+   tool only costs its `timeout`, not the investigation.
+4. **Stateless trees.** The tree is an immutable blueprint. A run's progress is a small, serializable
+   `TreeState` (with the blackboard), saved after every tick. Waiting for a human takes no thread,
+   only a row in the database.
+5. **Runs move between pods.** pod-a releases its lease on shutdown, and pod-b continues from the
+   saved state. If pod-a had crashed, pod-b would take over once the lease expired. The question is
+   not asked again.
+6. **Events are data.** The human's answer is signalled to the run on any pod, stored with the run
+   and processed exactly once.
+
+A reactive guard watches the run the whole time. With `-Dexec.args=false-alarm`, the single-pod
+demo shows a chat message cancelling the running Honeycomb query mid-flight.
+
+The full agent is in [`jabet-examples`](#example-incident-investigation); the sections below
+explain each building block.
 
 ## Why behavior trees?
 
