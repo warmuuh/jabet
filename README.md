@@ -1,0 +1,110 @@
+# jabet – Java Behavior Trees for agents
+
+jabet is a small behavior tree engine for building LLM agents on the JVM, for example an incident
+investigation agent that forms hypotheses, gathers evidence from Grafana, Honeycomb, Kibana, GitHub
+and Jira, and confirms or rejects each hypothesis.
+
+> Status: early prototype. Only `sequence` and `action` exist so far; the API will change.
+
+## Why behavior trees?
+
+Graph frameworks such as LangGraph or Koog move a cursor from node to node along edges. A behavior
+tree is evaluated from the root on every tick, and every node returns just
+`SUCCESS`, `FAILURE` or `RUNNING`. That gives you:
+
+- **Modular subtrees.** Leaves don't know their neighbours, so any subtree can be reused elsewhere
+  without rewiring.
+- **Composable resilience.** `Retry`, `Timeout` and `Fallback` wrap any node the way `try`/`catch`
+  wraps a statement.
+- **Preemption.** A reactive selector re-checks high-priority guards (for example "an engineer said
+  *abort* in Slack") on every tick and cancels the work that is running.
+- **Trees as data.** A tree can be rendered live, inspected, or put together at runtime (by an LLM,
+  for example).
+
+## Design
+
+| Concept      | Description                                                                 |
+|--------------|-----------------------------------------------------------------------------|
+| `JabetNode`  | Immutable node: `TickResult onTick(BB blackboard, TreeState treeState)`.    |
+| Blackboard   | Your domain object (`BB`): incident, hypotheses, evidence, ...             |
+| `TreeState`  | Per-run execution state: one `NodeMemory` per `NodeId`.                     |
+| `NodeMemory` | Serializable record holding a node's state, e.g. `SequenceMemory(index)`.   |
+
+Because nodes keep no state, one tree instance can drive thousands of concurrent runs, and
+`TreeState` can be saved between ticks so a run can pause (waiting on a human, say) and resume
+after a restart.
+
+## Usage
+
+```java
+JabetNode<IncidentBlackboard, ?> tree = Jabet.<IncidentBlackboard>tree(root -> root
+    .sequence(seq -> seq
+        .action(() -> fetchIncident())
+        .sequence(investigate -> investigate
+            .action(() -> proposeHypothesis())
+            .action(() -> evaluateHypothesis()))));
+```
+
+The builder assigns path-based node IDs (`root`, `root/0`, `root/1/0`, ...), so a stored
+`TreeState` still matches the tree after it is rebuilt, as long as the structure is unchanged.
+
+The tree is an immutable blueprint. Each run gets its own `TreeState`:
+
+```java
+TreeState state = new TreeState();
+TickResult result;
+do {
+  result = tree.onTick(blackboard, state);
+} while (result == TickResult.RUNNING);
+```
+
+`tree.cancel(state)` stops whatever is running and clears its state; `tree.reset(state)` clears the
+state of the whole tree so the next tick starts fresh.
+
+## Roadmap
+
+1. ~~**Lifecycle and construction**~~ (done): sealed node hierarchy, `cancel` / `reset` passed
+   down through subtrees, fluent lambda builder with path-based `NodeId`s
+2. **Basic leaves and composites**: `Condition`, `Selector` (fallback); leaves get the blackboard
+   passed in (`Consumer<BB>`, `Function<BB, TickResult>`)
+3. **Decorators**: `Inverter`, `ForceSuccess`, `Once`, `Retry(n)`, `Repeat(n)`
+4. **Async and concurrency**: `AsyncAction` (memory holds a `taskId`), `Parallel` with
+   `ParallelMemory`, `Timeout`. Built against SPIs (`TaskExecutor`, `RunStore`) with in-memory
+   defaults on virtual threads, so distribution can be added later without touching nodes
+5. **Reactive preemption**: `ReactiveSequence`, `ReactiveSelector`
+6. **Runtime**: event-driven tick loop, JSON serialization of `TreeState` and the blackboard, `Cooldown`
+7. **Distributed execution**: runs and async tasks visible across pods
+   - `RunStore`: persisted `TreeState` + blackboard with optimistic versioning
+   - `TaskExecutor`: submit / poll / cancel by `taskId`, executable on any pod
+   - Run ownership via leases (one pod ticks a run at a time; another pod takes over if it dies)
+   - Wake-up events: task finished, task cancelled, external event, all routed to whichever pod owns the run
+   - Async results are returned as serializable values and applied to the blackboard on the ticking
+     pod, instead of the task mutating the blackboard on its own pod
+   - Actions run at least once: stale results are discarded via an attempt counter, and actions must be idempotent
+   - Backends are pluggable: the SPIs live in the core with in-memory defaults; each backend is a
+     separate Maven module, so the core has no database dependency
+   - First backend: `jabet-postgres` (plain JDBC): versioned rows for runs, leases via
+     `SELECT … FOR UPDATE SKIP LOCKED`, wake-ups via `LISTEN/NOTIFY`, a task table as the work queue
+   - Later backends (e.g. Redis) implement the same SPIs and must pass a shared SPI test suite
+8. **Agentic primitives** (separate module, built only from core nodes)
+   - Core prerequisites: `AwaitEvent` leaf (`RUNNING` until a correlated event arrives on the
+     `EventBus`, memory holds the correlation ID) and node metadata (`kind`, `label`) for tooling
+   - `humanApproval` / `humanInput` (HITL): sends a request through a pluggable `HumanChannel`
+     (Slack, web UI, ...), waits durably for the answer, writes it to the blackboard; with
+     timeout and escalation
+   - `llm`: async LLM call with structured output into the blackboard, behind an `LlmClient` SPI
+     (adapters for LangChain4j / Spring AI)
+   - `llmCondition`: LLM as judge, maps a yes/no verdict to `SUCCESS` / `FAILURE`
+   - `llmSelector`: the LLM picks which child to run, based on the child labels
+   - `subAgent`: one leaf running a tool-calling loop until the LLM is done (for open-ended steps)
+   - `budget`: decorator that fails or preempts once a token / cost / time budget is used up
+   - Later: subtrees generated by an LLM from a catalog of allowed nodes, checked before they run
+9. **Example**: the incident-investigation agent end to end
+
+## Build
+
+Requires Java 25.
+
+```bash
+mvn test
+```
