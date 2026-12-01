@@ -5,6 +5,8 @@ import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.spi.TaskCompletionListener;
 import com.github.warmuuh.jabet.spi.TaskExecutor;
 import com.github.warmuuh.jabet.spi.TaskId;
+import com.github.warmuuh.jabet.spi.TaskRequest;
+import com.github.warmuuh.jabet.spi.TaskWorkResolver;
 import com.github.warmuuh.jabet.spi.TaskStatus;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -14,8 +16,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.function.Function;
 
-/** Test executor: tasks only run when the test calls {@link #complete(TaskId)}. */
+/**
+ * Test executor: tasks only run when the test calls {@link #complete(TaskId)}. Thread-safe, so it
+ * can also be shared by several runtimes to simulate a distributed executor.
+ */
 public final class ManualTaskExecutor implements TaskExecutor {
 
   private final Map<TaskId, Callable<?>> pending = new LinkedHashMap<>();
@@ -24,28 +30,29 @@ public final class ManualTaskExecutor implements TaskExecutor {
   private final Map<TaskId, RunId> runs = new HashMap<>();
   private final Set<TaskId> cancelled = new HashSet<>();
   private final List<TaskCompletionListener> listeners = new ArrayList<>();
+  private final List<TaskWorkResolver> resolvers = new ArrayList<>();
 
   @Override
-  public TaskId submit(RunId runId, NodeId nodeId, Callable<?> work) {
+  public synchronized TaskId submit(TaskRequest request, Function<Object, ?> work) {
     TaskId taskId = TaskId.random();
-    pending.put(taskId, work);
-    nodes.put(taskId, nodeId);
-    runs.put(taskId, runId);
+    pending.put(taskId, () -> work.apply(request.input()));
+    nodes.put(taskId, request.nodeId());
+    runs.put(taskId, request.runId());
     return taskId;
   }
 
   @Override
-  public void addCompletionListener(TaskCompletionListener listener) {
+  public synchronized void addCompletionListener(TaskCompletionListener listener) {
     listeners.add(listener);
   }
 
   @Override
-  public void removeCompletionListener(TaskCompletionListener listener) {
+  public synchronized void removeCompletionListener(TaskCompletionListener listener) {
     listeners.remove(listener);
   }
 
   @Override
-  public TaskStatus poll(TaskId taskId) {
+  public synchronized TaskStatus poll(TaskId taskId) {
     if (pending.containsKey(taskId)) {
       return new TaskStatus.Pending();
     }
@@ -54,14 +61,14 @@ public final class ManualTaskExecutor implements TaskExecutor {
   }
 
   @Override
-  public void cancel(TaskId taskId) {
+  public synchronized void cancel(TaskId taskId) {
     if (pending.remove(taskId) != null) {
       cancelled.add(taskId);
     }
   }
 
   /** Runs the task's work now. */
-  public void complete(TaskId taskId) {
+  public synchronized void complete(TaskId taskId) {
     Callable<?> work = pending.remove(taskId);
     try {
       done.put(taskId, new TaskStatus.Succeeded(work.call()));
@@ -72,27 +79,41 @@ public final class ManualTaskExecutor implements TaskExecutor {
   }
 
   /** Runs all pending tasks in submission order. */
-  public void completeAll() {
+  public synchronized void completeAll() {
     new ArrayList<>(pending.keySet()).forEach(this::complete);
   }
 
   /** Forgets the task, as if the executor had restarted. */
-  public void lose(TaskId taskId) {
+  public synchronized void lose(TaskId taskId) {
     pending.remove(taskId);
   }
 
-  public List<TaskId> pendingTasks() {
+  public synchronized List<TaskId> pendingTasks() {
     return List.copyOf(pending.keySet());
   }
 
-  public TaskId pendingTaskOf(NodeId nodeId) {
+  public synchronized TaskId pendingTaskOf(NodeId nodeId) {
     return pending.keySet().stream()
         .filter(id -> nodes.get(id).equals(nodeId))
         .findFirst()
         .orElseThrow(() -> new AssertionError("no pending task for " + nodeId));
   }
 
-  public Set<TaskId> cancelledTasks() {
+  @Override
+  public synchronized void attach(TaskWorkResolver resolver) {
+    resolvers.add(resolver);
+  }
+
+  @Override
+  public synchronized void detach(TaskWorkResolver resolver) {
+    resolvers.remove(resolver);
+  }
+
+  public synchronized List<TaskWorkResolver> attachedResolvers() {
+    return List.copyOf(resolvers);
+  }
+
+  public synchronized Set<TaskId> cancelledTasks() {
     return Set.copyOf(cancelled);
   }
 }

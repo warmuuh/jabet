@@ -16,20 +16,39 @@ import java.util.Map;
 public class TreeState implements Serializable {
 
   private final RunId runId;
+  private final String treeName;
   private final Map<NodeId, NodeMemory> memory = new HashMap<>();
   private transient Instant wakeUpAt;
 
-  /** State for a new run with a random {@link RunId}. */
+  /** State for a new run of an unnamed tree with a random {@link RunId}, e.g. for manual ticking. */
   public TreeState() {
-    this(RunId.random());
+    this(RunId.random(), null);
   }
 
-  public TreeState(RunId runId) {
+  /** @param treeName name under which the tree is registered in the runtime; may be null */
+  public TreeState(RunId runId, String treeName) {
     this.runId = runId;
+    this.treeName = treeName;
+  }
+
+  /** Recreates a state from its parts, e.g. when decoding a persisted run. */
+  public static TreeState restore(RunId runId, String treeName, Map<NodeId, NodeMemory> memory) {
+    TreeState state = new TreeState(runId, treeName);
+    state.memory.putAll(memory);
+    return state;
   }
 
   public RunId runId() {
     return runId;
+  }
+
+  public String treeName() {
+    return treeName;
+  }
+
+  /** Copy of all node memory, e.g. for encoding. */
+  public Map<NodeId, NodeMemory> memorySnapshot() {
+    return Map.copyOf(memory);
   }
 
   @SuppressWarnings("unchecked")

@@ -1,15 +1,28 @@
 package com.github.warmuuh.jabet.runtime;
 
 import com.github.warmuuh.jabet.JabetServices;
+import com.github.warmuuh.jabet.core.JabetAsyncAction;
 import com.github.warmuuh.jabet.core.JabetNode;
+import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.core.TickResult;
 import com.github.warmuuh.jabet.core.TreeState;
 import com.github.warmuuh.jabet.exception.JabetException;
+import com.github.warmuuh.jabet.exception.RunConflictException;
+import com.github.warmuuh.jabet.spi.JabetCodec;
+import com.github.warmuuh.jabet.spi.RunStatus;
+import com.github.warmuuh.jabet.spi.RunStore;
+import com.github.warmuuh.jabet.spi.StoredRun;
 import com.github.warmuuh.jabet.spi.TaskCompletionListener;
+import com.github.warmuuh.jabet.spi.TaskWorkResolver;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -17,6 +30,7 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * Event-driven tick loop. Every run ticks on its own virtual thread and sleeps until something can
@@ -27,15 +41,28 @@ import java.util.function.Consumer;
  *   <li>{@link JabetRun#update} or {@link JabetRun#wakeUp} was called, or</li>
  *   <li>the idle interval passed, for leaves that poll by returning RUNNING.</li>
  * </ul>
- * Trees must be built with the same {@link JabetServices} as the runtime, so that the runtime
- * listens to the executor the tree's async nodes use.
+ *
+ * <p>Trees are registered under a name and must be built with the same {@link JabetServices} as
+ * the runtime. With {@link Builder#persistence persistence}, every run is saved to a
+ * {@link RunStore} after each tick, owned through a lease, and taken over by another runtime
+ * (pod) if its owner disappears.
  */
 public final class JabetRuntime implements AutoCloseable {
 
   private static final Duration DEFAULT_IDLE_INTERVAL = Duration.ofSeconds(1);
+  private static final Duration DEFAULT_LEASE_DURATION = Duration.ofSeconds(30);
+  private static final Duration CLOSE_TIMEOUT = Duration.ofSeconds(10);
+  private static final int RECOVERY_BATCH = 100;
+
+  private record Registration<BB>(String name, JabetNode<BB, ?> tree, Class<BB> blackboardType,
+                                  Map<NodeId, JabetNode<BB, ?>> nodes) {}
+
+  private record Persistence(RunStore store, JabetCodec codec, String owner, Duration leaseDuration) {}
 
   private final JabetServices services;
   private final Duration idleInterval;
+  private final Persistence persistence;
+  private final ConcurrentMap<String, Registration<?>> registry = new ConcurrentHashMap<>();
   private final ConcurrentMap<RunId, Run<?>> runs = new ConcurrentHashMap<>();
   private final TaskCompletionListener completionListener = (runId, taskId) -> {
     Run<?> run = runs.get(runId);
@@ -43,26 +70,117 @@ public final class JabetRuntime implements AutoCloseable {
       run.wakeUp();
     }
   };
+  private final TaskWorkResolver workResolver = this::resolveWork;
+  private final Thread recoveryThread;
 
+  /** In-memory runtime without persistence. */
   public JabetRuntime(JabetServices services) {
-    this(services, DEFAULT_IDLE_INTERVAL);
+    this(builder(services));
   }
 
-  /** @param idleInterval longest time a running tree sleeps without any event */
+  /** In-memory runtime without persistence; {@code idleInterval} as in {@link Builder#idleInterval}. */
   public JabetRuntime(JabetServices services, Duration idleInterval) {
-    this.services = services;
-    this.idleInterval = idleInterval;
+    this(builder(services).idleInterval(idleInterval));
+  }
+
+  private JabetRuntime(Builder builder) {
+    this.services = builder.services;
+    this.idleInterval = builder.idleInterval;
+    this.persistence = builder.store == null ? null
+        : new Persistence(builder.store, builder.codec, builder.owner, builder.leaseDuration);
     services.taskExecutor().addCompletionListener(completionListener);
+    services.taskExecutor().attach(workResolver);
+    this.recoveryThread = persistence == null || !builder.recoverAutomatically ? null
+        : Thread.ofVirtual().name("jabet-recovery-" + builder.owner).start(this::recoveryLoop);
   }
 
-  /** Starts a new run of {@code tree} on {@code blackboard}. */
-  public <BB> JabetRun<BB> start(JabetNode<BB, ?> tree, BB blackboard) {
-    return start(tree, blackboard, new TreeState());
+  public static Builder builder(JabetServices services) {
+    return new Builder(services);
   }
 
-  /** Starts (or resumes) a run with the given state, e.g. one restored from storage. */
-  public <BB> JabetRun<BB> start(JabetNode<BB, ?> tree, BB blackboard, TreeState treeState) {
-    Run<BB> run = new Run<>(tree, blackboard, treeState);
+  /**
+   * Registers a tree under a name. Runtimes on all pods must register the same trees under the same
+   * names, so that runs and tasks can move between them.
+   */
+  public <BB> JabetRuntime register(String name, JabetNode<BB, ?> tree, Class<BB> blackboardType) {
+    Registration<BB> registration = new Registration<>(name, tree, blackboardType, indexNodes(tree));
+    if (registry.putIfAbsent(name, registration) != null) {
+      throw new JabetException("tree " + name + " is already registered");
+    }
+    return this;
+  }
+
+  /** Starts a new run of the tree registered under {@code treeName}. */
+  public <BB> JabetRun<BB> start(String treeName, BB blackboard) {
+    Registration<BB> registration = registration(treeName);
+    TreeState treeState = new TreeState(RunId.random(), treeName);
+    long version = 0;
+    if (persistence != null) {
+      Instant now = services.clock().instant();
+      persistence.store().create(
+          new StoredRun(treeState.runId(), treeName, persistence.codec().encodeState(treeState),
+              persistence.codec().encodeBlackboard(blackboard), version, RunStatus.ACTIVE),
+          persistence.owner(), now.plus(persistence.leaseDuration()));
+    }
+    return launch(new Run<>(registration, blackboard, treeState, version));
+  }
+
+  /** Looks up a run that is active in this runtime, e.g. to deliver a webhook event to it. */
+  @SuppressWarnings("unchecked")
+  public <BB> Optional<JabetRun<BB>> find(RunId runId) {
+    return Optional.ofNullable((JabetRun<BB>) runs.get(runId));
+  }
+
+  /**
+   * Takes over active runs whose lease is free or expired, e.g. because their pod died. Runs
+   * automatically in the background when persistence is enabled; public for tests and manual use.
+   *
+   * @return the number of runs taken over
+   */
+  public int recoverRuns() {
+    if (persistence == null) {
+      return 0;
+    }
+    int recovered = 0;
+    Instant now = services.clock().instant();
+    for (RunId runId : persistence.store().findTakeoverCandidates(now, RECOVERY_BATCH)) {
+      if (!runs.containsKey(runId) && tryRecover(runId, now)) {
+        recovered++;
+      }
+    }
+    return recovered;
+  }
+
+  /**
+   * Stops all local runs. With persistence they are saved and their leases released, so another
+   * runtime takes them over (graceful pod shutdown). Without persistence they are cancelled.
+   * Waits up to 10 seconds for the runs to stop.
+   */
+  @Override
+  public void close() {
+    if (recoveryThread != null) {
+      recoveryThread.interrupt();
+    }
+    runs.values().forEach(run -> {
+      if (persistence != null) {
+        run.handOver();
+      } else {
+        run.cancel();
+      }
+    });
+    CompletableFuture<?>[] stopped = runs.values().stream()
+        .map(run -> run.result().handle((result, error) -> null))
+        .toArray(CompletableFuture[]::new);
+    try {
+      CompletableFuture.allOf(stopped).get(CLOSE_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+    } catch (Exception e) {
+      // best effort; leases expire anyway
+    }
+    services.taskExecutor().detach(workResolver);
+    services.taskExecutor().removeCompletionListener(completionListener);
+  }
+
+  private <BB> JabetRun<BB> launch(Run<BB> run) {
     if (runs.putIfAbsent(run.id(), run) != null) {
       throw new JabetException("run " + run.id() + " is already running");
     }
@@ -71,17 +189,118 @@ public final class JabetRuntime implements AutoCloseable {
     return run;
   }
 
-  /** Looks up an active run, e.g. to deliver a webhook event to it. */
-  @SuppressWarnings("unchecked")
-  public <BB> Optional<JabetRun<BB>> find(RunId runId) {
-    return Optional.ofNullable((JabetRun<BB>) runs.get(runId));
+  private boolean tryRecover(RunId runId, Instant now) {
+    Optional<StoredRun> candidate = persistence.store().load(runId);
+    if (candidate.isEmpty() || !registry.containsKey(candidate.get().treeName())) {
+      return false; // e.g. a tree only other pods know
+    }
+    if (!persistence.store().tryAcquire(runId, persistence.owner(), now,
+        now.plus(persistence.leaseDuration()))) {
+      return false;
+    }
+    StoredRun stored = persistence.store().load(runId).orElseThrow(); // reload after acquiring
+    resume(registration(stored.treeName()), stored);
+    return true;
   }
 
-  /** Cancels all active runs and stops listening to the task executor. */
-  @Override
-  public void close() {
-    runs.values().forEach(Run::cancel);
-    services.taskExecutor().removeCompletionListener(completionListener);
+  private <BB> void resume(Registration<BB> registration, StoredRun stored) {
+    TreeState treeState = persistence.codec().decodeState(stored.state());
+    BB blackboard = persistence.codec().decodeBlackboard(stored.blackboard(), registration.blackboardType());
+    launch(new Run<>(registration, blackboard, treeState, stored.version()));
+  }
+
+  private void recoveryLoop() {
+    Duration interval = persistence.leaseDuration().dividedBy(2);
+    while (!Thread.currentThread().isInterrupted()) {
+      try {
+        Thread.sleep(interval);
+        recoverRuns();
+      } catch (InterruptedException e) {
+        return;
+      } catch (RuntimeException e) {
+        // store temporarily unavailable: try again next round
+      }
+    }
+  }
+
+  @SuppressWarnings("unchecked")
+  private <BB> Registration<BB> registration(String treeName) {
+    Registration<BB> registration = (Registration<BB>) registry.get(treeName);
+    if (registration == null) {
+      throw new JabetException("no tree registered under " + treeName);
+    }
+    return registration;
+  }
+
+  private Optional<Function<Object, ?>> resolveWork(String treeName, NodeId nodeId) {
+    Registration<?> registration = registry.get(treeName);
+    if (registration != null
+        && registration.nodes().get(nodeId) instanceof JabetAsyncAction<?, ?, ?> asyncAction) {
+      return Optional.of(asyncAction::execute);
+    }
+    return Optional.empty();
+  }
+
+  private static <BB> Map<NodeId, JabetNode<BB, ?>> indexNodes(JabetNode<BB, ?> tree) {
+    Map<NodeId, JabetNode<BB, ?>> nodes = new HashMap<>();
+    Deque<JabetNode<BB, ?>> open = new ArrayDeque<>();
+    open.push(tree);
+    while (!open.isEmpty()) {
+      JabetNode<BB, ?> node = open.pop();
+      nodes.put(node.getNodeId(), node);
+      node.getChildren().forEach(open::push);
+    }
+    return Map.copyOf(nodes);
+  }
+
+  public static final class Builder {
+
+    private final JabetServices services;
+    private Duration idleInterval = DEFAULT_IDLE_INTERVAL;
+    private RunStore store;
+    private JabetCodec codec;
+    private String owner = "jabet-" + UUID.randomUUID();
+    private Duration leaseDuration = DEFAULT_LEASE_DURATION;
+    private boolean recoverAutomatically = true;
+
+    private Builder(JabetServices services) {
+      this.services = services;
+    }
+
+    /** Longest time a running tree sleeps without any event (default 1 second). */
+    public Builder idleInterval(Duration idleInterval) {
+      this.idleInterval = idleInterval;
+      return this;
+    }
+
+    /** Saves runs to {@code store} after every tick, encoded with {@code codec}. */
+    public Builder persistence(RunStore store, JabetCodec codec) {
+      this.store = store;
+      this.codec = codec;
+      return this;
+    }
+
+    /** Identifies this runtime as lease owner, e.g. the pod name (default: random). */
+    public Builder owner(String owner) {
+      this.owner = owner;
+      return this;
+    }
+
+    /** How long a lease lasts without renewal (default 30 seconds). */
+    public Builder leaseDuration(Duration leaseDuration) {
+      this.leaseDuration = leaseDuration;
+      return this;
+    }
+
+    /** Whether to look for runs to take over every half lease duration (default true). */
+    public Builder recoverAutomatically(boolean recoverAutomatically) {
+      this.recoverAutomatically = recoverAutomatically;
+      return this;
+    }
+
+    public JabetRuntime build() {
+      return new JabetRuntime(this);
+    }
   }
 
   private final class Run<BB> implements JabetRun<BB> {
@@ -95,11 +314,20 @@ public final class JabetRuntime implements AutoCloseable {
     private final CompletableFuture<TickResult> result = new CompletableFuture<>();
     private final BlockingQueue<Event<BB>> mailbox = new LinkedBlockingQueue<>();
     private volatile boolean cancelRequested;
+    private volatile boolean handOverRequested;
 
-    private Run(JabetNode<BB, ?> tree, BB blackboard, TreeState treeState) {
-      this.tree = tree;
+    // only touched by the run's thread
+    private long version;
+    private String savedState;
+    private String savedBlackboard;
+    private Instant leaseRenewedAt;
+
+    private Run(Registration<BB> registration, BB blackboard, TreeState treeState, long version) {
+      this.tree = registration.tree();
       this.blackboard = blackboard;
       this.treeState = treeState;
+      this.version = version;
+      this.leaseRenewedAt = services.clock().instant();
     }
 
     @Override
@@ -133,44 +361,98 @@ public final class JabetRuntime implements AutoCloseable {
       wakeUp();
     }
 
+    void handOver() {
+      handOverRequested = true;
+      wakeUp();
+    }
+
     private void loop() {
       try {
-        while (!cancelRequested) {
+        while (true) {
+          if (cancelRequested) {
+            tree.cancel(treeState);
+            persist(RunStatus.CANCELLED);
+            result.cancel(false);
+            return;
+          }
+          if (handOverRequested) {
+            persist(RunStatus.ACTIVE);
+            persistence.store().release(id(), persistence.owner());
+            result.completeExceptionally(new JabetException("run " + id() + " was handed over"));
+            return;
+          }
           TickResult tickResult = tree.onTick(blackboard, treeState);
           if (tickResult != TickResult.RUNNING) {
+            persist(tickResult == TickResult.SUCCESS ? RunStatus.SUCCEEDED : RunStatus.FAILED);
             result.complete(tickResult);
             return;
           }
+          persist(RunStatus.ACTIVE);
           awaitNextTick(treeState.takeWakeUpRequest());
         }
-        tree.cancel(treeState);
-        result.cancel(false);
+      } catch (RunConflictException e) {
+        // another runtime owns the run now; leave its tasks running for the new owner
+        result.completeExceptionally(e);
       } catch (InterruptedException e) {
         tree.cancel(treeState);
         result.cancel(false);
         Thread.currentThread().interrupt();
       } catch (RuntimeException e) {
         tree.cancel(treeState);
+        persistQuietly(RunStatus.FAILED);
         result.completeExceptionally(e);
       } finally {
         rejectPendingUpdates();
       }
     }
 
+    /** Saves state and blackboard if they changed, the run ended, or the lease needs renewal. */
+    private void persist(RunStatus status) {
+      if (persistence == null) {
+        return;
+      }
+      String state = persistence.codec().encodeState(treeState);
+      String encodedBlackboard = persistence.codec().encodeBlackboard(blackboard);
+      Instant now = services.clock().instant();
+      boolean renewalDue = !now.isBefore(leaseRenewedAt.plus(persistence.leaseDuration().dividedBy(3)));
+      if (status == RunStatus.ACTIVE && !renewalDue
+          && state.equals(savedState) && encodedBlackboard.equals(savedBlackboard)) {
+        return;
+      }
+      version = persistence.store().save(id(), version, persistence.owner(), state, encodedBlackboard,
+          status, now.plus(persistence.leaseDuration()));
+      savedState = state;
+      savedBlackboard = encodedBlackboard;
+      leaseRenewedAt = now;
+    }
+
+    private void persistQuietly(RunStatus status) {
+      try {
+        persist(status);
+      } catch (RuntimeException ignored) {
+        // already failing; the lease will expire
+      }
+    }
+
     /** Sleeps until an event arrives or the wake-up time is reached, then applies all events. */
     private void awaitNextTick(Instant requestedWakeUp) throws InterruptedException {
       Duration wait = idleInterval;
+      if (persistence != null) {
+        wait = min(wait, persistence.leaseDuration().dividedBy(3)); // keep renewing the lease
+      }
       if (requestedWakeUp != null) {
         Duration untilRequested = Duration.between(services.clock().instant(), requestedWakeUp);
-        if (untilRequested.compareTo(wait) < 0) {
-          wait = untilRequested.isNegative() ? Duration.ZERO : untilRequested;
-        }
+        wait = min(wait, untilRequested.isNegative() ? Duration.ZERO : untilRequested);
       }
       Event<BB> event = mailbox.poll(wait.toNanos(), TimeUnit.NANOSECONDS);
       while (event != null) {
         apply(event);
         event = mailbox.poll();
       }
+    }
+
+    private static Duration min(Duration a, Duration b) {
+      return a.compareTo(b) <= 0 ? a : b;
     }
 
     private void apply(Event<BB> event) {
@@ -190,7 +472,7 @@ public final class JabetRuntime implements AutoCloseable {
       while ((event = mailbox.poll()) != null) {
         if (event.change() != null) {
           event.applied().completeExceptionally(
-              new JabetException("run " + id() + " has already finished"));
+              new JabetException("run " + id() + " is not active in this runtime anymore"));
         }
       }
     }

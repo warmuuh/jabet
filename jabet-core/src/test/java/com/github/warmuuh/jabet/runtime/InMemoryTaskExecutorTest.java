@@ -5,9 +5,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.spi.TaskId;
+import com.github.warmuuh.jabet.spi.TaskRequest;
 import com.github.warmuuh.jabet.spi.TaskStatus;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -18,7 +20,7 @@ import org.junit.jupiter.api.Test;
 class InMemoryTaskExecutorTest {
 
   private static final RunId RUN = RunId.random();
-  private static final NodeId NODE = NodeId.root();
+  private static final TaskRequest REQUEST = new TaskRequest(RUN, "tree", NodeId.root(), "input");
 
   private final InMemoryTaskExecutor executor = new InMemoryTaskExecutor();
 
@@ -28,9 +30,21 @@ class InMemoryTaskExecutorTest {
   }
 
   @Test
+  void passesRequestInputToWork() throws Exception {
+    // given
+    TaskId taskId = executor.submit(REQUEST, input -> input + " processed");
+
+    // when
+    TaskStatus status = awaitTerminal(taskId);
+
+    // then
+    assertThat(status).isEqualTo(new TaskStatus.Succeeded("input processed"));
+  }
+
+  @Test
   void returnsResultOfFinishedTask() throws Exception {
     // given
-    TaskId taskId = executor.submit(RUN, NODE, () -> "result");
+    TaskId taskId = executor.submit(REQUEST, input -> "result");
 
     // when
     TaskStatus status = awaitTerminal(taskId);
@@ -42,7 +56,7 @@ class InMemoryTaskExecutorTest {
   @Test
   void reportsFailureOfThrowingTask() throws Exception {
     // given
-    TaskId taskId = executor.submit(RUN, NODE, () -> {
+    TaskId taskId = executor.submit(REQUEST, input -> {
       throw new IllegalStateException("boom");
     });
 
@@ -58,7 +72,7 @@ class InMemoryTaskExecutorTest {
   void reportsPendingWhileRunning() throws Exception {
     // given
     CountDownLatch release = new CountDownLatch(1);
-    TaskId taskId = executor.submit(RUN, NODE, () -> release.await(5, TimeUnit.SECONDS));
+    TaskId taskId = executor.submit(REQUEST, input -> uninterruptibly(() -> release.await(5, TimeUnit.SECONDS)));
 
     // when
     TaskStatus status = executor.poll(taskId);
@@ -74,7 +88,7 @@ class InMemoryTaskExecutorTest {
     // given
     CountDownLatch started = new CountDownLatch(1);
     CountDownLatch interrupted = new CountDownLatch(1);
-    TaskId taskId = executor.submit(RUN, NODE, () -> {
+    TaskId taskId = executor.submit(REQUEST, input -> {
       started.countDown();
       try {
         Thread.sleep(Duration.ofSeconds(10));
@@ -96,7 +110,7 @@ class InMemoryTaskExecutorTest {
   @Test
   void forgetsTaskAfterTerminalPoll() throws Exception {
     // given
-    TaskId taskId = executor.submit(RUN, NODE, () -> "result");
+    TaskId taskId = executor.submit(REQUEST, input -> "result");
     awaitTerminal(taskId);
 
     // when
@@ -114,7 +128,7 @@ class InMemoryTaskExecutorTest {
         statusSeenByListener.complete(runId.equals(RUN) ? executor.poll(taskId) : null));
 
     // when
-    executor.submit(RUN, NODE, () -> "result");
+    executor.submit(REQUEST, input -> "result");
 
     // then: the listener already sees the terminal status
     assertThat(statusSeenByListener.get(5, TimeUnit.SECONDS))
@@ -127,10 +141,12 @@ class InMemoryTaskExecutorTest {
     CountDownLatch started = new CountDownLatch(1);
     AtomicBoolean notified = new AtomicBoolean();
     executor.addCompletionListener((runId, taskId) -> notified.set(true));
-    TaskId taskId = executor.submit(RUN, NODE, () -> {
+    TaskId taskId = executor.submit(REQUEST, input -> {
       started.countDown();
-      Thread.sleep(Duration.ofSeconds(10));
-      return null;
+      return uninterruptibly(() -> {
+        Thread.sleep(Duration.ofSeconds(10));
+        return null;
+      });
     });
     started.await(5, TimeUnit.SECONDS);
 
@@ -140,6 +156,14 @@ class InMemoryTaskExecutorTest {
 
     // then
     assertThat(notified).isFalse();
+  }
+
+  private static <T> T uninterruptibly(Callable<T> blocking) {
+    try {
+      return blocking.call();
+    } catch (Exception e) {
+      throw new IllegalStateException(e);
+    }
   }
 
   private TaskStatus awaitTerminal(TaskId taskId) throws InterruptedException {

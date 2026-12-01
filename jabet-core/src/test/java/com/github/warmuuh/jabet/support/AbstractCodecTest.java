@@ -1,0 +1,108 @@
+package com.github.warmuuh.jabet.support;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.github.warmuuh.jabet.core.JabetAsyncAction.AsyncMemory;
+import com.github.warmuuh.jabet.core.JabetCooldown.CooldownMemory;
+import com.github.warmuuh.jabet.core.JabetOnce.OnceMemory;
+import com.github.warmuuh.jabet.core.JabetParallel.ParallelMemory;
+import com.github.warmuuh.jabet.core.JabetReactiveSelector.ReactiveSelectorMemory;
+import com.github.warmuuh.jabet.core.JabetReactiveSequence.ReactiveSequenceMemory;
+import com.github.warmuuh.jabet.core.JabetRepeat.RepeatMemory;
+import com.github.warmuuh.jabet.core.JabetRetry.RetryMemory;
+import com.github.warmuuh.jabet.core.JabetSelector.SelectorMemory;
+import com.github.warmuuh.jabet.core.JabetSequence.SequenceMemory;
+import com.github.warmuuh.jabet.core.JabetTimeout.TimeoutMemory;
+import com.github.warmuuh.jabet.core.NodeId;
+import com.github.warmuuh.jabet.core.NodeMemory;
+import com.github.warmuuh.jabet.core.RunId;
+import com.github.warmuuh.jabet.core.TickResult;
+import com.github.warmuuh.jabet.core.TreeState;
+import com.github.warmuuh.jabet.spi.JabetCodec;
+import com.github.warmuuh.jabet.spi.TaskId;
+import com.github.warmuuh.jabet.support.Fixtures.CustomMemory;
+import com.github.warmuuh.jabet.support.Fixtures.Hypothesis;
+import com.github.warmuuh.jabet.support.Fixtures.Investigation;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+/** Contract every {@link JabetCodec} must fulfil; extend it in the codec's tests. */
+public abstract class AbstractCodecTest {
+
+  protected abstract JabetCodec createCodec();
+
+  @Test
+  void roundTripsTreeStateWithAllBuiltInMemoryTypes() {
+    // given
+    JabetCodec codec = createCodec();
+    Instant instant = Instant.parse("2026-12-01T10:15:30.123Z");
+    Map<NodeId, NodeMemory> memory = Map.ofEntries(
+        Map.entry(new NodeId("root"), new SequenceMemory(1)),
+        Map.entry(new NodeId("root/0"), new SelectorMemory(2)),
+        Map.entry(new NodeId("root/1"), new ParallelMemory(Map.of(0, TickResult.SUCCESS, 2, TickResult.FAILURE))),
+        Map.entry(new NodeId("root/2"), new ReactiveSequenceMemory(0)),
+        Map.entry(new NodeId("root/3"), new ReactiveSelectorMemory(1)),
+        Map.entry(new NodeId("root/4"), new OnceMemory(TickResult.FAILURE)),
+        Map.entry(new NodeId("root/5"), new RetryMemory(2)),
+        Map.entry(new NodeId("root/6"), new RepeatMemory(3)),
+        Map.entry(new NodeId("root/7"), new TimeoutMemory(instant)),
+        Map.entry(new NodeId("root/8"), new CooldownMemory(instant)),
+        Map.entry(new NodeId("root/9"), new AsyncMemory(new TaskId("task-1"))),
+        Map.entry(new NodeId("root/10"), new CustomMemory("cursor-42", 3)));
+    TreeState state = TreeState.restore(RunId.random(), "investigation", memory);
+
+    // when
+    TreeState decoded = codec.decodeState(codec.encodeState(state));
+
+    // then
+    assertThat(decoded.runId()).isEqualTo(state.runId());
+    assertThat(decoded.treeName()).isEqualTo("investigation");
+    assertThat(decoded.memorySnapshot()).isEqualTo(memory);
+  }
+
+  @Test
+  void roundTripsEmptyTreeStateOfUnnamedTree() {
+    // given
+    JabetCodec codec = createCodec();
+    TreeState state = new TreeState();
+
+    // when
+    TreeState decoded = codec.decodeState(codec.encodeState(state));
+
+    // then
+    assertThat(decoded.runId()).isEqualTo(state.runId());
+    assertThat(decoded.treeName()).isNull();
+    assertThat(decoded.isEmpty()).isTrue();
+  }
+
+  @Test
+  void roundTripsBlackboard() {
+    // given
+    JabetCodec codec = createCodec();
+    Investigation investigation = new Investigation("INC-1");
+    investigation.setAbortRequested(true);
+    investigation.getLog().add("hypothesis: bad deploy");
+
+    // when
+    Investigation decoded = codec.decodeBlackboard(codec.encodeBlackboard(investigation),
+        Investigation.class);
+
+    // then
+    assertThat(decoded).usingRecursiveComparison().isEqualTo(investigation);
+  }
+
+  @Test
+  void roundTripsTaskValues() {
+    // given
+    JabetCodec codec = createCodec();
+    Hypothesis hypothesis = new Hypothesis("bad deploy", 0.8, List.of("error spike", "deploy at 10:02"));
+
+    // when / then
+    assertThat(codec.decodeValue(codec.encodeValue(hypothesis))).isEqualTo(hypothesis);
+    assertThat(codec.decodeValue(codec.encodeValue("traces"))).isEqualTo("traces");
+    assertThat(codec.decodeValue(codec.encodeValue(42))).isEqualTo(42);
+    assertThat(codec.decodeValue(codec.encodeValue(null))).isNull();
+  }
+}

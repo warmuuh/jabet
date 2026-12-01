@@ -54,10 +54,13 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   `JabetSequence`, `JabetSelector`, `JabetParallel`, `JabetReactiveSequence`, `JabetReactiveSelector`; decorators (sealed base `JabetDecorator`) `JabetInverter`, `JabetForceSuccess`,
   `JabetForceFailure`, `JabetOnce`, `JabetRetry`, `JabetRepeat`, `JabetTimeout`, `JabetCooldown`.
   `TreeState` carries the run's `RunId` and a transient wake-up request for the tick loop.
-- `spi/` – interfaces for pluggable infrastructure: `TaskExecutor`, `TaskId`, `TaskStatus`,
-  `TaskCompletionListener`.
-- `runtime/` – `JabetRuntime` / `JabetRun` (event-driven tick loop, one virtual thread per run,
-  mailbox for `update`/`wakeUp`) and in-memory SPI implementations (`InMemoryTaskExecutor`).
+- `spi/` – interfaces for pluggable infrastructure: `TaskExecutor` (+ `TaskRequest`, `TaskId`,
+  `TaskStatus`, `TaskCompletionListener`, `TaskWorkResolver`), `RunStore` (+ `StoredRun`,
+  `RunStatus`), `JabetCodec`.
+- `runtime/` – `JabetRuntime` / `JabetRun` (named tree registry, event-driven tick loop with one
+  virtual thread per run, mailbox for `update`/`wakeUp`, optional persistence with leases and
+  recovery) and dependency-free SPI implementations: `InMemoryTaskExecutor`, `InMemoryRunStore`,
+  `JavaSerializationCodec`.
 - `agentic/` – `Prompt` is an old experiment; ignore it and don't build on it.
 - `exception/` – `JabetException` (runtime) and subtypes.
 
@@ -117,10 +120,17 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 - **Node IDs depend on structure.** Inserting, removing or reordering a node shifts the IDs of its
   later siblings and their subtrees, so a persisted `TreeState` no longer matches. Changing a tree's
   structure means runs that are still in progress cannot be resumed (versioning of trees is open).
-- **Distribution** goes through SPIs in the core (`RunStore`, `TaskExecutor`, `RunLease`,
-  `EventBus`) with in-memory defaults. Nodes must only use these interfaces, never a concrete
+- **Distribution** goes through SPIs in the core (`RunStore` incl. leases, `TaskExecutor`,
+  `JabetCodec`; later `EventBus`) with in-memory defaults. Nodes must only use these interfaces, never a concrete
   backend. Backends (Postgres first, more later) are separate Maven modules and must pass a shared
   SPI test suite.
+- **Tasks are data:** `TaskRequest(runId, treeName, nodeId, input)`. A pod that did not submit a
+  task finds the work function through the `TaskWorkResolver` the runtime attaches to the executor
+  (registered tree name + node ID). So all pods must register the same trees under the same names.
+- **Run ownership:** the lease lives on the run row of the `RunStore`. Every save checks version and
+  owner (`RunConflictException` otherwise); a run that hits a conflict stops locally *without*
+  cancelling its tasks (the new owner polls them). `close()` with persistence hands runs over
+  (save + release) instead of cancelling.
 - **Async results** are serializable values applied to the blackboard by the ticking thread, never
   blackboard mutations from inside the task (the task may run on another pod). Tasks run at least
   once, so they must be idempotent.
@@ -147,6 +157,14 @@ JUnit Jupiter 6 + AssertJ, in each module's `src/test/java`. Assert on results; 
   started: a task cancelled before it starts is never interrupted.
 - If a work lambda only throws, Java cannot infer its result type: write
   `.<String, String>asyncAction(...)`.
+- SPI contract tests: `AbstractRunStoreTest` and `AbstractCodecTest` in `support/`. Every
+  implementation (in core or in a backend module) gets a test class extending them. Use
+  `Fixtures` for blackboards, task values and custom memory that every codec must support.
+- Multi-pod tests: two `JabetRuntime`s with `recoverAutomatically(false)` sharing one store and one
+  `ManualTaskExecutor` (see `JabetRuntimePersistenceTest`). Look runs up with `find` before their
+  tasks complete, as finished runs are no longer active.
+- Async work functions are plain `Function`s: test code that blocks must handle
+  `InterruptedException` itself.
 - Assert that `TreeState` is empty after a terminal result, so leaked memory gets caught
   (except for `Once` caches, which stay until reset).
 

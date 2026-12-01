@@ -126,9 +126,10 @@ ticked again after an idle interval (default 1 second).
 ```java
 JabetServices services = JabetServices.defaults();
 JabetNode<Incident, ?> tree = Jabet.tree(services, root -> ...);   // build once, share
-JabetRuntime runtime = new JabetRuntime(services);                  // same services as the tree
+JabetRuntime runtime = new JabetRuntime(services)                   // same services as the tree
+    .register("incident-investigation", tree, Incident.class);
 
-JabetRun<Incident> run = runtime.start(tree, incident);
+JabetRun<Incident> run = runtime.start("incident-investigation", incident);
 
 // from a Slack webhook: applied on the run's thread, then the tree is ticked
 runtime.<Incident>find(runId).ifPresent(r -> r.update(bb -> bb.addChatMessage(message)));
@@ -137,6 +138,25 @@ TickResult result = run.result().get();   // SUCCESS or FAILURE; cancelled by ru
 ```
 
 Only the run's thread touches the blackboard: change it from outside through `run.update(...)`.
+
+### Persistence and several pods
+
+With persistence, the runtime saves `TreeState` and blackboard to a `RunStore` after every tick
+and owns each run through a lease. If a pod dies, another one takes its runs over once the lease
+expires; on a graceful shutdown (`runtime.close()`) the leases are released right away.
+
+```java
+JabetRuntime runtime = JabetRuntime.builder(services)
+    .persistence(runStore, codec)     // e.g. Postgres + JSON; in-memory + Java serialization in core
+    .owner(podName)
+    .build()
+    .register("incident-investigation", tree, Incident.class);
+```
+
+Every pod must register the same trees under the same names. Async tasks are described by data
+(run, tree name, node ID, input), so a distributed executor can run them on any pod: the worker
+finds the work function in its own copy of the tree. Task inputs, results and the blackboard must
+be encodable by the codec.
 
 To tick a tree by hand (e.g. in tests), give each run its own `TreeState`:
 
@@ -165,14 +185,18 @@ state of the whole tree so the next tick starts fresh.
 6. ~~**Runtime**~~ (done): `JabetRuntime`, an event-driven tick loop per run (wakes on task
    completion, external updates and node deadlines), `cooldown`
 7. **Distributed execution**: runs and async tasks visible across pods
-   - Switch to a multi-module build (`jabet-core`, `jabet-jackson`, `jabet-postgres`)
-   - JSON serialization of `TreeState` (polymorphic `NodeMemory`) and the blackboard, in its own
-     module so the core stays free of dependencies
-   - `RunStore`: persisted `TreeState` + blackboard with optimistic versioning; `JabetRuntime` saves
-     after every tick and can resume runs from it
+   - ~~Multi-module build~~ (done: `jabet-core`)
+   - ~~`RunStore` and `JabetCodec` SPIs~~ (done): versioned runs with leases, saved after every tick;
+     takeover of runs with expired leases, hand-over on shutdown; in-memory store and
+     Java-serialization codec in the core; contract tests every backend must pass
+   - ~~Tasks described by data~~ (done): `TaskRequest` + `TaskWorkResolver`, so any pod can run them
+   - `jabet-jackson`: JSON codec (Jackson 3) for `TreeState` (polymorphic `NodeMemory`), blackboard
+     and task values
    - `TaskExecutor`: submit / poll / cancel by `taskId`, executable on any pod
    - Run ownership via leases (one pod ticks a run at a time; another pod takes over if it dies)
    - Wake-up events: task finished, task cancelled, external event, all routed to whichever pod owns the run
+   - External updates for runs owned by another pod: events as data instead of lambdas (together
+     with `AwaitEvent` in step 8); until then `run.update` only works on the owning pod
    - Async results are returned as serializable values and applied to the blackboard on the ticking
      pod, instead of the task mutating the blackboard on its own pod
    - Actions run at least once: stale results are discarded via an attempt counter, and actions must be idempotent

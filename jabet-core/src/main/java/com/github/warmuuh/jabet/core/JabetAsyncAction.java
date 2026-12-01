@@ -3,6 +3,7 @@ package com.github.warmuuh.jabet.core;
 import com.github.warmuuh.jabet.core.JabetAsyncAction.AsyncMemory;
 import com.github.warmuuh.jabet.spi.TaskExecutor;
 import com.github.warmuuh.jabet.spi.TaskId;
+import com.github.warmuuh.jabet.spi.TaskRequest;
 import com.github.warmuuh.jabet.spi.TaskStatus;
 import java.util.List;
 import java.util.function.BiConsumer;
@@ -66,9 +67,19 @@ public final class JabetAsyncAction<BB, I, R> extends JabetAbstractNode<BB, Asyn
     } catch (Exception e) {
       return TickResult.FAILURE;
     }
-    TaskId taskId = taskExecutor.submit(treeState.runId(), getNodeId(), () -> work.apply(taskInput));
+    TaskRequest request = new TaskRequest(treeState.runId(), treeState.treeName(), getNodeId(), taskInput);
+    TaskId taskId = taskExecutor.submit(request, this::execute);
     setMemory(treeState, new AsyncMemory(taskId));
     return TickResult.RUNNING;
+  }
+
+  /**
+   * Runs the work function on an input produced by this node's input function. Used by executors,
+   * also on pods that did not submit the task.
+   */
+  @SuppressWarnings("unchecked")
+  public Object execute(Object taskInput) {
+    return work.apply((I) taskInput);
   }
 
   @SuppressWarnings("unchecked")

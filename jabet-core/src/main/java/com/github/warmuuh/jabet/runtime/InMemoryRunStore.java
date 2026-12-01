@@ -1,0 +1,84 @@
+package com.github.warmuuh.jabet.runtime;
+
+import com.github.warmuuh.jabet.core.RunId;
+import com.github.warmuuh.jabet.exception.JabetException;
+import com.github.warmuuh.jabet.exception.RunConflictException;
+import com.github.warmuuh.jabet.spi.RunStatus;
+import com.github.warmuuh.jabet.spi.RunStore;
+import com.github.warmuuh.jabet.spi.StoredRun;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+
+/** {@link RunStore} in this JVM; several runtimes sharing one instance behave like several pods. */
+public final class InMemoryRunStore implements RunStore {
+
+  private record Entry(StoredRun run, String owner, Instant leaseUntil) {}
+
+  private final Map<RunId, Entry> runs = new LinkedHashMap<>();
+
+  @Override
+  public synchronized void create(StoredRun run, String owner, Instant leaseUntil) {
+    if (runs.containsKey(run.runId())) {
+      throw new JabetException("run " + run.runId() + " already exists");
+    }
+    runs.put(run.runId(), new Entry(run, owner, leaseUntil));
+  }
+
+  @Override
+  public synchronized Optional<StoredRun> load(RunId runId) {
+    return Optional.ofNullable(runs.get(runId)).map(Entry::run);
+  }
+
+  @Override
+  public synchronized long save(RunId runId, long expectedVersion, String owner, String state,
+      String blackboard, RunStatus status, Instant leaseUntil) {
+    Entry entry = runs.get(runId);
+    if (entry == null || entry.run().version() != expectedVersion
+        || !Objects.equals(entry.owner(), owner)) {
+      throw new RunConflictException("run " + runId + " was changed or taken over");
+    }
+    long version = expectedVersion + 1;
+    StoredRun saved = new StoredRun(runId, entry.run().treeName(), state, blackboard, version, status);
+    boolean active = status == RunStatus.ACTIVE;
+    runs.put(runId, new Entry(saved, active ? owner : null, active ? leaseUntil : null));
+    return version;
+  }
+
+  @Override
+  public synchronized boolean tryAcquire(RunId runId, String owner, Instant now, Instant leaseUntil) {
+    Entry entry = runs.get(runId);
+    if (entry == null || entry.run().status() != RunStatus.ACTIVE) {
+      return false;
+    }
+    if (!isFree(entry, now) && !owner.equals(entry.owner())) {
+      return false;
+    }
+    runs.put(runId, new Entry(entry.run(), owner, leaseUntil));
+    return true;
+  }
+
+  @Override
+  public synchronized void release(RunId runId, String owner) {
+    Entry entry = runs.get(runId);
+    if (entry != null && owner.equals(entry.owner())) {
+      runs.put(runId, new Entry(entry.run(), null, null));
+    }
+  }
+
+  @Override
+  public synchronized List<RunId> findTakeoverCandidates(Instant now, int limit) {
+    return runs.values().stream()
+        .filter(entry -> entry.run().status() == RunStatus.ACTIVE && isFree(entry, now))
+        .map(entry -> entry.run().runId())
+        .limit(limit)
+        .toList();
+  }
+
+  private static boolean isFree(Entry entry, Instant now) {
+    return entry.owner() == null || entry.leaseUntil() == null || !entry.leaseUntil().isAfter(now);
+  }
+}

@@ -53,7 +53,7 @@ class JabetRuntimeTest {
             .asyncAction(bb -> "hypothesis", h -> "evidence", (bb, e) -> bb.log.add(e))));
 
     // when
-    TickResult result = runtime.start(tree, investigation).result().get(5, TimeUnit.SECONDS);
+    TickResult result = start(tree).result().get(5, TimeUnit.SECONDS);
 
     // then
     assertThat(result).isEqualTo(TickResult.SUCCESS);
@@ -69,7 +69,7 @@ class JabetRuntimeTest {
                 .condition(bb -> bb.abortRequested)
                 .action(bb -> bb.log.add("aborted")))
             .asyncAction(bb -> "traces", this::slowQuery, (bb, r) -> bb.log.add("traces"))));
-    JabetRun<Investigation> run = runtime.start(tree, investigation);
+    JabetRun<Investigation> run = start(tree);
     started.await(5, TimeUnit.SECONDS);
 
     // when: e.g. a Slack webhook
@@ -90,7 +90,7 @@ class JabetRuntimeTest {
             .asyncAction(bb -> "traces", this::slowQuery, (bb, r) -> bb.log.add("traces"))));
 
     // when
-    TickResult result = runtime.start(tree, investigation).result().get(5, TimeUnit.SECONDS);
+    TickResult result = start(tree).result().get(5, TimeUnit.SECONDS);
 
     // then
     assertThat(result).isEqualTo(TickResult.FAILURE);
@@ -102,7 +102,7 @@ class JabetRuntimeTest {
     // given
     JabetNode<Investigation, ?> tree = Jabet.tree(services, root -> root
         .asyncAction(bb -> "traces", this::slowQuery, (bb, r) -> bb.log.add("traces")));
-    JabetRun<Investigation> run = runtime.start(tree, investigation);
+    JabetRun<Investigation> run = start(tree);
     started.await(5, TimeUnit.SECONDS);
 
     // when
@@ -119,7 +119,7 @@ class JabetRuntimeTest {
     // given
     JabetNode<Investigation, ?> tree = Jabet.tree(services, root -> root
         .asyncAction(bb -> "traces", this::slowQuery, (bb, r) -> bb.log.add("traces")));
-    JabetRun<Investigation> run = runtime.start(tree, investigation);
+    JabetRun<Investigation> run = start(tree);
 
     // when
     boolean foundWhileRunning = runtime.find(run.id()).isPresent();
@@ -135,7 +135,7 @@ class JabetRuntimeTest {
   void rejectsUpdateAfterRunFinished() throws Exception {
     // given
     JabetNode<Investigation, ?> tree = Jabet.tree(services, root -> root.action(bb -> {}));
-    JabetRun<Investigation> run = runtime.start(tree, investigation);
+    JabetRun<Investigation> run = start(tree);
     run.result().get(5, TimeUnit.SECONDS);
 
     // when / then
@@ -146,14 +146,38 @@ class JabetRuntimeTest {
   }
 
   @Test
+  void rejectsUnknownTree() {
+    assertThatThrownBy(() -> runtime.start("unknown", investigation))
+        .isInstanceOf(JabetException.class)
+        .hasMessage("no tree registered under unknown");
+  }
+
+  @Test
+  void rejectsRegisteringTwice() {
+    // given
+    JabetNode<Investigation, ?> tree = Jabet.tree(services, root -> root.action(bb -> {}));
+    runtime.register("investigation", tree, Investigation.class);
+
+    // when / then
+    assertThatThrownBy(() -> runtime.register("investigation", tree, Investigation.class))
+        .isInstanceOf(JabetException.class)
+        .hasMessage("tree investigation is already registered");
+  }
+
+  @Test
   void completesExceptionallyOnMisuse() {
     // given
     JabetNode<Investigation, ?> tree = Jabet.tree(services, root -> root.actionWithResult(bb -> null));
 
     // when / then
-    assertThatThrownBy(() -> runtime.start(tree, investigation).result().get(5, TimeUnit.SECONDS))
+    assertThatThrownBy(() -> start(tree).result().get(5, TimeUnit.SECONDS))
         .isInstanceOf(ExecutionException.class)
         .hasCauseInstanceOf(JabetExecutionException.class);
+  }
+
+  private JabetRun<Investigation> start(JabetNode<Investigation, ?> tree) {
+    runtime.register("investigation", tree, Investigation.class);
+    return runtime.start("investigation", investigation);
   }
 
   private String slowQuery(String query) {

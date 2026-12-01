@@ -1,13 +1,11 @@
 package com.github.warmuuh.jabet.runtime;
 
-import com.github.warmuuh.jabet.core.NodeId;
-import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.spi.TaskCompletionListener;
 import com.github.warmuuh.jabet.spi.TaskExecutor;
 import com.github.warmuuh.jabet.spi.TaskId;
+import com.github.warmuuh.jabet.spi.TaskRequest;
 import com.github.warmuuh.jabet.spi.TaskStatus;
 import java.util.List;
-import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -15,6 +13,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
+import java.util.function.Function;
 
 /** Runs every task on its own virtual thread in this JVM. Cancelling interrupts the thread. */
 public final class InMemoryTaskExecutor implements TaskExecutor, AutoCloseable {
@@ -33,14 +32,14 @@ public final class InMemoryTaskExecutor implements TaskExecutor, AutoCloseable {
   }
 
   @Override
-  public TaskId submit(RunId runId, NodeId nodeId, Callable<?> work) {
+  public TaskId submit(TaskRequest request, Function<Object, ?> work) {
     TaskId taskId = TaskId.random();
-    FutureTask<Object> task = new FutureTask<>(work::call) {
+    FutureTask<Object> task = new FutureTask<>(() -> work.apply(request.input())) {
       @Override
       protected void done() {
         // called after the result is set, so a woken-up run sees the terminal status
         if (!isCancelled()) {
-          listeners.forEach(listener -> listener.taskFinished(runId, taskId));
+          listeners.forEach(listener -> listener.taskFinished(request.runId(), taskId));
         }
       }
     };
