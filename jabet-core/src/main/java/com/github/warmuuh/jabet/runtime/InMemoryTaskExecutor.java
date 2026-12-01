@@ -1,5 +1,6 @@
 package com.github.warmuuh.jabet.runtime;
 
+import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.spi.TaskCompletionListener;
 import com.github.warmuuh.jabet.spi.TaskContext;
 import com.github.warmuuh.jabet.spi.TaskExecutor;
@@ -7,6 +8,7 @@ import com.github.warmuuh.jabet.spi.TaskId;
 import com.github.warmuuh.jabet.spi.TaskRequest;
 import com.github.warmuuh.jabet.spi.TaskStatus;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -24,7 +26,9 @@ public final class InMemoryTaskExecutor implements TaskExecutor, AutoCloseable {
   }
 
   private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
-  private final ConcurrentMap<TaskId, Future<?>> tasks = new ConcurrentHashMap<>();
+  private record Entry(RunId runId, Future<?> future) {}
+
+  private final ConcurrentMap<TaskId, Entry> tasks = new ConcurrentHashMap<>();
   private final List<TaskCompletionListener> listeners = new CopyOnWriteArrayList<>();
 
   /** JVM-wide instance used by the default services. */
@@ -45,17 +49,18 @@ public final class InMemoryTaskExecutor implements TaskExecutor, AutoCloseable {
         }
       }
     };
-    tasks.put(taskId, task);
+    tasks.put(taskId, new Entry(request.runId(), task));
     executor.execute(task);
     return taskId;
   }
 
   @Override
   public TaskStatus poll(TaskId taskId) {
-    Future<?> future = tasks.get(taskId);
-    if (future == null) {
+    Entry entry = tasks.get(taskId);
+    if (entry == null) {
       return new TaskStatus.Unknown();
     }
+    Future<?> future = entry.future();
     if (!future.isDone()) {
       return new TaskStatus.Pending();
     }
@@ -70,10 +75,19 @@ public final class InMemoryTaskExecutor implements TaskExecutor, AutoCloseable {
 
   @Override
   public void cancel(TaskId taskId) {
-    Future<?> future = tasks.remove(taskId);
-    if (future != null) {
-      future.cancel(true);
+    Entry entry = tasks.remove(taskId);
+    if (entry != null) {
+      entry.future().cancel(true);
     }
+  }
+
+  @Override
+  public void cancelOrphanedTasks(RunId runId, Set<TaskId> keep) {
+    tasks.forEach((taskId, entry) -> {
+      if (entry.runId().equals(runId) && !keep.contains(taskId) && !entry.future().isDone()) {
+        cancel(taskId);
+      }
+    });
   }
 
   @Override

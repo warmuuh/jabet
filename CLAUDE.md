@@ -198,7 +198,9 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   runtime's `Clock` for run leases.
 - **Run ownership:** the lease lives on the run row of the `RunStore`. Every save checks version and
   owner (`RunConflictException` otherwise); a run that hits a conflict stops locally *without*
-  cancelling its tasks (the new owner polls them). `close()` with persistence hands runs over
+  cancelling the tasks of its saved state (the new owner polls them), but cancels those its lost
+  tick submitted. Taking a run over cancels the run's other open tasks
+  (`TaskExecutor.cancelOrphanedTasks`, keeping `TaskNode.pendingTask` of the loaded state). `close()` with persistence hands runs over
   (save + release) instead of cancelling.
 - **Async results** are serializable values applied to the blackboard by the ticking thread, never
   blackboard mutations from inside the task (the task may run on another pod). Tasks run at least

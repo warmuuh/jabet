@@ -6,6 +6,7 @@ import com.github.warmuuh.jabet.spi.TaskId;
 import com.github.warmuuh.jabet.spi.TaskRequest;
 import com.github.warmuuh.jabet.spi.TaskStatus;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 
@@ -92,6 +93,11 @@ public final class JabetAsyncAction<BB, I, R> extends JabetAbstractNode<BB, Asyn
     } catch (Exception e) {
       return TickResult.FAILURE;
     }
+  }
+
+  @Override
+  public Optional<TaskId> pendingTask(TreeState treeState) {
+    return Optional.ofNullable(getMemory(treeState).taskId());
   }
 
   @Override

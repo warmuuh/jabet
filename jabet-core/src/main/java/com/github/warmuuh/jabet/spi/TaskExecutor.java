@@ -1,6 +1,8 @@
 package com.github.warmuuh.jabet.spi;
 
+import com.github.warmuuh.jabet.core.RunId;
 import java.time.Duration;
+import java.util.Set;
 import java.util.function.Function;
 
 /**
@@ -35,6 +37,15 @@ public interface TaskExecutor {
   void addCompletionListener(TaskCompletionListener listener);
 
   void removeCompletionListener(TaskCompletionListener listener);
+
+  /**
+   * Cancels the open tasks of the run except {@code keep}, without notifying listeners. The runtime
+   * calls it when it takes a run over: a tick that was lost before its save (crash, stalled owner)
+   * may have submitted tasks that no node waits for. Executors whose tasks can't outlive the
+   * submitting runtime don't need it.
+   */
+  default void cancelOrphanedTasks(RunId runId, Set<TaskId> keep) {
+  }
 
   /**
    * Deletes tasks that finished at least {@code retention} ago. Only executors that keep finished

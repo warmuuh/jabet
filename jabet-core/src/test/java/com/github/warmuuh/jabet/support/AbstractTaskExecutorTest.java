@@ -173,6 +173,27 @@ public abstract class AbstractTaskExecutorTest {
   }
 
   @Test
+  void cancelsOrphanedTasksOfTheRunOnly() throws Exception {
+    // given
+    CountDownLatch release = new CountDownLatch(1);
+    TaskId kept = submit("kept", input -> await(release));
+    TaskId orphan = submit("orphan", input -> await(release));
+    RunId otherRun = RunId.random();
+    TaskId otherRunsTask = executor.submit(new TaskRequest(otherRun, treeName, NODE, "other"),
+        input -> await(release));
+
+    // when
+    executor.cancelOrphanedTasks(runId, Set.of(kept));
+    release.countDown();
+
+    // then
+    assertThat(awaitTerminal(kept)).isEqualTo(new TaskStatus.Succeeded(true));
+    assertThat(awaitTerminal(otherRunsTask)).isEqualTo(new TaskStatus.Succeeded(true));
+    assertThat(executor.poll(orphan)).isNotInstanceOf(TaskStatus.Pending.class)
+        .isNotInstanceOf(TaskStatus.Succeeded.class);
+  }
+
+  @Test
   void reportsUnknownTask() {
     assertThat(executor.poll(TaskId.random())).isEqualTo(new TaskStatus.Unknown());
   }

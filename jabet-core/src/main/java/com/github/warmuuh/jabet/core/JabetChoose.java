@@ -6,6 +6,7 @@ import com.github.warmuuh.jabet.spi.TaskId;
 import com.github.warmuuh.jabet.spi.TaskRequest;
 import com.github.warmuuh.jabet.spi.TaskStatus;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 
@@ -108,6 +109,11 @@ public final class JabetChoose<BB> extends JabetAbstractNode<BB, ChooseMemory> i
   @Override
   public Object execute(Object taskInput) {
     return Work.run(decide, (Choice) taskInput);
+  }
+
+  @Override
+  public Optional<TaskId> pendingTask(TreeState treeState) {
+    return Optional.ofNullable(getMemory(treeState).task());
   }
 
   @Override

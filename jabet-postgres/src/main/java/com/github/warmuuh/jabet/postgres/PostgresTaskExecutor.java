@@ -125,6 +125,22 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
     });
   }
 
+  @Override
+  public void cancelOrphanedTasks(RunId runId, Set<TaskId> keep) {
+    jdbc.inTransaction(connection -> {
+      List<String> cancelled = Jdbc.query(connection, """
+          update jabet_task set status = 'CANCELLED', finished_at = now()
+           where run_id = ? and status in ('PENDING', 'RUNNING') and not (task_id = any(?))
+          returning task_id""",
+          row -> row.getString("task_id"), runId.id(),
+          connection.createArrayOf("text", keep.stream().map(TaskId::id).toArray()));
+      for (String taskId : cancelled) {
+        notify(connection, CHANNEL_CANCEL, taskId);
+      }
+      return null;
+    });
+  }
+
   /** Deletes finished (succeeded, failed or cancelled) tasks, measured with database time. */
   @Override
   public int deleteFinishedTasks(Duration retention) {

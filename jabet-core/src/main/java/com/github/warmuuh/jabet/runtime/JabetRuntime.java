@@ -16,6 +16,7 @@ import com.github.warmuuh.jabet.spi.RunStore;
 import com.github.warmuuh.jabet.spi.StoredEvent;
 import com.github.warmuuh.jabet.spi.StoredRun;
 import com.github.warmuuh.jabet.spi.TaskCompletionListener;
+import com.github.warmuuh.jabet.spi.TaskId;
 import com.github.warmuuh.jabet.spi.TaskWorkResolver;
 import java.time.Duration;
 import java.time.Instant;
@@ -274,7 +275,28 @@ public final class JabetRuntime implements AutoCloseable {
   private <BB> void resume(Registration<BB> registration, StoredRun stored) {
     TreeState treeState = persistence.codec().decodeState(stored.state());
     BB blackboard = persistence.codec().decodeBlackboard(stored.blackboard(), registration.blackboardType());
+    cancelOrphanedTasks(stored.runId(), pendingTasks(registration.nodes(), treeState));
     launch(new Run<>(registration, blackboard, treeState, stored.version()));
+  }
+
+  /** A tick lost before its save may have submitted tasks that no node of the saved state waits for. */
+  private void cancelOrphanedTasks(RunId runId, Set<TaskId> keep) {
+    try {
+      services.taskExecutor().cancelOrphanedTasks(runId, keep);
+    } catch (RuntimeException e) {
+      // best effort: orphans only cost work, their results are never read
+    }
+  }
+
+  /** The tasks that nodes of the state wait for. */
+  private static Set<TaskId> pendingTasks(Map<NodeId, ? extends JabetNode<?, ?>> nodes, TreeState treeState) {
+    Set<TaskId> tasks = new HashSet<>();
+    nodes.values().forEach(node -> {
+      if (node instanceof TaskNode taskNode) {
+        taskNode.pendingTask(treeState).ifPresent(tasks::add);
+      }
+    });
+    return tasks;
   }
 
   private void recoveryLoop() {
@@ -411,6 +433,7 @@ public final class JabetRuntime implements AutoCloseable {
     private record Event<BB>(Consumer<BB> change, CompletableFuture<Void> applied) {}
 
     private final JabetNode<BB, ?> tree;
+    private final Map<NodeId, JabetNode<BB, ?>> nodes;
     private final BB blackboard;
     private final TreeState treeState;
     private final CompletableFuture<TickResult> result = new CompletableFuture<>();
@@ -425,13 +448,16 @@ public final class JabetRuntime implements AutoCloseable {
     private String savedBlackboard;
     private Instant leaseRenewedAt;
     private final Set<Long> unsavedEventIds = new HashSet<>();
+    private Set<TaskId> savedTasks;
 
     private Run(Registration<BB> registration, BB blackboard, TreeState treeState, long version) {
       this.tree = registration.tree();
+      this.nodes = registration.nodes();
       this.blackboard = blackboard;
       this.treeState = treeState;
       this.version = version;
       this.leaseRenewedAt = services.clock().instant();
+      this.savedTasks = pendingTasks(nodes, treeState);
     }
 
     @Override
@@ -513,7 +539,11 @@ public final class JabetRuntime implements AutoCloseable {
           awaitNextTick(treeState.takeWakeUpRequest());
         }
       } catch (RunConflictException e) {
-        // another runtime owns the run now; leave its tasks running for the new owner
+        // another runtime owns the run now; leave the saved tasks running for the new owner, but
+        // cancel those of the lost tick, which the new owner doesn't know about
+        Set<TaskId> unsaved = pendingTasks(nodes, treeState);
+        unsaved.removeAll(savedTasks);
+        unsaved.forEach(this::cancelQuietly);
         detach();
         result.completeExceptionally(e);
       } catch (InterruptedException e) {
@@ -565,9 +595,18 @@ public final class JabetRuntime implements AutoCloseable {
       version = persistence.store().save(id(), version, persistence.owner(), state, encodedBlackboard,
           status, now.plus(persistence.leaseDuration()), Set.copyOf(unsavedEventIds));
       unsavedEventIds.clear();
+      savedTasks = pendingTasks(nodes, treeState);
       savedState = state;
       savedBlackboard = encodedBlackboard;
       leaseRenewedAt = now;
+    }
+
+    private void cancelQuietly(TaskId taskId) {
+      try {
+        services.taskExecutor().cancel(taskId);
+      } catch (RuntimeException ignored) {
+        // best effort
+      }
     }
 
     private void persistQuietly(RunStatus status) {

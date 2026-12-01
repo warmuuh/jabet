@@ -68,6 +68,13 @@ public final class ManualTaskExecutor implements TaskExecutor {
     }
   }
 
+  @Override
+  public synchronized void cancelOrphanedTasks(RunId runId, Set<TaskId> keep) {
+    new ArrayList<>(pending.keySet()).stream()
+        .filter(taskId -> runs.get(taskId).equals(runId) && !keep.contains(taskId))
+        .forEach(this::cancel);
+  }
+
   /** Runs the task's work now. */
   public synchronized void complete(TaskId taskId) {
     Callable<?> work = pending.remove(taskId);

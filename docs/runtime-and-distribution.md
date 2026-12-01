@@ -135,8 +135,9 @@ update jabet_run set state = ?, blackboard = ?, version = version + 1, lease_unt
   never ticked or taken over again, and `signal` rejects events for it.
 
 If a save fails with `RunConflictException`, another pod has taken the run over in the meantime. The
-local run stops **without cancelling its tasks**: they belong to the run, not the pod, and the new
-owner polls them. The local `result()` future completes exceptionally.
+local run stops **without cancelling the tasks of its last saved state**: they belong to the run, not
+the pod, and the new owner polls them. Tasks that the failed tick submitted are cancelled, as the new
+owner doesn't know them. The local `result()` future completes exceptionally.
 
 ### Clocks
 
@@ -185,9 +186,12 @@ ticks once more before its save fails. As a result:
 
 - **Synchronous leaves** (`action`, `condition`) may run again. Keep side effects in async tasks
   and guard them with `once`. Both survive only if their state was saved.
-- **Tasks** submitted in a lost tick are submitted again under a new `TaskId`. The old task row is
-  orphaned: nobody polls it, but workers still run it. Together with claim expiry, this is why task
-  work must be **idempotent** (at-least-once).
+- **Tasks** submitted in a lost tick are submitted again under a new `TaskId`. Nobody would poll
+  the old ones, so they are cancelled. A stalled owner cancels the tasks of a tick whose save failed.
+  After a crash, the new owner calls `TaskExecutor.cancelOrphanedTasks(runId, keep)` when it takes
+  the run over, where `keep` are the tasks its nodes wait for in the loaded state
+  (`TaskNode.pendingTask`). An orphan may already have started or finished, so task work must still
+  be **idempotent** (at-least-once, as with claim expiry).
 - **Events** are not affected: they are deleted in the same transaction as the save (see
   [event-handling.md](event-handling.md)).
 
@@ -337,7 +341,8 @@ dies, its runs are gone. Use this mode for tests, demos and single-process apps.
   tree. Tree versioning is tracked in [#6](https://github.com/warmuuh/jabet/issues/6).
 - **Pod clock skew** affects leases (runtime `Clock`), not task claims (database `now()`).
 - **Lost ticks are repeated.** Side effects outside tasks can run twice, and tasks can run more
-  than once (orphaned resubmits, expired claims). Make task work idempotent.
+  than once (resubmits of a lost tick before its orphan was cancelled, expired claims). Make task
+  work idempotent.
 - **Handover latency** is a recovery poll, not a notification: up to `leaseDuration / 2` after a
   graceful shutdown, longer after a crash.
 - **`InMemoryTaskExecutor` with persistence** survives restarts of the run, but not of its tasks:

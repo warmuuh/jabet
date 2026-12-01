@@ -5,7 +5,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.github.warmuuh.jabet.Jabet;
 import com.github.warmuuh.jabet.JabetServices;
+import com.github.warmuuh.jabet.core.JabetAsyncAction.AsyncMemory;
 import com.github.warmuuh.jabet.core.JabetNode;
+import com.github.warmuuh.jabet.core.JabetSequence.SequenceMemory;
 import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.core.TickResult;
@@ -14,6 +16,8 @@ import com.github.warmuuh.jabet.exception.RunConflictException;
 import com.github.warmuuh.jabet.spi.JabetCodec;
 import com.github.warmuuh.jabet.spi.RunStatus;
 import com.github.warmuuh.jabet.spi.StoredRun;
+import com.github.warmuuh.jabet.spi.TaskId;
+import com.github.warmuuh.jabet.spi.TaskRequest;
 import com.github.warmuuh.jabet.spi.TaskWorkResolver;
 import com.github.warmuuh.jabet.support.Fixtures.Investigation;
 import com.github.warmuuh.jabet.support.ManualTaskExecutor;
@@ -119,6 +123,63 @@ class JabetRuntimePersistenceTest {
   }
 
   @Test
+  void cancelsTasksOfALostTickWhenTakingOver() throws Exception {
+    // given: the dead pod saved a state waiting for one task, then submitted another in a tick it
+    // never saved
+    RunId runId = RunId.random();
+    NodeId asyncNode = new NodeId("root/1");
+    TaskId saved = executor.submit(new TaskRequest(runId, TREE, asyncNode, "INC-2"), input -> "saved");
+    TaskId orphan = executor.submit(new TaskRequest(runId, TREE, asyncNode, "INC-2"), input -> "lost");
+    TreeState state = new TreeState(runId, TREE);
+    state.put(NodeId.root(), new SequenceMemory(1));
+    state.put(asyncNode, new AsyncMemory(saved));
+    store.create(new StoredRun(runId, TREE, codec.encodeState(state),
+        codec.encodeBlackboard(new Investigation("INC-2")), 0, RunStatus.ACTIVE),
+        "dead-pod", Instant.now().minusSeconds(1));
+    JabetRuntime pod = pod("pod-b");
+
+    // when
+    pod.recoverRuns();
+    JabetRun<Investigation> run = pod.<Investigation>find(runId).orElseThrow();
+    executor.complete(saved);
+
+    // then
+    assertThat(executor.cancelledTasks()).containsExactly(orphan);
+    assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(blackboard(store.load(runId).orElseThrow()).getLog()).containsExactly("saved");
+  }
+
+  @Test
+  void cancelsTasksOfATickWhoseSaveFailed() throws Exception {
+    // given: a run that starts a task once it is told to
+    JabetRuntime podA = JabetRuntime.builder(services)
+        .persistence(store, codec)
+        .owner("pod-a")
+        .idleInterval(Duration.ofMinutes(1))
+        .recoverAutomatically(false)
+        .build()
+        .register(TREE, Jabet.tree(services, root -> root
+            .sequence(seq -> seq
+                .actionWithResult(bb -> bb.isAbortRequested() ? TickResult.SUCCESS : TickResult.RUNNING)
+                .asyncAction(Investigation::getIncidentId, id -> "hypothesis", (bb, h) -> { }))),
+            Investigation.class);
+    runtimes.add(podA);
+    JabetRun<Investigation> run = podA.start(TREE, new Investigation("INC-1"));
+    await(() -> store.load(run.id()).orElseThrow().version() > 0); // first tick saved
+    store.release(run.id(), "pod-a");                       // pod A was paused too long
+    store.tryAcquire(run.id(), "pod-b", Instant.now(), Instant.now().plusSeconds(30));
+
+    // when: pod A's next tick submits a task, then its save fails
+    run.update(bb -> bb.setAbortRequested(true));
+
+    // then
+    assertThatThrownBy(() -> run.result().get(5, TimeUnit.SECONDS))
+        .hasCauseInstanceOf(RunConflictException.class);
+    assertThat(executor.cancelledTasks()).hasSize(1);
+    assertThat(executor.pendingTasks()).isEmpty();
+  }
+
+  @Test
   void doesNotTakeOverRunWithValidLease() {
     // given
     JabetRuntime podA = pod("pod-a");
@@ -138,6 +199,7 @@ class JabetRuntimePersistenceTest {
     JabetRuntime podA = pod("pod-a");
     JabetRun<Investigation> run = podA.start(TREE, new Investigation("INC-1"));
     await(() -> executor.pendingTasks().size() == 1);
+    await(() -> store.load(run.id()).orElseThrow().version() > 0); // the task is saved
     store.release(run.id(), "pod-a");                       // e.g. pod A was paused too long
     store.tryAcquire(run.id(), "pod-b", Instant.now(), Instant.now().plusSeconds(30));
 
