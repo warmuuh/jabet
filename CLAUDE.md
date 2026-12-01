@@ -59,10 +59,13 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 - `jabet-examples` – `examples/incident/IncidentInvestigationAgent`, the reference scenario of the
   project (see README). When an API change affects how agents are written, update it and its test,
   which runs the whole scenario with fakes (real runtime, scripted LLM, `InMemoryHumanChannel`).
+  The fakes (`demo/DemoTools`, `demo/ScriptedIncidentLlm`) live in main code so that
+  `demo/IncidentInvestigationDemo` (`mvn -q -pl jabet-examples exec:java`) can use them too.
 
 `jabet-core/src/main/java/com/github/warmuuh/jabet/`
 
 - `Jabet` – entry point: `Jabet.tree(root -> ...)` or `Jabet.tree(services, root -> ...)`.
+- `JabetTrees` – `render(tree)` prints a tree as text with types, labels and kinds.
 - `JabetServices` – infrastructure the nodes need (`TaskExecutor`, `Clock`), wired in at build time.
 - `builder/` – fluent lambda builder. `NodeBuilder` (sealed) holds one factory method per node type;
   `SingleNodeBuilder` takes exactly one node (tree root or decorator child), `CompositeBuilder`
@@ -206,6 +209,7 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   inputs and results, not `List<MyRecord>`.
 - Changing a tree's structure breaks resuming runs that are in progress (no tree versioning yet).
 - Finished runs and tasks are never deleted (retention is on the roadmap).
+- Further gaps are tracked as "Open points" in the README roadmap; add new ones there.
 
 ## Tests
 

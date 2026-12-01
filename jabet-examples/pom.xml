@@ -20,4 +20,17 @@
         </dependency>
     </dependencies>
 
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>exec-maven-plugin</artifactId>
+                <version>3.5.1</version>
+                <configuration>
+                    <mainClass>com.github.warmuuh.jabet.examples.incident.demo.IncidentInvestigationDemo</mainClass>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+
 </project>
