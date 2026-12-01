@@ -101,6 +101,18 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
   /** Like {@link #awaitEvent(Class, BiConsumer)}, but only takes events that match. */
   public <E> SELF awaitEvent(Class<E> type, BiPredicate<BB, ? super E> matches,
       BiConsumer<BB, ? super E> apply) {
+    return awaitEventWithResult(type, matches, (blackboard, event) -> {
+      apply.accept(blackboard, event);
+      return TickResult.SUCCESS;
+    });
+  }
+
+  /**
+   * Like {@link #awaitEvent(Class, BiPredicate, BiConsumer)}, but {@code apply} decides the result,
+   * e.g. {@code FAILURE} when a human rejects.
+   */
+  public <E> SELF awaitEventWithResult(Class<E> type, BiPredicate<BB, ? super E> matches,
+      BiFunction<BB, ? super E, TickResult> apply) {
     return add(new JabetAwaitEvent<>(nextId(), type, matches, apply));
   }
 

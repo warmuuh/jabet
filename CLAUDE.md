@@ -50,6 +50,10 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   `schema.sql`), plain JDBC via the package-private `Jdbc` helper. Tests use Testcontainers
   (`PostgresTestDatabase`, one shared container; needs Docker) and isolate themselves through
   unique tree names / run ids, since the tables are shared between tests.
+- `jabet-agentic` – fragments in `com.github.warmuuh.jabet.agentic`: `Human` (approval / input via
+  `HumanChannel`, `HumanRequest`, `HumanResponse`, `InMemoryHumanChannel`) and `Llm` (call / text /
+  condition via `LlmClient`, `LlmPrompt`, `Verdict`). `springai/SpringAiLlmClient` needs Spring AI
+  2.x, an `optional` dependency: never use Spring AI types outside the `springai` package.
 
 `jabet-core/src/main/java/com/github/warmuuh/jabet/`
 
@@ -168,10 +172,17 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   `TreeState` inbox; `awaitEvent` nodes consume matching events. Each event is processed exactly
   once: it is deleted from the store in the same transaction that saves the state containing it.
   This replaces `run.update(lambda)` for anything that must work across pods. HITL is built on it.
-- **`jabet-agentic` module** (step 8): primitives and their SPIs (`LlmClient`, `HumanChannel`) in
-  `com.github.warmuuh.jabet.agentic`; the Spring AI adapter in the `springai` sub-package with
-  Spring AI as an *optional* dependency, so users without Spring AI don't pull it in. Only an
+- **`jabet-agentic` module:** primitives are static factories returning fragments
+  (`Consumer<SingleNodeBuilder<BB>>`) composed from core nodes, used via `.subtree(...)`. Their
+  SPIs (`LlmClient`, `HumanChannel`) live in `com.github.warmuuh.jabet.agentic`; the Spring AI
+  adapter in the `springai` sub-package with Spring AI as an *optional* dependency. Only an
   in-memory `HumanChannel` for now, no Slack adapter.
+- **HITL correlation:** a question is identified by its `name` within the run (events are per run).
+  The request is sent with `once(asyncAction(...))`, which gets the run id from `TaskContext`, and
+  the answer is awaited with `awaitEventWithResult` matching the name. Inside `retry`, every attempt
+  asks again (the loop resets the `once`).
+- **LLM prompts and results are task values:** `LlmPrompt` is the task input, so everything a call
+  needs must be in it (it may run on another pod).
 
 ## Known limitations
 
@@ -204,6 +215,9 @@ JUnit Jupiter 6 + AssertJ, in each module's `src/test/java`. Assert on results; 
 - SPI contract tests: `AbstractRunStoreTest` and `AbstractCodecTest` in `support/`. Every
   implementation (in core or in a backend module) gets a test class extending them. Use
   `Fixtures` for blackboards, task values and custom memory that every codec must support.
+- Agentic tests: `HumanTest` uses the real runtime with `InMemoryHumanChannel` (wait for the
+  request before answering); `LlmTest` uses `ScriptedLlmClient` with `ManualTaskExecutor`;
+  `SpringAiLlmClientTest` uses a fake `ChatModel` behind `ChatClient.create(...)` (no network).
 - Multi-pod tests: two `JabetRuntime`s with `recoverAutomatically(false)` sharing one store and one
   `ManualTaskExecutor` (see `JabetRuntimePersistenceTest`). Look runs up with `find` before their
   tasks complete, as finished runs are no longer active.

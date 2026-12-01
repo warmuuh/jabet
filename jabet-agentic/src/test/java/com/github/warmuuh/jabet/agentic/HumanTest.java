@@ -1,0 +1,153 @@
+package com.github.warmuuh.jabet.agentic;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.github.warmuuh.jabet.Jabet;
+import com.github.warmuuh.jabet.JabetServices;
+import com.github.warmuuh.jabet.agentic.HumanRequest.Kind;
+import com.github.warmuuh.jabet.core.JabetNode;
+import com.github.warmuuh.jabet.core.TickResult;
+import com.github.warmuuh.jabet.runtime.InMemoryTaskExecutor;
+import com.github.warmuuh.jabet.runtime.JabetRun;
+import com.github.warmuuh.jabet.runtime.JabetRuntime;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+
+class HumanTest {
+
+  static final class Incident {
+    final List<String> log = new ArrayList<>();
+    String fix = "roll back deploy 42";
+  }
+
+  private final InMemoryTaskExecutor executor = new InMemoryTaskExecutor();
+  private final JabetServices services = JabetServices.defaults().withTaskExecutor(executor);
+  private final JabetRuntime runtime = new JabetRuntime(services, Duration.ofMinutes(1));
+  private final InMemoryHumanChannel channel = new InMemoryHumanChannel();
+  private final Incident incident = new Incident();
+
+  @AfterEach
+  void close() {
+    runtime.close();
+    executor.close();
+  }
+
+  @Test
+  void approvalSucceedsWhenApproved() throws Exception {
+    // given
+    JabetRun<Incident> run = start(Jabet.tree(services, root -> root
+        .subtree(Human.approval(channel, "apply-fix", bb -> "Apply fix: " + bb.fix + "?",
+            (bb, response) -> bb.log.add("decided by " + response.responder())))));
+    HumanRequest request = awaitRequest(1);
+
+    // when
+    channel.approve(runtime, request, "alice");
+
+    // then
+    assertThat(request).isEqualTo(new HumanRequest(run.id(), "apply-fix", Kind.APPROVAL,
+        "Apply fix: roll back deploy 42?"));
+    assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(incident.log).containsExactly("decided by alice");
+  }
+
+  @Test
+  void approvalFailsWhenRejected() throws Exception {
+    // given
+    JabetRun<Incident> run = start(Jabet.tree(services, root -> root
+        .subtree(Human.approval(channel, "apply-fix", bb -> "Apply?",
+            (bb, response) -> bb.log.add("rejected: " + response.answer())))));
+
+    // when
+    channel.reject(runtime, awaitRequest(1), "bob", "too risky");
+
+    // then
+    assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.FAILURE);
+    assertThat(incident.log).containsExactly("rejected: too risky");
+  }
+
+  @Test
+  void inputHandsAnswerToBlackboard() throws Exception {
+    // given
+    JabetRun<Incident> run = start(Jabet.tree(services, root -> root
+        .subtree(Human.input(channel, "which-service", bb -> "Which service is affected?",
+            (bb, answer) -> bb.log.add("service: " + answer)))));
+    HumanRequest request = awaitRequest(1);
+
+    // when
+    channel.answer(runtime, request, "checkout", "alice");
+
+    // then
+    assertThat(request.kind()).isEqualTo(Kind.INPUT);
+    assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(incident.log).containsExactly("service: checkout");
+  }
+
+  @Test
+  void asksAgainOnRetry() throws Exception {
+    // given
+    JabetRun<Incident> run = start(Jabet.tree(services, root -> root
+        .retry(2, attempt -> attempt
+            .subtree(Human.approval(channel, "apply-fix", bb -> "Apply?", (bb, response) -> { })))));
+    channel.reject(runtime, awaitRequest(1), "bob", "not yet");
+
+    // when
+    channel.approve(runtime, awaitRequest(2), "alice");
+
+    // then
+    assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(channel.requests()).hasSize(2);
+  }
+
+  @Test
+  void ignoresResponsesToOtherQuestions() throws Exception {
+    // given
+    JabetRun<Incident> run = start(Jabet.tree(services, root -> root
+        .subtree(Human.approval(channel, "apply-fix", bb -> "Apply?", (bb, response) -> { }))));
+    HumanRequest request = awaitRequest(1);
+
+    // when
+    runtime.signal(run.id(), HumanResponse.approve("other-question", "mallory"));
+    Thread.sleep(50);
+    boolean doneAfterWrongAnswer = run.result().isDone();
+    channel.reject(runtime, request, "alice", "no");
+
+    // then
+    assertThat(doneAfterWrongAnswer).isFalse();
+    assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.FAILURE);
+  }
+
+  @Test
+  void canBeBoundedByTimeout() throws Exception {
+    // given
+    JabetRun<Incident> run = start(Jabet.tree(services, root -> root
+        .timeout(Duration.ofMillis(100), wait -> wait
+            .subtree(Human.approval(channel, "apply-fix", bb -> "Apply?", (bb, response) -> { })))));
+
+    // when
+    TickResult result = run.result().get(5, TimeUnit.SECONDS);
+
+    // then
+    assertThat(result).isEqualTo(TickResult.FAILURE);
+  }
+
+  private JabetRun<Incident> start(JabetNode<Incident, ?> tree) {
+    runtime.register("incident", tree, Incident.class);
+    return runtime.start("incident", incident);
+  }
+
+  private HumanRequest awaitRequest(int count) throws InterruptedException {
+    Instant deadline = Instant.now().plusSeconds(5);
+    while (channel.requests().size() < count) {
+      if (Instant.now().isAfter(deadline)) {
+        throw new AssertionError("expected " + count + " requests, got " + channel.requests());
+      }
+      Thread.sleep(1);
+    }
+    return channel.requests().get(count - 1);
+  }
+}

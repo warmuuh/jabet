@@ -43,6 +43,22 @@ class JabetAwaitEventTest {
   }
 
   @Test
+  void applyCanDecideResult() {
+    // given
+    JabetNode<List<String>, ?> approval = Jabet.tree(root -> root
+        .awaitEventWithResult(Approval.class, (bb, a) -> true,
+            (bb, a) -> a.approved() ? TickResult.SUCCESS : TickResult.FAILURE));
+    TreeState treeState = new TreeState();
+    treeState.addEvent(new Approval("deploy-fix", false));
+
+    // when
+    TickResult result = approval.onTick(blackboard, treeState);
+
+    // then
+    assertThat(result).isEqualTo(TickResult.FAILURE);
+  }
+
+  @Test
   void consumesEventThatArrivedBeforeWaiting() {
     // given
     TreeState treeState = new TreeState();

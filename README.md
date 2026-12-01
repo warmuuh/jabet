@@ -163,6 +163,43 @@ Use `signal` for anything that must work across pods; `run.update(...)` only rea
 Work functions can find out which run they work for through `TaskContext.current()`, e.g. to tell an
 external system where to send its answer.
 
+### Agentic primitives (`jabet-agentic`)
+
+Ready-made fragments for LLM calls and human-in-the-loop, added with `.subtree(...)`:
+
+```java
+LlmClient llm = new SpringAiLlmClient(chatClientBuilder.build());   // springai package
+HumanChannel humans = ...;                                          // InMemoryHumanChannel in tests
+
+Jabet.<Incident>tree(services, root -> root
+    .retry(5, attempt -> attempt
+        .sequence(cycle -> cycle
+            .subtree(Llm.call(llm,
+                bb -> LlmPrompt.of(SYSTEM, "Incident: " + bb.summary() + "\nPropose a hypothesis."),
+                Hypothesis.class, Incident::setHypothesis))
+            .subtree(Llm.condition(llm,
+                bb -> LlmPrompt.user("Does " + bb.evidence() + " confirm " + bb.hypothesis() + "?"),
+                Incident::recordVerdict))
+            .timeout(Duration.ofHours(4), t -> t
+                .subtree(Human.approval(humans, "apply-fix",
+                    bb -> "Apply fix for " + bb.hypothesis() + "?",
+                    (bb, response) -> bb.setApprovedBy(response.responder())))))));
+```
+
+| Fragment | Behavior |
+|---|---|
+| `Llm.call(client, prompt, type, apply)` | async LLM call with structured output, applied to the blackboard |
+| `Llm.text(client, prompt, apply)` | async LLM call with text output |
+| `Llm.condition(client, question[, onVerdict])` | LLM as judge: `SUCCESS` if its `Verdict` holds, `FAILURE` otherwise |
+| `Human.approval(channel, name, question, onResponse)` | asks once, waits for the answer; `SUCCESS` if approved, `FAILURE` if rejected |
+| `Human.input(channel, name, question, onAnswer)` | asks once, waits for a text answer |
+
+LLM calls run as async tasks, so reactive guards can cancel them and a distributed executor can run
+them on any pod. `Human.*` sends the question through the `HumanChannel`; the channel's integration
+answers with `runtime.signal(request.runId(), HumanResponse.approve(request.name(), user))`, on any
+pod. Spring AI is an optional dependency: add `org.springframework.ai:spring-ai-client-chat` to use
+`SpringAiLlmClient`, or implement `LlmClient` yourself.
+
 ### Persistence and several pods
 
 With persistence, the runtime saves `TreeState` and blackboard to a `RunStore` after every tick
@@ -250,12 +287,11 @@ state of the whole tree so the next tick starts fresh.
      run so it works from any pod), `awaitEvent`, `asyncActionWithResult`, `subtree(fragment)` for
      fragments from other modules, `TaskContext` for work functions
    - Node metadata (`kind`, `label`) for tooling
-   - `humanApproval` / `humanInput` (HITL): sends a request through a pluggable `HumanChannel`,
-     waits durably for the answer (an event), writes it to the blackboard; with timeout. First only
-     an in-memory channel for tests; Slack and web UI adapters later
-   - `llm`: async LLM call with structured output into the blackboard, behind an `LlmClient` SPI;
-     first adapter for Spring AI (optional dependency, `springai` package)
-   - `llmCondition`: LLM as judge, maps a yes/no verdict to `SUCCESS` / `FAILURE`
+   - ~~HITL~~ (done): `Human.approval` / `Human.input` through a pluggable `HumanChannel`, waiting
+     durably for the answer event; `InMemoryHumanChannel`. Slack and web UI adapters later
+   - ~~LLM calls~~ (done): `Llm.call` / `Llm.text` behind the `LlmClient` SPI; `SpringAiLlmClient`
+     (optional dependency, `springai` package)
+   - ~~LLM as judge~~ (done): `Llm.condition` maps a `Verdict` to `SUCCESS` / `FAILURE`
    - `llmSelector`: the LLM picks which child to run, based on the child labels
    - `subAgent`: one leaf running a tool-calling loop until the LLM is done (for open-ended steps)
    - `budget`: decorator that fails or preempts once a token / cost / time budget is used up
@@ -277,7 +313,7 @@ state of the whole tree so the next tick starts fresh.
 | `jabet-core` | engine, builder, SPIs, in-memory runtime, store and executor | none |
 | `jabet-jackson` | `JacksonCodec` (JSON) | Jackson 3 |
 | `jabet-postgres` | `PostgresRunStore`, `PostgresTaskExecutor`, schema | PostgreSQL JDBC driver |
-| `jabet-agentic` (planned) | LLM and human-in-the-loop primitives | Spring AI (optional) |
+| `jabet-agentic` | LLM and human-in-the-loop fragments, `InMemoryHumanChannel`, `SpringAiLlmClient` | Spring AI (optional) |
 
 ## Build
 
