@@ -62,7 +62,17 @@ public final class InMemoryRunStore implements RunStore {
   }
 
   @Override
-  public synchronized long save(RunId runId, long expectedVersion, String owner, String state,
+  public long save(RunId runId, long expectedVersion, String owner, String state,
+      String blackboard, RunStatus status, Duration lease, Collection<Long> consumedEventIds) {
+    long version = saveLocked(runId, expectedVersion, owner, state, blackboard, status, lease,
+        consumedEventIds);
+    if (status != RunStatus.ACTIVE) {
+      listeners.forEach(listener -> listener.runFinished(runId)); // outside the lock
+    }
+    return version;
+  }
+
+  private synchronized long saveLocked(RunId runId, long expectedVersion, String owner, String state,
       String blackboard, RunStatus status, Duration lease, Collection<Long> consumedEventIds) {
     Instant leaseUntil = clock.instant().plus(lease);
     Entry entry = runs.get(runId);

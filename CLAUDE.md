@@ -105,7 +105,7 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 - `spi/` – interfaces for pluggable infrastructure: `TaskExecutor` (+ `TaskRequest`, `TaskId`,
   `TaskStatus`, `TaskCompletionListener`, `TaskWorkResolver`, `TaskContext`), `RunStore` (+
   `StoredRun`, `RunStatus`, `StoredEvent`, `RunEventListener`), `JabetCodec`.
-- `runtime/` – `JabetRuntime` / `JabetRun` (named tree registry, event-driven tick loop with one
+- `runtime/` – `JabetRuntime` / `JabetRun` (`awaitResult(runId)` → `FinishedRun` from any pod; named tree registry, event-driven tick loop with one
   virtual thread per run, mailbox for `update`/`wakeUp`, optional persistence with leases and
   recovery) and dependency-free SPI implementations: `InMemoryTaskExecutor`, `InMemoryRunStore`,
   `JavaSerializationCodec`.

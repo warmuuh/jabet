@@ -9,6 +9,7 @@ import com.github.warmuuh.jabet.core.JabetNode;
 import com.github.warmuuh.jabet.core.TickResult;
 import com.github.warmuuh.jabet.exception.JabetException;
 import com.github.warmuuh.jabet.exception.JabetExecutionException;
+import com.github.warmuuh.jabet.spi.RunStatus;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -58,6 +59,21 @@ class JabetRuntimeTest {
     // then
     assertThat(result).isEqualTo(TickResult.SUCCESS);
     assertThat(investigation.log).containsExactly("load", "hypothesis for incident", "evidence");
+  }
+
+  @Test
+  void awaitsResultOfLocalRun() throws Exception {
+    // given
+    JabetNode<Investigation, ?> tree = Jabet.tree(services, root -> root
+        .asyncAction(bb -> "incident", i -> "hypothesis for " + i, (bb, h) -> bb.log.add(h)));
+    JabetRun<Investigation> run = start(tree);
+
+    // when
+    FinishedRun<Investigation> finished = runtime.<Investigation>awaitResult(run.id()).get(5, TimeUnit.SECONDS);
+
+    // then
+    assertThat(finished.status()).isEqualTo(RunStatus.SUCCEEDED);
+    assertThat(finished.blackboard().log).containsExactly("hypothesis for incident");
   }
 
   @Test

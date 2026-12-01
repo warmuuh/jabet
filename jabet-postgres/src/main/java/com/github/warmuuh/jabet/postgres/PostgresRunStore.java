@@ -24,8 +24,8 @@ import org.postgresql.PGNotification;
 /**
  * {@link RunStore} on the {@code jabet_run} table; the lease is stored on the run row and measured
  * with database time ({@code now()}), like task claims. Events are
- * queued in {@code jabet_run_event}; listeners on all pods are notified of new events and released
- * leases via {@code LISTEN/NOTIFY}
+ * queued in {@code jabet_run_event}; listeners on all pods are notified of new events, released
+ * leases and finished runs via {@code LISTEN/NOTIFY}
  * (the listening connection is opened with the first listener; {@link #close()} it on shutdown).
  * Notifications missed during a reconnect are caught up by the runtime, which rechecks pending
  * events whenever a run wakes up after its idle interval.
@@ -34,6 +34,7 @@ public final class PostgresRunStore implements RunStore {
 
   private static final String CHANNEL_EVENT = "jabet_run_event";
   private static final String CHANNEL_RELEASED = "jabet_run_released";
+  private static final String CHANNEL_FINISHED = "jabet_run_finished";
   private static final Duration LISTEN_POLL = Duration.ofMillis(500);
 
   private final DataSource dataSource;
@@ -87,6 +88,9 @@ public final class PostgresRunStore implements RunStore {
       if (!consumedEventIds.isEmpty()) {
         Jdbc.update(connection, "delete from jabet_run_event where run_id = ? and event_id = any(?)",
             runId.id(), connection.createArrayOf("bigint", consumedEventIds.toArray()));
+      }
+      if (!active) {
+        Jdbc.query(connection, "select pg_notify(?, ?)", row -> null, CHANNEL_FINISHED, runId.id());
       }
       return expectedVersion + 1;
     });
@@ -185,7 +189,8 @@ public final class PostgresRunStore implements RunStore {
     while (!closed) {
       try (Connection connection = dataSource.getConnection();
            Statement statement = connection.createStatement()) {
-        statement.execute("listen " + CHANNEL_EVENT + "; listen " + CHANNEL_RELEASED);
+        statement.execute("listen " + CHANNEL_EVENT + "; listen " + CHANNEL_RELEASED
+            + "; listen " + CHANNEL_FINISHED);
         PGConnection pgConnection = connection.unwrap(PGConnection.class);
         listening.countDown();
         while (!closed) {
@@ -193,10 +198,10 @@ public final class PostgresRunStore implements RunStore {
           if (notifications != null) {
             for (PGNotification notification : notifications) {
               RunId runId = new RunId(notification.getParameter());
-              if (notification.getName().equals(CHANNEL_RELEASED)) {
-                listeners.forEach(listener -> listener.leaseReleased(runId));
-              } else {
-                listeners.forEach(listener -> listener.eventAppended(runId));
+              switch (notification.getName()) {
+                case CHANNEL_RELEASED -> listeners.forEach(listener -> listener.leaseReleased(runId));
+                case CHANNEL_FINISHED -> listeners.forEach(listener -> listener.runFinished(runId));
+                default -> listeners.forEach(listener -> listener.eventAppended(runId));
               }
             }
           }

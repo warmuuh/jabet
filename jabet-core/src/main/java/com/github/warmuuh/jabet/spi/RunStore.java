@@ -25,7 +25,8 @@ public interface RunStore extends AutoCloseable {
 
   /**
    * Saves a new state if the run still has {@code expectedVersion} and {@code owner} holds the lease,
-   * and extends the lease by {@code lease}. A terminal status ends the lease. In the same transaction, deletes the
+   * and extends the lease by {@code lease}. A terminal status ends the lease and notifies the
+   * listeners on all pods ({@link RunEventListener#runFinished}). In the same transaction, deletes the
    * events whose ids are in {@code consumedEventIds}, as the saved state now contains them.
    *
    * @return the new version

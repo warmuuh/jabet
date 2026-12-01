@@ -29,6 +29,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -99,6 +101,13 @@ public final class JabetRuntime implements AutoCloseable {
     }
 
     @Override
+    public void runFinished(RunId runId) {
+      if (resultWaiters.containsKey(runId)) {
+        completeIfFinished(runId);
+      }
+    }
+
+    @Override
     public void leaseReleased(RunId runId) {
       if (recoveryThread != null && !closed && !runs.containsKey(runId)) {
         // off the notification thread; another pod may win the race, then tryAcquire fails
@@ -107,6 +116,8 @@ public final class JabetRuntime implements AutoCloseable {
     }
   };
   private volatile boolean closed;
+  private final ConcurrentMap<RunId, Set<CompletableFuture<FinishedRun<?>>>> resultWaiters =
+      new ConcurrentHashMap<>();
   private final Thread recoveryThread;
 
   /** In-memory runtime without persistence. */
@@ -188,6 +199,88 @@ public final class JabetRuntime implements AutoCloseable {
     return true;
   }
 
+  /**
+   * Waits for a run to finish, on any pod: with persistence, the run's status is read from the store
+   * when the owner saves it as finished (the store notifies all pods; an idle-interval poll is the
+   * fallback), and the blackboard is decoded with the registered tree's type. Without persistence,
+   * only runs of this runtime are known.
+   *
+   * @return completes with the outcome; fails if the run is unknown, its tree isn't registered here,
+   *     or the runtime closes first
+   */
+  @SuppressWarnings("unchecked")
+  public <BB> CompletableFuture<FinishedRun<BB>> awaitResult(RunId runId) {
+    if (persistence == null) {
+      Run<BB> run = (Run<BB>) runs.get(runId);
+      if (run == null) {
+        return CompletableFuture.failedFuture(new JabetException("run " + runId + " is not active here"));
+      }
+      return run.result().handle((result, error) -> {
+        if (error != null && !(error instanceof CancellationException)) {
+          throw new CompletionException(error);
+        }
+        RunStatus status = error != null ? RunStatus.CANCELLED
+            : result == TickResult.SUCCESS ? RunStatus.SUCCEEDED : RunStatus.FAILED;
+        return new FinishedRun<>(runId, status, run.blackboard);
+      });
+    }
+    CompletableFuture<FinishedRun<?>> future = new CompletableFuture<>();
+    resultWaiters.compute(runId, (id, waiters) -> { // atomic with the removal when completing
+      Set<CompletableFuture<FinishedRun<?>>> set = waiters != null ? waiters : ConcurrentHashMap.newKeySet();
+      set.add(future);
+      return set;
+    });
+    completeIfFinished(runId); // it may have finished already
+    if (!future.isDone()) {
+      Thread.ofVirtual().name("jabet-await-" + runId).start(() -> pollResult(runId, future));
+    }
+    return future.thenApply(finished -> (FinishedRun<BB>) finished);
+  }
+
+  private void pollResult(RunId runId, CompletableFuture<FinishedRun<?>> future) {
+    while (!future.isDone() && !closed) {
+      try {
+        Thread.sleep(idleInterval);
+        completeIfFinished(runId);
+      } catch (InterruptedException e) {
+        return;
+      } catch (RuntimeException e) {
+        // store temporarily unavailable: try again
+      }
+    }
+  }
+
+  /** Completes the waiters of the run if the store has it as finished. */
+  private void completeIfFinished(RunId runId) {
+    if (!resultWaiters.containsKey(runId)) {
+      return;
+    }
+    Optional<StoredRun> stored;
+    FinishedRun<?> finished;
+    try {
+      stored = persistence.store().load(runId);
+      if (stored.isPresent() && stored.get().status() == RunStatus.ACTIVE) {
+        return;
+      }
+      if (stored.isEmpty()) {
+        throw new JabetException("run " + runId + " is unknown");
+      }
+      Registration<?> registration = registration(stored.get().treeName());
+      finished = new FinishedRun<>(runId, stored.get().status(),
+          persistence.codec().decodeBlackboard(stored.get().blackboard(), registration.blackboardType()));
+    } catch (RuntimeException e) {
+      Set<CompletableFuture<FinishedRun<?>>> waiters = resultWaiters.remove(runId);
+      if (waiters != null) {
+        waiters.forEach(waiter -> waiter.completeExceptionally(e));
+      }
+      return;
+    }
+    Set<CompletableFuture<FinishedRun<?>>> waiters = resultWaiters.remove(runId);
+    if (waiters != null) {
+      waiters.forEach(waiter -> waiter.complete(finished));
+    }
+  }
+
   /** Looks up a run that is active in this runtime, e.g. to deliver a webhook event to it. */
   @SuppressWarnings("unchecked")
   public <BB> Optional<JabetRun<BB>> find(RunId runId) {
@@ -254,6 +347,12 @@ public final class JabetRuntime implements AutoCloseable {
     } catch (Exception e) {
       // best effort; leases expire anyway
     }
+    resultWaiters.keySet().forEach(runId -> {
+      Set<CompletableFuture<FinishedRun<?>>> waiters = resultWaiters.remove(runId);
+      if (waiters != null) {
+        waiters.forEach(waiter -> waiter.completeExceptionally(new JabetException("runtime closed")));
+      }
+    });
     services.taskExecutor().detach(workResolver);
     services.taskExecutor().removeCompletionListener(completionListener);
     if (persistence != null) {

@@ -26,6 +26,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
@@ -206,6 +207,34 @@ class JabetRuntimePersistenceTest {
         .register(TREE, tree, Investigation.class);
     runtimes.add(runtime);
     return runtime;
+  }
+
+  @Test
+  void awaitsResultOfRunOnAnotherPod() throws Exception {
+    // given
+    JabetRuntime podA = pod("pod-a");
+    JabetRuntime podB = pod("pod-b");
+    JabetRun<Investigation> run = podA.start(TREE, new Investigation("INC-1"));
+    await(() -> executor.pendingTasks().size() == 1);
+
+    // when
+    CompletableFuture<FinishedRun<Investigation>> result = podB.awaitResult(run.id());
+    boolean doneBeforeFinish = result.isDone();
+    executor.completeAll();
+
+    // then
+    FinishedRun<Investigation> finished = result.get(5, TimeUnit.SECONDS);
+    assertThat(doneBeforeFinish).isFalse();
+    assertThat(finished.status()).isEqualTo(RunStatus.SUCCEEDED);
+    assertThat(finished.blackboard().getLog()).containsExactly("loaded INC-1", "hypothesis for INC-1");
+    assertThat(podB.awaitResult(run.id()).get(5, TimeUnit.SECONDS).status())
+        .isEqualTo(RunStatus.SUCCEEDED); // already finished
+  }
+
+  @Test
+  void failsToAwaitUnknownRun() {
+    assertThatThrownBy(() -> pod("pod-a").awaitResult(RunId.random()).get(5, TimeUnit.SECONDS))
+        .hasMessageContaining("unknown");
   }
 
   @Test

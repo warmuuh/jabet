@@ -32,7 +32,7 @@ flowchart TB
     R[("jabet_run<br /><i>state, blackboard, version, lease</i>")]
     T[("jabet_task<br /><i>input, status, result, claim</i>")]
     E[("jabet_run_event")]
-    N{{"NOTIFY channels<br />jabet_task_new / _done / _cancel<br />jabet_run_event / _released"}}
+    N{{"NOTIFY channels<br />jabet_task_new / _done / _cancel<br />jabet_run_event / _released / _finished"}}
   end
   RA <--> R
   RB <--> R
@@ -288,10 +288,10 @@ and a periodic poll covers lost notifications.
 | `jabet_task_cancel` | `cancel` | task id | the pod running the task interrupts it | none: the task finishes, and its result is discarded |
 | `jabet_run_event` | `appendEvent` | run id | the run's owner fetches events | idle wake-up rechecks the store |
 | `jabet_run_released` | `release` | run id | pods with automatic recovery try to take the run over | the recovery poll |
+| `jabet_run_finished` | `save` with a terminal status | run id | pods waiting in `awaitResult` read the run's status and blackboard | `awaitResult` polls every idle interval |
 
-There is no channel for "run finished". Takeovers after a crash are found by polling
-(`recoverRuns`), and a run's final result is only visible through its local `result()` future on
-the pod that finished it, or through the run row's status.
+Takeovers after a crash are found by polling (`recoverRuns`). A run's `result()` future is local to
+the pod that finishes the run; `runtime.awaitResult(runId)` works on any pod.
 
 A full round trip in which pod A owns the run and pod B runs its task:
 
@@ -325,7 +325,7 @@ sequenceDiagram
 |---|---|---|
 | `jabet-run-<runId>` | one per owned run | tick loop |
 | `jabet-recovery-<owner>` | 1 (with persistence) | takeover polling every lease/2 |
-| `jabet-pg-run-events` | 1 | `LISTEN jabet_run_event`, `jabet_run_released` |
+| `jabet-pg-run-events` | 1 | `LISTEN jabet_run_event`, `jabet_run_released`, `jabet_run_finished` |
 | `jabet-pg-listener-<worker>` | 1 | `LISTEN` on the three task channels |
 | `jabet-pg-heartbeat-<worker>` | 1 | extends the claims of running tasks |
 | `jabet-pg-worker-<worker>-<n>` | `concurrency` | claim and run tasks |

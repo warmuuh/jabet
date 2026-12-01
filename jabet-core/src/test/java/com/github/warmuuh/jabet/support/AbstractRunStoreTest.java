@@ -289,6 +289,33 @@ public abstract class AbstractRunStoreTest {
   }
 
   @Test
+  void notifiesListenersOfFinishedRuns() throws InterruptedException {
+    // given
+    create("pod-a", LEASE);
+    List<RunId> finished = new CopyOnWriteArrayList<>();
+    store.addEventListener(new RunEventListener() {
+      @Override
+      public void eventAppended(RunId run) {
+      }
+
+      @Override
+      public void runFinished(RunId run) {
+        finished.add(run);
+      }
+    });
+
+    // when
+    long version = store.save(runId, 0, "pod-a", "state-1", "bb-1", RunStatus.ACTIVE, LEASE, List.of());
+    store.save(runId, version, "pod-a", "state-2", "bb-2", RunStatus.FAILED, LEASE, List.of());
+
+    // then
+    for (int i = 0; i < 250 && !finished.contains(runId); i++) {
+      Thread.sleep(20);
+    }
+    assertThat(finished).containsExactly(runId);
+  }
+
+  @Test
   void deletesFinishedRunsWithTheirEvents() {
     // given
     create("pod-a", LEASE);

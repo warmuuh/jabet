@@ -269,6 +269,10 @@ JabetRun<Incident> run = runtime.start("incident-investigation", incident);
 runtime.<Incident>find(runId).ifPresent(r -> r.update(bb -> bb.addChatMessage(message)));
 
 TickResult result = run.result().get();   // SUCCESS or FAILURE; cancelled by run.cancel()
+
+// from any pod (with persistence), e.g. an API that started the run elsewhere
+FinishedRun<Incident> finished = runtime.<Incident>awaitResult(runId).get();
+// finished.status(): SUCCEEDED, FAILED or CANCELLED; finished.blackboard(): the final blackboard
 ```
 
 Only the run's thread touches the blackboard: change it from outside through `run.update(...)`.
