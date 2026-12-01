@@ -180,6 +180,35 @@ class JabetRuntimePersistenceTest {
   }
 
   @Test
+  void takesOverReleasedRunRightAway() throws Exception {
+    // given: pods with a long lease, so the recovery poll (every 5 minutes) can't be what finds it
+    JabetRuntime podA = recoveringPod("pod-a");
+    JabetRuntime podB = recoveringPod("pod-b");
+    JabetRun<Investigation> run = podA.start(TREE, new Investigation("INC-1"));
+    await(() -> executor.pendingTasks().size() == 1);
+
+    // when
+    podA.close();
+
+    // then
+    await(() -> podB.find(run.id()).isPresent());
+    executor.completeAll();
+    await(() -> store.load(run.id()).orElseThrow().status() == RunStatus.SUCCEEDED);
+  }
+
+  private JabetRuntime recoveringPod(String name) {
+    JabetRuntime runtime = JabetRuntime.builder(services)
+        .persistence(store, codec)
+        .owner(name)
+        .idleInterval(Duration.ofMinutes(1))
+        .leaseDuration(Duration.ofMinutes(10))
+        .build()
+        .register(TREE, tree, Investigation.class);
+    runtimes.add(runtime);
+    return runtime;
+  }
+
+  @Test
   void doesNotTakeOverRunWithValidLease() {
     // given
     JabetRuntime podA = pod("pod-a");

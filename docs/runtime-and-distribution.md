@@ -32,7 +32,7 @@ flowchart TB
     R[("jabet_run<br /><i>state, blackboard, version, lease</i>")]
     T[("jabet_task<br /><i>input, status, result, claim</i>")]
     E[("jabet_run_event")]
-    N{{"NOTIFY channels<br />jabet_task_new / _done / _cancel<br />jabet_run_event"}}
+    N{{"NOTIFY channels<br />jabet_task_new / _done / _cancel<br />jabet_run_event / _released"}}
   end
   RA <--> R
   RB <--> R
@@ -171,12 +171,13 @@ The resumed run continues from the **last saved state**:
 
 | Situation | What happens | Typical latency |
 |---|---|---|
-| Graceful shutdown (`runtime.close()`) | Each run saves, **releases** its lease and stops; tasks keep running. Other pods take the runs over in their next recovery round. | ≤ `leaseDuration / 2` (15 s) |
+| Graceful shutdown (`runtime.close()`) | Each run saves, **releases** its lease and stops; tasks keep running. The release is announced (`jabet_run_released`), and other pods with automatic recovery take the run over right away; the recovery round is the fallback. | about a notification round trip; ≤ `leaseDuration / 2` (15 s) if it is lost |
 | Pod crash / network partition | The lease expires, then the next recovery round of another pod takes the run over. | ≤ `leaseDuration` + `leaseDuration / 2` (45 s) |
 | Owner stalls (long GC pause) but comes back | Another pod may take the run over. The stalled owner's next save fails with a conflict and it stops. | n/a |
 
-Handover is not announced: there is no notification for a released lease. Other pods notice it in
-their next recovery poll.
+A released lease is announced to all pods (`RunEventListener.leaseReleased`). Every pod with
+automatic recovery tries to acquire the run, and one wins. A crashed pod releases nothing, so its
+runs are only found by the recovery poll once their lease expired.
 
 ### What can happen twice
 
@@ -286,8 +287,9 @@ and a periodic poll covers lost notifications.
 | `jabet_task_done` | `finish` | `runId taskId` | the run's owner wakes up (others ignore it) | the owner's idle tick polls the task |
 | `jabet_task_cancel` | `cancel` | task id | the pod running the task interrupts it | none: the task finishes, and its result is discarded |
 | `jabet_run_event` | `appendEvent` | run id | the run's owner fetches events | idle wake-up rechecks the store |
+| `jabet_run_released` | `release` | run id | pods with automatic recovery try to take the run over | the recovery poll |
 
-There is no channel for "lease released" or "run finished". Takeovers are found by polling
+There is no channel for "run finished". Takeovers after a crash are found by polling
 (`recoverRuns`), and a run's final result is only visible through its local `result()` future on
 the pod that finished it, or through the run row's status.
 
@@ -323,7 +325,7 @@ sequenceDiagram
 |---|---|---|
 | `jabet-run-<runId>` | one per owned run | tick loop |
 | `jabet-recovery-<owner>` | 1 (with persistence) | takeover polling every lease/2 |
-| `jabet-pg-run-events` | 1 | `LISTEN jabet_run_event` |
+| `jabet-pg-run-events` | 1 | `LISTEN jabet_run_event`, `jabet_run_released` |
 | `jabet-pg-listener-<worker>` | 1 | `LISTEN` on the three task channels |
 | `jabet-pg-heartbeat-<worker>` | 1 | extends the claims of running tasks |
 | `jabet-pg-worker-<worker>-<n>` | `concurrency` | claim and run tasks |
@@ -343,8 +345,8 @@ dies, its runs are gone. Use this mode for tests, demos and single-process apps.
 - **Lost ticks are repeated.** Side effects outside tasks can run twice, and tasks can run more
   than once (resubmits of a lost tick before its orphan was cancelled, expired claims). Make task
   work idempotent.
-- **Handover latency** is a recovery poll, not a notification: up to `leaseDuration / 2` after a
-  graceful shutdown, longer after a crash.
+- **Handover latency:** a graceful shutdown is announced, so another pod takes over at once. After a
+  crash it takes up to `leaseDuration + leaseDuration / 2`, as the lease has to expire first.
 - **`InMemoryTaskExecutor` with persistence** survives restarts of the run, but not of its tasks:
   after a takeover, pending tasks are `Unknown` and their nodes fail.
 - **Waiting runs aren't free.** Each one ticks every idle interval and costs a few queries. Size

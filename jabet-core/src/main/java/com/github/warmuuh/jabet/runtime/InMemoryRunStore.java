@@ -93,11 +93,15 @@ public final class InMemoryRunStore implements RunStore {
   }
 
   @Override
-  public synchronized void release(RunId runId, String owner) {
-    Entry entry = runs.get(runId);
-    if (entry != null && owner.equals(entry.owner())) {
+  public void release(RunId runId, String owner) {
+    synchronized (this) {
+      Entry entry = runs.get(runId);
+      if (entry == null || !owner.equals(entry.owner())) {
+        return;
+      }
       runs.put(runId, new Entry(entry.run(), null, null, entry.updatedAt()));
     }
+    listeners.forEach(listener -> listener.leaseReleased(runId)); // outside the lock
   }
 
   @Override

@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.exception.RunConflictException;
+import com.github.warmuuh.jabet.spi.RunEventListener;
 import com.github.warmuuh.jabet.spi.RunStatus;
 import com.github.warmuuh.jabet.spi.RunStore;
 import com.github.warmuuh.jabet.spi.StoredEvent;
@@ -260,6 +261,34 @@ public abstract class AbstractRunStoreTest {
       Thread.sleep(20);
     }
     assertThat(notified).contains(runId);
+  }
+
+  @Test
+  void notifiesListenersOfReleasedLeases() throws InterruptedException {
+    // given
+    create("pod-a", LATER);
+    List<RunId> released = new CopyOnWriteArrayList<>();
+    store.addEventListener(new RunEventListener() {
+      @Override
+      public void eventAppended(RunId run) {
+      }
+
+      @Override
+      public void leaseReleased(RunId run) {
+        released.add(run);
+      }
+    });
+
+    // when
+    store.release(runId, "pod-b"); // not the owner: no notification
+    store.release(runId, "pod-a");
+
+    // then
+    for (int i = 0; i < 250 && !released.contains(runId); i++) {
+      Thread.sleep(20);
+    }
+    Thread.sleep(100); // a wrong notification for pod-b's release would have arrived by now
+    assertThat(released).containsExactly(runId);
   }
 
   @Test

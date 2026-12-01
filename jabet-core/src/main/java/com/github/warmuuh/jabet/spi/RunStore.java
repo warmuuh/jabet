@@ -40,7 +40,10 @@ public interface RunStore extends AutoCloseable {
    */
   boolean tryAcquire(RunId runId, String owner, Instant now, Instant leaseUntil);
 
-  /** Gives up the lease so that another runtime can take the run over right away. */
+  /**
+   * Gives up the lease so that another runtime can take the run over right away, and notifies the
+   * listeners on all pods ({@link RunEventListener#leaseReleased}).
+   */
   void release(RunId runId, String owner);
 
   /** Active runs whose lease is free or expired at {@code now}. */

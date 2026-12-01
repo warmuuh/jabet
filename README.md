@@ -352,7 +352,8 @@ pod. Spring AI is an optional dependency: add `org.springframework.ai:spring-ai-
 
 With persistence, the runtime saves `TreeState` and blackboard to a `RunStore` after every tick
 and owns each run through a lease. If a pod dies, another one takes its runs over once the lease
-expires; on a graceful shutdown (`runtime.close()`) the leases are released right away.
+expires; on a graceful shutdown (`runtime.close()`) the leases are released and the other pods are
+notified, so one of them takes each run over right away.
 
 ```java
 JabetRuntime runtime = JabetRuntime.builder(services)

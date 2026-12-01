@@ -89,12 +89,24 @@ public final class JabetRuntime implements AutoCloseable {
       return resolveWork(treeName, nodeId);
     }
   };
-  private final RunEventListener eventListener = runId -> {
-    Run<?> run = runs.get(runId);
-    if (run != null) {
-      run.eventsArrived();
+  private final RunEventListener eventListener = new RunEventListener() {
+    @Override
+    public void eventAppended(RunId runId) {
+      Run<?> run = runs.get(runId);
+      if (run != null) {
+        run.eventsArrived();
+      }
+    }
+
+    @Override
+    public void leaseReleased(RunId runId) {
+      if (recoveryThread != null && !closed && !runs.containsKey(runId)) {
+        // off the notification thread; another pod may win the race, then tryAcquire fails
+        Thread.ofVirtual().name("jabet-takeover-" + runId).start(() -> recoverReleased(runId));
+      }
     }
   };
+  private volatile boolean closed;
   private final Thread recoveryThread;
 
   /** In-memory runtime without persistence. */
@@ -225,6 +237,7 @@ public final class JabetRuntime implements AutoCloseable {
    */
   @Override
   public void close() {
+    closed = true;
     if (recoveryThread != null) {
       recoveryThread.interrupt();
     }
@@ -256,6 +269,16 @@ public final class JabetRuntime implements AutoCloseable {
     }
     Thread.ofVirtual().name("jabet-run-" + run.id()).start(run::loop);
     return run;
+  }
+
+  private void recoverReleased(RunId runId) {
+    try {
+      if (!closed && !runs.containsKey(runId)) {
+        tryRecover(runId, services.clock().instant());
+      }
+    } catch (RuntimeException e) {
+      // the recovery poll will try again
+    }
   }
 
   private boolean tryRecover(RunId runId, Instant now) {
