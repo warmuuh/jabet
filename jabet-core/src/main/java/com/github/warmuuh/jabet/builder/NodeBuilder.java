@@ -4,6 +4,7 @@ import com.github.warmuuh.jabet.JabetServices;
 import com.github.warmuuh.jabet.core.JabetAction;
 import com.github.warmuuh.jabet.core.JabetAsyncAction;
 import com.github.warmuuh.jabet.core.Choice;
+import com.github.warmuuh.jabet.core.CorrelatedRequest;
 import com.github.warmuuh.jabet.core.JabetAbstractNode;
 import com.github.warmuuh.jabet.core.JabetAwaitEvent;
 import com.github.warmuuh.jabet.core.JabetChoose;
@@ -18,6 +19,7 @@ import com.github.warmuuh.jabet.core.JabetParallel;
 import com.github.warmuuh.jabet.core.JabetPollEvent;
 import com.github.warmuuh.jabet.core.JabetReactiveSelector;
 import com.github.warmuuh.jabet.core.JabetReactiveSequence;
+import com.github.warmuuh.jabet.core.JabetRequestReply;
 import com.github.warmuuh.jabet.core.JabetRepeat;
 import com.github.warmuuh.jabet.core.JabetRetry;
 import com.github.warmuuh.jabet.core.JabetSelector;
@@ -126,6 +128,21 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
   public <I, R> SELF asyncActionWithResult(Function<BB, I> input, Work<I, R> work,
       BiFunction<BB, R, TickResult> apply) {
     return add(new JabetAsyncAction<>(nextId(), services.taskExecutor(), input, work, apply));
+  }
+
+  /**
+   * Sends a request as a task and waits for the reply to exactly that request (see
+   * {@code JabetRequestReply}): {@code send} gets a {@link CorrelatedRequest} with a new correlation
+   * id and {@code input(blackboard)}, e.g. to post a question; the external system signals the reply
+   * event with that id, which {@code correlationOf} reads; {@code apply} decides the result. Replies
+   * to earlier requests of the node (e.g. a late answer after a timeout) are discarded. See
+   * {@code Human} for questions to humans.
+   */
+  public <I, E> SELF requestReply(Function<BB, I> input, Work<CorrelatedRequest<I>, ?> send,
+      Class<E> replyType, Function<? super E, String> correlationOf,
+      BiFunction<BB, ? super E, TickResult> apply) {
+    return add(new JabetRequestReply<>(nextId(), services.taskExecutor(), input, send, replyType,
+        correlationOf, apply));
   }
 
   /**

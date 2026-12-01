@@ -152,15 +152,14 @@ runtime.
 ## Example: a HITL approval end to end
 
 `Human.approval(channel, name, question, onResponse)` is not a node type of its own. Like all
-agentic primitives, it is a fragment built from core nodes:
+agentic primitives, it is a fragment built from a generic core node, `requestReply`, which sends a
+request as a task and waits for the reply to exactly that request:
 
 ```java
-sequence(seq -> seq
-    .once(send -> send
-        .asyncAction(question, text -> send(channel, name, kind, text), (bb, sent) -> { }))
-    .awaitEventWithResult(HumanResponse.class,
-        (bb, response) -> response.name().equals(name),
-        onResponse))
+requestReply(question,                                   // input: question text from the blackboard
+    request -> send(channel, name, kind, request),       // task: HumanChannel.send(HumanRequest)
+    HumanResponse.class, HumanResponse::requestId,       // reply type and its correlation id
+    onResponse)
   .kind("human-approval").label(name)
 ```
 
@@ -176,12 +175,12 @@ sequenceDiagram
   participant B as Pod B<br />(webhook handler)
   participant S as RunStore
 
-  T->>T: tick: asyncAction computes question text
-  T->>X: submit TaskRequest(runId, tree, nodeId, text)
-  T->>S: save state (AsyncMemory = taskId), RUNNING
-  X->>C: send(HumanRequest(runId, name, APPROVAL, text))<br />runId from TaskContext
+  T->>T: tick: requestReply computes question text<br />and a new request id
+  T->>X: submit TaskRequest(runId, tree, nodeId, CorrelatedRequest(id, text))
+  T->>S: save state (task, request id), RUNNING
+  X->>C: send(HumanRequest(runId, id, name, APPROVAL, text))<br />runId from TaskContext
   X-->>T: completion listener → wakeUp
-  T->>T: tick: once caches SUCCESS,<br />awaitEvent → RUNNING (inbox empty)
+  T->>T: tick: task done, waiting for the reply → RUNNING
   T->>S: save, sleep (renew lease every lease/3)
   C->>H: "Roll back deploy 42?"
   H->>C: clicks Approve
@@ -189,37 +188,39 @@ sequenceDiagram
   B->>S: signal → appendEvent(runId, HumanResponse) + NOTIFY
   S-->>T: eventAppended(runId) → eventsPending, wakeUp
   T->>S: pendingEvents(runId)
-  T->>T: inbox ← HumanResponse<br />tick: awaitEvent takes it, onResponse → SUCCESS
+  T->>T: inbox ← HumanResponse<br />tick: requestReply takes the one with its id, onResponse → SUCCESS
   T->>S: save(state, consumedEventIds = [id]) in one tx
 ```
 
 Step by step:
 
-1. **Asking.** On the first tick, the `asyncAction`'s input function builds the question text from
-   the blackboard (ticking thread) and submits a task. The task input is only the text, so the
-   task can run on any pod.
+1. **Asking.** On the first tick, `requestReply` builds the question text from the blackboard
+   (ticking thread), creates a request id (`<nodeId>#<uuid>`) and submits a task with both
+   (`CorrelatedRequest`). The id is in the node's memory and the task input, so the task can run on
+   any pod, and running it twice sends the same id.
 2. **Sending.** The task's work calls `HumanChannel.send` with a `HumanRequest` that contains the
    run id. The work has no blackboard; it reads the run id from `TaskContext.current()`, which the
    executor binds with `TaskContext.callWithin` (a `ScopedValue`). Tasks run at least once, so
    channels must tolerate duplicate requests.
-3. **Not asking twice.** When the task has finished, `once` caches `SUCCESS`. Ticks after that,
-   including reactive re-ticks from the guard above, skip the send. The `once` memory is part of
+3. **Not asking twice.** While the node is active, its memory holds the request id, so later ticks,
+   including reactive re-ticks from the guard above, don't send again. The memory is part of
    `TreeState`, so a restarted or moved run doesn't ask again either.
-4. **Waiting.** `awaitEvent` returns `RUNNING`. The run goes idle and wakes only for idle checks,
+4. **Waiting.** `requestReply` returns `RUNNING`. The run goes idle and wakes only for idle checks,
    lease renewals and the `timeout` deadline (`requestWakeUpAt`). The whole wait is data in the
    saved state, so it survives pod restarts and moves between pods with the run.
 5. **Answering.** The channel's integration calls `runtime.signal(request.runId(),
-   HumanResponse.approve(request.name(), user))`, on any pod.
-6. **Correlation.** The event reaches the owner as described above. `awaitEventWithResult` only
-   takes a `HumanResponse` whose `name` equals the question's name. Events belong to one run, so
-   the name only has to be unique within the run.
+   HumanResponse.approve(request, user))`, on any pod. It has to keep the request id with the
+   question, e.g. in the value of a Slack button.
+6. **Correlation.** The event reaches the owner as described above. `requestReply` only takes the
+   `HumanResponse` whose `requestId` is the one it sent. Replies to earlier requests of the same
+   node (same id prefix) are discarded from the inbox; other replies stay for other nodes.
 7. **Result.** `onResponse` writes e.g. `confirmedBy` to the blackboard. The fragment succeeds if
    the answer is an approval and fails if it is a rejection. A `retry` around it starts a new
-   attempt, and since a new loop iteration resets the subtree, also the `once`: the question is
-   asked again.
-8. **Timeout.** If nobody answers in 4 h, `timeout` cancels the subtree and fails. The waiting
-   `awaitEvent` has nothing to cancel. A late answer is still accepted by `signal` (the run is
-   still active) and lands in the inbox.
+   attempt, and since a new loop iteration resets the subtree, the question is asked again, with a
+   new request id.
+8. **Timeout.** If nobody answers in 4 h, `timeout` cancels the subtree and fails. A late answer is
+   still accepted by `signal` (the run is still active) and lands in the inbox, but it carries the
+   old request id: no later question takes it, and the node's next activation discards it.
 
 ## Guards: reacting to events while something else runs
 
@@ -248,11 +249,9 @@ would only notice the change at the next idle wake-up.
 
 These follow directly from the design. Keep them in mind when you build trees with events:
 
-- **Correlation is by name only.** A `HumanResponse` matches by its `name` and has no attempt or
-  request id. A late answer to a timed-out attempt, or a second click on "Approve", stays in the
-  inbox, and the next `awaitEvent` with the same name takes it, e.g. the next attempt inside a
-  `retry`, possibly before the new question has reached anyone. Use distinct names per attempt if
-  that matters.
+- **A lost tick asks again.** If the owner crashes after sending a question but before saving, the
+  new owner asks again with a new request id (and cancels the old task if it hasn't run yet). An
+  answer to the first message is then ignored as stale; the human has to answer the second one.
 - **`pollEvent` takes everything that matches.** Every event it drains is gone, even if `apply`
   returned `FAILURE`. Without a match predicate that is every event of its type, so a guard that
   polls a type drains the events an `awaitEvent` elsewhere waits for (the guard runs first). Give

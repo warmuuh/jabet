@@ -23,14 +23,14 @@ public final class InMemoryHumanChannel implements HumanChannel {
   }
 
   public boolean approve(JabetRuntime runtime, HumanRequest request, String responder) {
-    return runtime.signal(request.runId(), HumanResponse.approve(request.name(), responder));
+    return runtime.signal(request.runId(), HumanResponse.approve(request, responder));
   }
 
   public boolean reject(JabetRuntime runtime, HumanRequest request, String responder, String reason) {
-    return runtime.signal(request.runId(), HumanResponse.reject(request.name(), responder, reason));
+    return runtime.signal(request.runId(), HumanResponse.reject(request, responder, reason));
   }
 
   public boolean answer(JabetRuntime runtime, HumanRequest request, String answer, String responder) {
-    return runtime.signal(request.runId(), HumanResponse.answer(request.name(), answer, responder));
+    return runtime.signal(request.runId(), HumanResponse.answer(request, answer, responder));
   }
 }

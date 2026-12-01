@@ -92,7 +92,7 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   validates the definition (missing or extra nodes, empty composites, invalid counts).
 - `core/` – engine: `JabetNode` (contract), `JabetAbstractNode` (holds `NodeId` + initial memory and
   `getMemory`/`setMemory`/`resetMemory` helpers), `TreeState`, `NodeMemory`, `TickResult`, and the
-  node implementations: leaves `JabetAction`, `JabetCondition`, `JabetAsyncAction`; composites
+  node implementations: leaves `JabetAction`, `JabetCondition`, `JabetAsyncAction`, `JabetRequestReply`; composites
   `JabetSequence`, `JabetSelector`, `JabetParallel`, `JabetReactiveSequence`, `JabetReactiveSelector`,
   `JabetChoose` (decision as a task, input `Choice`, result mapped to the index by `apply`); decorators (sealed base `JabetDecorator`) `JabetInverter`, `JabetForceSuccess`,
   `JabetForceFailure`, `JabetOnce`, `JabetRetry`, `JabetRepeat`, `JabetTimeout`, `JabetCooldown`.
@@ -220,10 +220,11 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   SPIs (`LlmClient`, `HumanChannel`) live in `com.github.warmuuh.jabet.agentic`; the Spring AI
   adapter in the `springai` sub-package with Spring AI as an *optional* dependency. Only an
   in-memory `HumanChannel` for now, no Slack adapter.
-- **HITL correlation:** a question is identified by its `name` within the run (events are per run).
-  The request is sent with `once(asyncAction(...))`, which gets the run id from `TaskContext`, and
-  the answer is awaited with `awaitEventWithResult` matching the name. Inside `retry`, every attempt
-  asks again (the loop resets the `once`).
+- **HITL correlation:** every question gets a request id. `Human.*` uses the generic core node
+  `requestReply` (`JabetRequestReply`): it creates a correlation id `<nodeId>#<uuid>` on the ticking
+  thread, keeps it in its memory, sends it with the request as a task (`CorrelatedRequest`; the run
+  id comes from `TaskContext`) and only takes the reply with that id. Replies to earlier requests of
+  the node (same prefix) are discarded. Inside `retry`, every attempt asks again with a new id.
 - **LLM prompts and results are task values:** `LlmPrompt` is the task input, so everything a call
   needs must be in it (it may run on another pod).
 

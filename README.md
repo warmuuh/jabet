@@ -185,6 +185,7 @@ JabetNode<Incident, ?> tree = Jabet.<Incident>tree(root -> root
 | `repeat(n, ...)` | runs the child `n` times; fails as soon as the child fails |
 | `asyncActionWithResult(input, work, apply)` | like `asyncAction`, but `apply` returns `SUCCESS` or `FAILURE` |
 | `awaitEvent(type, [match,] apply)` | `RUNNING` until a matching event is signalled to the run; then applies it and succeeds |
+| `requestReply(input, send, replyType, correlationOf, apply)` | sends a request with a new correlation id as a task, then `RUNNING` until the reply with that id arrives; `apply` decides the result; replies to its earlier requests are discarded |
 | `choose(situation, decide, ...)` | decides as a task which one child to run (e.g. by an LLM), then runs only that child |
 | `pollEvent(type[, matches], apply)` | non-blocking: applies all (matching) events of `type` in the inbox; `SUCCESS` if one of them returned `SUCCESS`, else `FAILURE`; others stay |
 | `subtree(fragment)` | adds a reusable fragment (e.g. from `jabet-agentic`) at this position |
@@ -348,8 +349,9 @@ still completes.
 
 LLM calls run as async tasks, so reactive guards can cancel them and a distributed executor can run
 them on any pod. `Human.*` sends the question through the `HumanChannel`; the channel's integration
-answers with `runtime.signal(request.runId(), HumanResponse.approve(request.name(), user))`, on any
-pod. Spring AI is an optional dependency: add `org.springframework.ai:spring-ai-client-chat` to use
+answers with `runtime.signal(request.runId(), HumanResponse.approve(request, user))`, on any
+pod. The response carries the request's id, so a late answer or a second click on an earlier
+question (e.g. after a `timeout`, or in the previous `retry` attempt) is ignored. Spring AI is an optional dependency: add `org.springframework.ai:spring-ai-client-chat` to use
 `SpringAiLlmClient`, or implement `LlmClient` yourself.
 
 ### Persistence and several pods

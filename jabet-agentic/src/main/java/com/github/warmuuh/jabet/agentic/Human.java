@@ -1,6 +1,7 @@
 package com.github.warmuuh.jabet.agentic;
 
 import com.github.warmuuh.jabet.builder.SingleNodeBuilder;
+import com.github.warmuuh.jabet.core.CorrelatedRequest;
 import com.github.warmuuh.jabet.core.TickResult;
 import com.github.warmuuh.jabet.exception.JabetExecutionException;
 import com.github.warmuuh.jabet.spi.TaskContext;
@@ -21,9 +22,10 @@ import java.util.function.Function;
  *
  * The fragment's node has kind {@code human-approval} / {@code human-input} and the question's name
  * as label. Each fragment sends the question once through the {@link HumanChannel} (as a task, so a slow
- * channel doesn't block the tick) and then waits for the {@link HumanResponse} with the same name.
- * The wait survives restarts and moves between pods with the run. Inside a {@code retry}, every
- * attempt asks again.
+ * channel doesn't block the tick) and then waits for the {@link HumanResponse} to that request
+ * ({@code requestReply}, matched by {@link HumanRequest#requestId()}). The wait survives restarts
+ * and moves between pods with the run. Inside a {@code retry}, every attempt asks again with a new
+ * request id, so a late answer or a second click on an earlier question is ignored.
  */
 public final class Human {
 
@@ -55,20 +57,17 @@ public final class Human {
       String nodeKind, HumanRequest.Kind kind, Function<BB, String> question,
       BiFunction<BB, HumanResponse, TickResult> onResponse) {
     return fragment -> fragment
-        .sequence(seq -> seq
-            .once(send -> send
-                .asyncAction(question, text -> send(channel, name, kind, text), (bb, sent) -> { }))
-            .awaitEventWithResult(HumanResponse.class,
-                (bb, response) -> response.name().equals(name),
-                onResponse))
+        .requestReply(question, request -> send(channel, name, kind, request),
+            HumanResponse.class, HumanResponse::requestId, onResponse)
         .kind(nodeKind)
         .label(name);
   }
 
-  private static String send(HumanChannel channel, String name, HumanRequest.Kind kind, String question) {
+  private static String send(HumanChannel channel, String name, HumanRequest.Kind kind,
+      CorrelatedRequest<String> request) {
     TaskContext task = TaskContext.current()
         .orElseThrow(() -> new JabetExecutionException("human request " + name + " outside of a task"));
-    channel.send(new HumanRequest(task.runId(), name, kind, question));
-    return name;
+    channel.send(new HumanRequest(task.runId(), request.correlationId(), name, kind, request.payload()));
+    return request.correlationId();
   }
 }

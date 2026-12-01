@@ -50,8 +50,9 @@ class HumanTest {
     channel.approve(runtime, request, "alice");
 
     // then
-    assertThat(request).isEqualTo(new HumanRequest(run.id(), "apply-fix", Kind.APPROVAL,
-        "Apply fix: roll back deploy 42?"));
+    assertThat(request).isEqualTo(new HumanRequest(run.id(), request.requestId(), "apply-fix",
+        Kind.APPROVAL, "Apply fix: roll back deploy 42?"));
+    assertThat(request.requestId()).isNotBlank();
     assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
     assertThat(incident.log).containsExactly("decided by alice");
   }
@@ -112,7 +113,7 @@ class HumanTest {
     HumanRequest request = awaitRequest(1);
 
     // when
-    runtime.signal(run.id(), HumanResponse.approve("other-question", "mallory"));
+    runtime.signal(run.id(), new HumanResponse("other-request", true, null, "mallory"));
     Thread.sleep(50);
     boolean doneAfterWrongAnswer = run.result().isDone();
     channel.reject(runtime, request, "alice", "no");
@@ -120,6 +121,30 @@ class HumanTest {
     // then
     assertThat(doneAfterWrongAnswer).isFalse();
     assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.FAILURE);
+  }
+
+  @Test
+  void ignoresLateAnswerToAnEarlierAttempt() throws Exception {
+    // given: the first attempt times out unanswered, the second asks again
+    JabetRun<Incident> run = start(Jabet.tree(services, root -> root
+        .retry(2, attempt -> attempt
+            .timeout(Duration.ofSeconds(1), wait -> wait
+                .subtree(Human.approval(channel, "apply-fix", bb -> "Apply?",
+                    (bb, response) -> bb.log.add("decided by " + response.responder())))))));
+    HumanRequest first = awaitRequest(1);
+    HumanRequest second = awaitRequest(2);
+
+    // when: the answer to the first question arrives late, then the second one is rejected
+    channel.approve(runtime, first, "bob");
+    Thread.sleep(50);
+    boolean doneAfterLateAnswer = run.result().isDone();
+    channel.reject(runtime, second, "alice", "no");
+
+    // then
+    assertThat(first.requestId()).isNotEqualTo(second.requestId());
+    assertThat(doneAfterLateAnswer).isFalse();
+    assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.FAILURE);
+    assertThat(incident.log).containsExactly("decided by alice");
   }
 
   @Test

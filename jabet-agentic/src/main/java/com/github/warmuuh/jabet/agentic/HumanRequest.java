@@ -6,9 +6,12 @@ import com.github.warmuuh.jabet.core.RunId;
  * A question to a human.
  *
  * @param runId the run to signal the {@link HumanResponse} to
- * @param name identifies the question within the run; the response must carry the same name
+ * @param requestId identifies this request; the response must carry it (create it with
+ *     {@link HumanResponse#approve} etc.). Asking the same question again (e.g. in the next
+ *     {@code retry} attempt) creates a new id, so a late answer to the old one is ignored.
+ * @param name the question's name in the tree, e.g. for display or logs
  */
-public record HumanRequest(RunId runId, String name, Kind kind, String question) {
+public record HumanRequest(RunId runId, String requestId, String name, Kind kind, String question) {
 
   public enum Kind {
     /** Yes or no; see {@link HumanResponse#approved()}. */

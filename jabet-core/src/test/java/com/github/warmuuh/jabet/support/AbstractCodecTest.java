@@ -9,6 +9,8 @@ import com.github.warmuuh.jabet.core.JabetOnce.OnceMemory;
 import com.github.warmuuh.jabet.core.JabetParallel.ParallelMemory;
 import com.github.warmuuh.jabet.core.JabetReactiveSelector.ReactiveSelectorMemory;
 import com.github.warmuuh.jabet.core.JabetReactiveSequence.ReactiveSequenceMemory;
+import com.github.warmuuh.jabet.core.JabetRequestReply.RequestReplyMemory;
+import com.github.warmuuh.jabet.core.CorrelatedRequest;
 import com.github.warmuuh.jabet.core.JabetRepeat.RepeatMemory;
 import com.github.warmuuh.jabet.core.JabetRetry.RetryMemory;
 import com.github.warmuuh.jabet.core.JabetSelector.SelectorMemory;
@@ -55,7 +57,9 @@ public abstract class AbstractCodecTest {
         Map.entry(new NodeId("root/9"), new AsyncMemory(new TaskId("task-1"))),
         Map.entry(new NodeId("root/10"), new CustomMemory("cursor-42", 3)),
         Map.entry(new NodeId("root/11"), new ChooseMemory(new TaskId("task-2"), null)),
-        Map.entry(new NodeId("root/12"), new ChooseMemory(null, 1)));
+        Map.entry(new NodeId("root/12"), new ChooseMemory(null, 1)),
+        Map.entry(new NodeId("root/13"), new RequestReplyMemory(new TaskId("task-3"), "root/13#a")),
+        Map.entry(new NodeId("root/14"), new RequestReplyMemory(null, "root/14#b")));
     TreeState state = TreeState.restore(RunId.random(), "investigation", memory);
 
     // when
@@ -143,6 +147,8 @@ public abstract class AbstractCodecTest {
     assertThat(codec.decodeValue(codec.encodeValue(null))).isNull();
     Choice choice = new Choice("error spike", List.of("check deploys", "check database"));
     assertThat(codec.decodeValue(codec.encodeValue(choice))).isEqualTo(choice);
+    CorrelatedRequest<Hypothesis> request = new CorrelatedRequest<>("root/1#x", hypothesis);
+    assertThat(codec.decodeValue(codec.encodeValue(request))).isEqualTo(request);
   }
 
   @Test
