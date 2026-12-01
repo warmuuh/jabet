@@ -5,15 +5,19 @@ import com.github.warmuuh.jabet.agentic.Verdict;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Blackboard of one incident investigation. Only the run's thread touches it. */
+/**
+ * Blackboard of one incident investigation. Only the run's thread touches it. With persistence it
+ * is stored as JSON, so fields are not final: Jackson fills them on decoding (it silently skips final
+ * fields without setter).
+ */
 public class Investigation {
 
   private String incidentId;
   private Incident incident;
-  private final List<ChatMessage> chat = new ArrayList<>();
+  private List<ChatMessage> chat = new ArrayList<>();
   private Hypothesis hypothesis;
-  private final List<Evidence> evidence = new ArrayList<>();
-  private final List<String> disproven = new ArrayList<>();
+  private List<Evidence> evidence = new ArrayList<>();
+  private List<String> disproven = new ArrayList<>();
   private Hypothesis rootCause;
   private String confirmedBy;
   private boolean aborted;
@@ -45,8 +49,8 @@ public class Investigation {
     return chat;
   }
 
-  public void addChatHistory(List<ChatMessage> messages) {
-    chat.addAll(messages);
+  public void addChatHistory(ChatHistory history) {
+    chat.addAll(history.messages());
   }
 
   public Hypothesis getHypothesis() {

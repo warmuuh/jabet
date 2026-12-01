@@ -32,10 +32,17 @@ source ~/.sdkman/bin/sdkman-init.sh && sdk use java 25-tem && mvn test
 
 - Dependencies resolve through the corporate Artifactory mirror, which needs a VPN connection
   (otherwise 403). Without the VPN, `mvn -o test` still works if everything is in `~/.m2`.
-- `jabet-postgres` tests need Docker (Testcontainers). Build a single module with
+- `jabet-postgres` and `jabet-examples` tests need Docker (Testcontainers). Build a single module with
   `mvn test -pl jabet-core` (add `-am` to include the modules it depends on).
 - Lombok is used (`@Getter`, `@RequiredArgsConstructor`, `@StandardException`) and is wired as an
   annotation processor in `maven-compiler-plugin`.
+
+## Architecture docs
+
+`docs/` holds deeper architectural documentation (the README is the usage guide):
+`docs/event-handling.md` (signal → store → inbox → `awaitEvent`/`pollEvent`, exactly-once, HITL).
+`docs/runtime-and-distribution.md` (run loop, wake-ups, leases, takeover, task execution, NOTIFY channels).
+Keep these in sync when changing the described mechanisms.
 
 ## Layout
 
@@ -61,6 +68,11 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   which runs the whole scenario with fakes (real runtime, scripted LLM, `InMemoryHumanChannel`).
   The fakes (`demo/DemoTools`, `demo/ScriptedIncidentLlm`) live in main code so that
   `demo/IncidentInvestigationDemo` (`mvn -q -pl jabet-examples exec:java`) can use them too.
+  `multipod/` runs the same agent on two pods sharing a Postgres container: `IncidentPod` (runtime +
+  `PostgresTaskExecutor` + store, short lease), `DemoDatabase` (Testcontainers, main scope),
+  `MultiPodDemo` (`-Dexec.mainClass=...multipod.MultiPodDemo`) and `MultiPodIncidentTest` (pod A
+  shuts down while waiting for the human, pod B takes over). This is where codec problems of the
+  agent show up: blackboard fields must not be final (Jackson 3 skips them silently).
 
 `jabet-core/src/main/java/com/github/warmuuh/jabet/`
 

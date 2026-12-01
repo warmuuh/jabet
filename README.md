@@ -166,6 +166,8 @@ Events wait in the run's inbox (part of `TreeState`) until an `awaitEvent` takes
 that arrives early is not lost. With persistence, `signal` stores the event in the `RunStore` and the
 owning pod picks it up; it is removed in the same transaction that saves the state containing it.
 Use `signal` for anything that must work across pods; `run.update(...)` only reaches local runs.
+See [docs/event-handling.md](docs/event-handling.md) for how events travel to the run and why
+each is processed exactly once.
 
 Work functions can find out which run they work for through `TaskContext.current()`, e.g. to tell an
 external system where to send its answer.
@@ -247,9 +249,13 @@ Tasks go into the `jabet_task` table and are run by workers on any pod that know
 keep their claim alive with heartbeats; if a pod dies, its tasks are run again elsewhere (at least
 once, so make task work idempotent). `LISTEN/NOTIFY` wakes the run's owner when a task finishes on
 another pod.
+See [docs/runtime-and-distribution.md](docs/runtime-and-distribution.md) for ownership, leases,
+wake-ups, takeover and how pods communicate.
 
 Task values are encoded with their class name; generic type arguments are lost, so use records or
-simple types as task inputs and results (not `List<MyRecord>`). Every pod must register the same
+simple types as task inputs and results (not `List<MyRecord>`).
+The blackboard is stored as plain JSON: give its fields setters or make them non-final, as Jackson
+does not fill final fields and does not complain about it. Every pod must register the same
 trees under the same names. Async tasks are described by data
 (run, tree name, node ID, input), so a distributed executor can run them on any pod: the worker
 finds the work function in its own copy of the tree. Task inputs, results and the blackboard must
@@ -324,7 +330,25 @@ state of the whole tree so the next tick starts fresh.
 - **Unconsumed events** stay in the run's inbox until the run ends; consider expiry
 - **Observability:** trace ticks and node results, live view of a run's tree (building on
   `JabetTrees.render`)
+- **Codec:** fail (or warn) when a blackboard property can't be restored, instead of silently
+  dropping it (today: Jackson skips final fields without setter)
 - **Real-model demo:** run the example against Spring AI with a configured provider
+- **HITL correlation:** answers match questions by name only, so a late answer (after a timeout)
+  or a duplicate click can answer the next same-named question, e.g. the next attempt in a
+  `retry`; consider a per-attempt request id
+- **`pollEvent` consumes all events of its type,** also those `apply` rejects; consider a match
+  predicate so a guard and an `awaitEvent` can share an event type
+- **Idle cost of waiting runs:** every waiting run ticks each idle interval (about one query per
+  second with Postgres) and stays loaded on its owner; consider unloading long waits and resuming
+  them only on a notification or deadline
+- **Orphaned tasks:** a tick lost before its save (crash, stalled owner) is repeated and submits
+  its tasks again under new ids; the old tasks still run but are never polled
+- **Handover latency:** released leases are only found by the recovery poll (up to half a lease);
+  consider a notification on release
+- **Pod clock skew:** leases use the pods' clocks (task claims use database time); consider
+  database time for leases as well
+- **Cross-pod run results:** `run.result()` is pod-local and nothing is notified when a run
+  finishes; consider an API to await a run's result from any pod
 
 ## Example: incident investigation
 
@@ -362,6 +386,40 @@ mvn -q -pl jabet-examples exec:java -Dexec.args=false-alarm  # aborted by a chat
 `new SpringAiLlmClient(chatClient)` instead of the `ScriptedIncidentLlm`, and signal new chat
 messages with `runtime.signal(runId, new ChatMessage(author, text))`.
 
+### On two pods
+
+`MultiPodDemo` runs the same agent on two pods (`IncidentPod`: a `JabetRuntime` with a
+`PostgresTaskExecutor` each) sharing a Postgres database, started with Testcontainers (needs
+Docker). pod-a starts the run and the workers of both pods pick up its tasks; while the run waits for
+the human, pod-a shuts down (rolling deployment), pod-b takes the run over from the database, the
+approval arrives on pod-b, and pod-b posts the result. The question is not asked again: the run's
+state moved with it.
+
+```bash
+mvn -q -pl jabet-examples exec:java \
+  -Dexec.mainClass=com.github.warmuuh.jabet.examples.incident.multipod.MultiPodDemo
+```
+
+```
+pod-a started run 567a7f3f-...
+[pod-a] Grafana: loaded incident INC-7
+[pod-b] Chat: read history of #inc-7
+[pod-b] LLM proposes: checkout-db is overloaded
+[pod-b] Grafana: checkout-db CPU at 35%, connections normal
+[pod-a] Honeycomb: p99 of /checkout at 2.3s
+...
+Human asked: Root cause of Checkout error rate above 5%: deploy abc123 ... Confirm?
+pod-a shuts down (rolling deployment), the run waits in the database
+pod-b took over run 567a7f3f-...
+Human: alice approves, the answer arrives on pod-b
+[pod-b] Chat: posted to #inc-7: Root cause: deploy abc123 ... (confirmed by alice)
+Run finished on pod-b with SUCCESS
+```
+
+`MultiPodIncidentTest` checks the same. On several pods everything the run holds goes through the
+codec: task results like the channel history are records (`ChatHistory`, not `List<ChatMessage>`),
+and the blackboard's fields are not final, since Jackson silently skips final fields without setter.
+
 ## Limitations
 
 - The JSON codec loses generic type arguments of task values; use records or simple types.
@@ -378,11 +436,12 @@ messages with `runtime.signal(runId, new ChatMessage(author, text))`.
 | `jabet-jackson` | `JacksonCodec` (JSON) | Jackson 3 |
 | `jabet-postgres` | `PostgresRunStore`, `PostgresTaskExecutor`, schema | PostgreSQL JDBC driver |
 | `jabet-agentic` | LLM and human-in-the-loop fragments, `InMemoryHumanChannel`, `SpringAiLlmClient` | Spring AI (optional) |
-| `jabet-examples` | example agents (not published) | `jabet-agentic` |
+| `jabet-examples` | example agents (not published) | `jabet-agentic`, `jabet-postgres`, `jabet-jackson`, Testcontainers |
 
 ## Build
 
-Requires Java 25 and Maven; the `jabet-postgres` tests need Docker (Testcontainers).
+Requires Java 25 and Maven; the `jabet-postgres` and `jabet-examples` tests need Docker
+(Testcontainers).
 
 ```bash
 mvn install                  # all modules

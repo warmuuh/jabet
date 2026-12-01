@@ -59,7 +59,8 @@ public final class IncidentInvestigationAgent {
             .sequence(investigate -> investigate
                 .asyncAction(Investigation::getIncidentId, tools.grafana()::incident,
                     Investigation::setIncident).label("load incident")
-                .asyncAction(Investigation::channelId, tools.chat()::history,
+                .asyncAction(Investigation::channelId,
+                    channelId -> new ChatHistory(tools.chat().history(channelId)),
                     Investigation::addChatHistory).label("read incident channel")
                 .retry(MAX_HYPOTHESES, attempt -> attempt
                     .sequence(cycle -> cycle

@@ -13,10 +13,28 @@
     <artifactId>jabet-examples</artifactId>
     <description>Example agents built with jabet; not meant to be published.</description>
 
+    <properties>
+        <!-- default demo; override with -Dexec.mainClass=... -->
+        <exec.mainClass>com.github.warmuuh.jabet.examples.incident.demo.IncidentInvestigationDemo</exec.mainClass>
+    </properties>
+
     <dependencies>
         <dependency>
             <groupId>com.github.warmuuh</groupId>
             <artifactId>jabet-agentic</artifactId>
+        </dependency>
+        <!-- multi-pod example: pods share a Postgres database, started with Testcontainers -->
+        <dependency>
+            <groupId>com.github.warmuuh</groupId>
+            <artifactId>jabet-postgres</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.github.warmuuh</groupId>
+            <artifactId>jabet-jackson</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>testcontainers-postgresql</artifactId>
         </dependency>
     </dependencies>
 
@@ -27,7 +45,8 @@
                 <artifactId>exec-maven-plugin</artifactId>
                 <version>3.5.1</version>
                 <configuration>
-                    <mainClass>com.github.warmuuh.jabet.examples.incident.demo.IncidentInvestigationDemo</mainClass>
+                    <!-- don't interrupt Testcontainers' reaper thread after main() returns -->
+                    <cleanupDaemonThreads>false</cleanupDaemonThreads>
                 </configuration>
             </plugin>
         </plugins>
