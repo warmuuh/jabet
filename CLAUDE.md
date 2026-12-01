@@ -56,6 +56,9 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   2.x, an `optional` dependency: never use Spring AI types outside the `springai` package.
   Fragments set a `kind` (and `Human.*` a label = question name). Tools for `Llm.agent` are passed
   to `LlmClient.withTools(...)`; for Spring AI they are objects with `@Tool` methods.
+- `jabet-examples` – `examples/incident/IncidentInvestigationAgent`, the reference scenario of the
+  project (see README). When an API change affects how agents are written, update it and its test,
+  which runs the whole scenario with fakes (real runtime, scripted LLM, `InMemoryHumanChannel`).
 
 `jabet-core/src/main/java/com/github/warmuuh/jabet/`
 

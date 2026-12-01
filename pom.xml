@@ -14,6 +14,7 @@
         <module>jabet-jackson</module>
         <module>jabet-postgres</module>
         <module>jabet-agentic</module>
+        <module>jabet-examples</module>
     </modules>
 
     <properties>
@@ -44,6 +45,11 @@
             <dependency>
                 <groupId>com.github.warmuuh</groupId>
                 <artifactId>jabet-jackson</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.github.warmuuh</groupId>
+                <artifactId>jabet-agentic</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
