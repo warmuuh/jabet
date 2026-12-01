@@ -6,10 +6,9 @@ import com.github.warmuuh.jabet.agentic.Human;
 import com.github.warmuuh.jabet.agentic.HumanChannel;
 import com.github.warmuuh.jabet.agentic.Llm;
 import com.github.warmuuh.jabet.agentic.LlmClient;
-import com.github.warmuuh.jabet.builder.SingleNodeBuilder;
+import com.github.warmuuh.jabet.builder.Fragment;
 import com.github.warmuuh.jabet.core.JabetNode;
 import com.github.warmuuh.jabet.core.ParallelPolicy;
-import java.util.function.Consumer;
 
 /**
  * Writes a book: research the topic, outline it, then research and write all chapters in parallel
@@ -45,49 +44,49 @@ public final class BookWriterAgent {
    * @param researchTools tools the researcher may call (e.g. a web search with Spring AI
    *     {@code @Tool} methods); may be empty
    */
-  public static JabetNode<BookProject, ?> tree(JabetServices services, LlmClient llm,
+  public static JabetNode<BookProject, ?> tree(JabetServices services, LlmClient client,
       Object[] researchTools, HumanChannel humans, BookPublisher publisher) {
+    Llm<BookProject> llm = Llm.using(client);
+    Llm<BookProject> researcher = llm.withTools(researchTools);
     return Jabet.<BookProject>tree(services, root -> root
         .sequence(book -> book
-            .selector(request -> request
-                .condition(BookProject::hasRequest).label("request given")
+            .selector("book request", request -> request
+                .condition("request given", BookProject::hasRequest)
                 .sequence(ask -> ask
                     .subtree(Human.input(humans, BOOK_REQUEST, bb -> BookPrompts.REQUEST_QUESTION,
                         BookProject::setRequestText))
-                    .subtree(Llm.call(llm, BookPrompts::parseRequest, BookRequest.class,
-                        BookProject::setRequest)).label("parse request")))
-            .label("book request")
-            .subtree(Llm.agent(llm, researchTools, BookPrompts::researchTopic, ResearchReport.class,
-                BookProject::setResearch)).label("research topic")
-            .retry(OUTLINE_ATTEMPTS, attempt -> attempt
+                    .subtree("parse request",
+                        llm.call(BookPrompts::parseRequest).thenApply(BookProject::setRequest))))
+            .subtree("research topic",
+                researcher.call(BookPrompts::researchTopic).thenApply(BookProject::setResearch))
+            .retry("create outline", OUTLINE_ATTEMPTS, attempt -> attempt
                 .sequence(outline -> outline
-                    .subtree(Llm.call(llm, bb -> BookPrompts.createOutline(bb, MAX_CHAPTERS),
-                        BookOutline.class, BookProject::setOutline)).label("propose outline")
-                    .condition(bb -> bb.chapterCount() >= 1 && bb.chapterCount() <= MAX_CHAPTERS)
-                    .label("1 to " + MAX_CHAPTERS + " chapters")))
-            .label("create outline")
-            .parallel(ParallelPolicy.REQUIRE_ALL, chapters -> {
+                    .subtree("propose outline", llm
+                        .call(bb -> BookPrompts.createOutline(bb, MAX_CHAPTERS))
+                        .thenApply(BookProject::setOutline))
+                    .condition("1 to " + MAX_CHAPTERS + " chapters",
+                        bb -> bb.chapterCount() >= 1 && bb.chapterCount() <= MAX_CHAPTERS)))
+            .parallel("write chapters", ParallelPolicy.REQUIRE_ALL, chapters -> {
               for (int index = 0; index < MAX_CHAPTERS; index++) {
-                chapters.subtree(chapter(llm, researchTools, index)).label("chapter " + (index + 1));
+                chapters.subtree("chapter " + (index + 1), chapter(llm, researcher, index));
               }
             })
-            .label("write chapters")
-            .asyncAction(BookProject::book, publisher::publish, BookProject::setPublishedTo)
-            .label("publish book")));
+            .asyncAction("publish book", BookProject::book, publisher::publish,
+                BookProject::setPublishedTo)));
   }
 
   /** Researches and writes the chapter at {@code index}, or succeeds if the outline is shorter. */
-  private static Consumer<SingleNodeBuilder<BookProject>> chapter(LlmClient llm,
-      Object[] researchTools, int index) {
+  private static Fragment<BookProject> chapter(Llm<BookProject> llm, Llm<BookProject> researcher,
+      int index) {
     return slot -> slot
         .selector(chapter -> chapter
-            .condition(bb -> index >= bb.chapterCount()).label("not in outline")
+            .condition("not in outline", bb -> index >= bb.chapterCount())
             .sequence(write -> write
-                .subtree(Llm.agent(llm, researchTools, bb -> BookPrompts.researchChapter(bb, index),
-                    ResearchReport.class, (bb, report) -> bb.setChapterResearch(index, report)))
-                .label("research chapter")
-                .subtree(Llm.call(llm, bb -> BookPrompts.writeChapter(bb, index), Chapter.class,
-                    (bb, written) -> bb.setChapter(index, written)))
-                .label("write chapter")));
+                .subtree("research chapter", researcher
+                    .call(bb -> BookPrompts.researchChapter(bb, index))
+                    .thenApply((bb, report) -> bb.setChapterResearch(index, report)))
+                .subtree("write chapter", llm
+                    .call(bb -> BookPrompts.writeChapter(bb, index))
+                    .thenApply((bb, written) -> bb.setChapter(index, written)))));
   }
 }

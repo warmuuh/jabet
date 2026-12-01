@@ -156,11 +156,12 @@ agentic primitives, it is a fragment built from a generic core node, `requestRep
 request as a task and waits for the reply to exactly that request:
 
 ```java
-requestReply(question,                                   // input: question text from the blackboard
+requestReply(name,                                       // label: the question's name
+    question,                                            // input: question text from the blackboard
     request -> send(channel, name, kind, request),       // task: HumanChannel.send(HumanRequest)
     HumanResponse.class, HumanResponse::requestId,       // reply type and its correlation id
     onResponse)
-  .kind("human-approval").label(name)
+  .kind("human-approval")
 ```
 
 In the incident example it is wrapped in `timeout(4h, ...)`:

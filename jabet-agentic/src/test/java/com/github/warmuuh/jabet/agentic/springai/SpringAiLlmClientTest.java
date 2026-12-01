@@ -114,7 +114,7 @@ class SpringAiLlmClientTest {
     SpringAiLlmClient client = new SpringAiLlmClient(ChatClient.create(model));
 
     // when
-    Hypothesis hypothesis = client.complete(LlmPrompt.user("Propose a cause"), Hypothesis.class);
+    Hypothesis hypothesis = client.complete(LlmPrompt.user("Propose a cause").returning(Hypothesis.class));
 
     // then
     assertThat(hypothesis).isEqualTo(new Hypothesis("bad deploy", 0.8));
@@ -127,8 +127,8 @@ class SpringAiLlmClientTest {
     SpringAiLlmClient client = new SpringAiLlmClient(ChatClient.create(model));
 
     // when
-    LlmResult<Hypothesis> structured = client.completeWithUsage(LlmPrompt.user("Propose a cause"),
-        Hypothesis.class);
+    LlmResult<Hypothesis> structured = client.completeWithUsage(
+        LlmPrompt.user("Propose a cause").returning(Hypothesis.class));
     LlmResult<String> text = client.completeWithUsage(LlmPrompt.user("Propose a cause"));
 
     // then

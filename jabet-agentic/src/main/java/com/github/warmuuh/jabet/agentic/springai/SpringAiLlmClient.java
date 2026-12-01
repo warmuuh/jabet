@@ -38,26 +38,19 @@ public final class SpringAiLlmClient implements LlmClient {
   }
 
   @Override
-  public String complete(LlmPrompt prompt) {
+  public <T> T complete(LlmPrompt<T> prompt) {
     return completeWithUsage(prompt).value();
   }
 
   @Override
-  public <T> T complete(LlmPrompt prompt, Class<T> type) {
-    return completeWithUsage(prompt, type).value();
-  }
-
-  @Override
-  public LlmResult<String> completeWithUsage(LlmPrompt prompt) {
-    ChatResponse response = request(prompt).call().chatResponse();
-    String text = response == null || response.getResult() == null ? null
-        : response.getResult().getOutput().getText();
-    return new LlmResult<>(text, usage(response));
-  }
-
-  @Override
-  public <T> LlmResult<T> completeWithUsage(LlmPrompt prompt, Class<T> type) {
-    ResponseEntity<ChatResponse, T> response = request(prompt).call().responseEntity(type);
+  public <T> LlmResult<T> completeWithUsage(LlmPrompt<T> prompt) {
+    if (prompt.isText()) {
+      ChatResponse response = request(prompt).call().chatResponse();
+      String text = response == null || response.getResult() == null ? null
+          : response.getResult().getOutput().getText();
+      return new LlmResult<>(prompt.type().cast(text), usage(response));
+    }
+    ResponseEntity<ChatResponse, T> response = request(prompt).call().responseEntity(prompt.type());
     return new LlmResult<>(response.entity(), usage(response.response()));
   }
 
@@ -73,7 +66,7 @@ public final class SpringAiLlmClient implements LlmClient {
     return tokens == null ? 0 : tokens;
   }
 
-  private ChatClient.ChatClientRequestSpec request(LlmPrompt prompt) {
+  private ChatClient.ChatClientRequestSpec request(LlmPrompt<?> prompt) {
     ChatClient.ChatClientRequestSpec request = chatClient.prompt().user(prompt.user());
     if (prompt.system() != null) {
       request = request.system(prompt.system());

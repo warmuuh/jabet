@@ -27,11 +27,11 @@ class JabetChooseTest {
               return decision;
             },
             options -> options
-                .action(bb -> bb.add("checked deploy")).label("check recent deploys")
-                .actionWithResult(bb -> {
+                .action("check recent deploys", bb -> bb.add("checked deploy"))
+                .actionWithResult("check database", bb -> {
                   bb.add("checked db");
                   return TickResult.FAILURE;
-                }).label("check database")
+                })
                 .action(bb -> bb.add("unlabeled"))));
   }
 

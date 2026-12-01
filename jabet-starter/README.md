@@ -83,12 +83,13 @@ Declare each tree as a `JabetTreeDefinition` bean. The starter builds it with th
 class IncidentTrees {
 
   @Bean
-  JabetTreeDefinition<Investigation> incidentInvestigation(LlmClient llm, HumanChannel humans,
+  JabetTreeDefinition<Investigation> incidentInvestigation(LlmClient client, HumanChannel humans,
       ChatTool chat) {
+    Llm<Investigation> llm = Llm.using(client);
     return JabetTreeDefinition.of("incident-investigation", Investigation.class, root -> root
         .sequence(investigate -> investigate
-            .subtree(Llm.call(llm, Prompts::proposeHypothesis, Hypothesis.class,
-                Investigation::setHypothesis))
+            .subtree("propose hypothesis",
+                llm.call(Prompts::proposeHypothesis).thenApply(Investigation::setHypothesis))
             .subtree(Human.approval(humans, "confirm-root-cause",
                 Prompts::confirmation, Investigation::confirm))
             .asyncAction(Investigation::rootCausePost, chat::post, (bb, posted) -> { }))));

@@ -3,6 +3,7 @@ package com.github.warmuuh.jabet;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.github.warmuuh.jabet.builder.Fragment;
 import com.github.warmuuh.jabet.core.JabetNode;
 import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.NodeMetadata;
@@ -95,12 +96,10 @@ class JabetTest {
   void describesNodesWithLabelAndKind() {
     // when
     JabetNode<Object, ?> tree = Jabet.tree(root -> root
-        .sequence(seq -> seq
-            .action(bb -> {}).label("load incident")
-            .subtree(fragment -> fragment.action(bb -> {}).kind("human-approval").label("ask"))
-            .label("approve fix")
-            .action(bb -> {}))
-        .label("investigation"));
+        .sequence("investigation", seq -> seq
+            .action("load incident", bb -> {})
+            .subtree("approve fix", fragment -> fragment.action("ask", bb -> {}).kind("human-approval"))
+            .action(bb -> {})));
 
     // then
     assertThat(tree.getMetadata()).isEqualTo(new NodeMetadata(null, "investigation"));
@@ -111,10 +110,33 @@ class JabetTest {
   }
 
   @Test
-  void rejectsLabelBeforeAnyNode() {
-    assertThatThrownBy(() -> Jabet.tree(root -> root.label("too early").action(bb -> {})))
+  void describesNodesWithLabelFirst() {
+    // given
+    Fragment<Object> approval = fragment -> fragment.action(bb -> {}).kind("human-approval");
+
+    // when
+    JabetNode<Object, ?> tree = Jabet.tree(root -> root
+        .sequence("investigation", seq -> seq
+            .action("load incident", bb -> {})
+            .subtree("approve fix", approval)
+            .retry("hypothesis cycle", 3, attempt -> attempt
+                .condition("proven", bb -> true))));
+
+    // then
+    assertThat(tree.getMetadata()).isEqualTo(new NodeMetadata(null, "investigation"));
+    assertThat(tree.getChildren()).extracting(JabetNode::getMetadata).containsExactly(
+        new NodeMetadata(null, "load incident"),
+        new NodeMetadata("human-approval", "approve fix"),
+        new NodeMetadata(null, "hypothesis cycle"));
+    assertThat(tree.getChildren().get(2).getChildren().getFirst().getMetadata())
+        .isEqualTo(new NodeMetadata(null, "proven"));
+  }
+
+  @Test
+  void rejectsKindBeforeAnyNode() {
+    assertThatThrownBy(() -> Jabet.tree(root -> root.kind("too early").action(bb -> {})))
         .isInstanceOf(JabetException.class)
-        .hasMessage("label must follow the node it describes");
+        .hasMessage("kind must follow the node it describes");
   }
 
   @Test

@@ -60,13 +60,18 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   (`PostgresTestDatabase`, one shared container; needs Docker) and isolate themselves through
   unique tree names / run ids, since the tables are shared between tests.
 - `jabet-agentic` – fragments in `com.github.warmuuh.jabet.agentic`: `Human` (approval / input via
-  `HumanChannel`, `HumanRequest`, `HumanResponse`, `InMemoryHumanChannel`) and `Llm` (call / text /
-  condition / selector / agent / budget via `LlmClient`, `LlmPrompt`, `Verdict`). Usage: clients
+  `HumanChannel`, `HumanRequest`, `HumanResponse`, `InMemoryHumanChannel`) and `Llm` (an instance
+  bound to a client and a blackboard type, `Llm<BB> llm = Llm.using(client)`:
+  `call(prompt).thenApply(apply)` / condition / selector, plus the static `budget`; `BB` sits on
+  `Llm` because `call(bb -> ...)` alone gives Java nothing to infer it from;
+  via `LlmClient`, `LlmPrompt<T>`, `Verdict`). The prompt carries the answer type (`String` = text),
+  so `LlmClient` has a single `complete(LlmPrompt<T>)`. Usage: clients
   report `LlmUsage` through `completeWithUsage` (task result `LlmResult<T>`); fragments add it to
   blackboards implementing `LlmUsageTracking`; `Llm.budget` guards on it. `springai/SpringAiLlmClient` needs Spring AI
   2.x, an `optional` dependency: never use Spring AI types outside the `springai` package.
-  Fragments set a `kind` (and `Human.*` a label = question name). Tools for `Llm.agent` are passed
-  to `LlmClient.withTools(...)`; for Spring AI they are objects with `@Tool` methods.
+  Fragments set a `kind` (and `Human.*` a label = question name). `llm.withTools(...)` passes tools
+  to `LlmClient.withTools(...)` and gives its calls kind `llm-agent`; for Spring AI tools are
+  objects with `@Tool` methods.
 - `jabet-starter` – Spring Boot 4 auto-configuration in `com.github.warmuuh.jabet.spring` (usage and
   all properties in `jabet-starter/README.md`). `JabetAutoConfiguration` (services, runtime,
   fallback in-memory executor and `JavaSerializationCodec`), `JabetJacksonAutoConfiguration`,
@@ -108,7 +113,11 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 - `builder/` – fluent lambda builder. `NodeBuilder` (sealed) holds one factory method per node type;
   `SingleNodeBuilder` takes exactly one node (tree root or decorator child), `CompositeBuilder`
   collects children. The builder assigns path-based `NodeId`s (`root`, `root/0`, `root/1/0`) and
-  validates the definition (missing or extra nodes, empty composites, invalid counts).
+  validates the definition (missing or extra nodes, empty composites, invalid counts). Labels are
+  only passed as first argument of a factory method's overload (`.sequence("investigate", ...)`);
+  there is no `.label(...)` to call afterwards (only `.kind(...)`). `Fragment<BB>` is the named type for
+  `Consumer<SingleNodeBuilder<BB>>`; it has no chainable methods on purpose (calling one on a
+  generic factory result breaks inference of `BB` from the target type).
 - `core/` – engine: `JabetNode` (contract), `JabetAbstractNode` (holds `NodeId` + initial memory and
   `getMemory`/`setMemory`/`resetMemory` helpers), `TreeState`, `NodeMemory`, `TickResult`, and the
   node implementations: leaves `JabetAction`, `JabetCondition`, `JabetAsyncAction`, `JabetRequestReply`; composites
@@ -138,7 +147,8 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 - Every new node type needs a factory method in `NodeBuilder`; composites get a
   `Consumer<CompositeBuilder<BB>>` (see `composite(...)`), decorators a
   `Consumer<SingleNodeBuilder<BB>>` (see `decorator(...)`). Validate arguments (e.g. counts >= 1)
-  in the node constructor and mention the `NodeId` in the message.
+  in the node constructor and mention the `NodeId` in the message. Add the overload with the label
+  as first argument too.
 - Don't overload builder methods with functional interfaces of the same arity (e.g. `Consumer<BB>`
   and `Function<BB, ?>`): `bb -> foo(bb)` fits both and won't compile. Use distinct names instead
   (`action` / `actionWithResult`).
@@ -174,13 +184,15 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   events in the same transaction; once `addEventListener` returns, notifications must arrive
   (the Postgres store waits until `LISTEN` is active). The runtime still rechecks pending events
   after every idle wake-up, so a lost notification only delays an event.
-- Reusable fragments (e.g. from `jabet-agentic`) are `Consumer<SingleNodeBuilder<BB>>`s that users
-  add with `.subtree(fragment)`; fragments get the tree's services via `builder.services()`.
+- Reusable fragments (e.g. from `jabet-agentic`) are `Fragment<BB>`s that users add with
+  `.subtree(fragment)` or `.subtree("label", fragment)`; fragments get the tree's services via
+  `builder.services()`. Builder methods keep taking `Consumer<...>` parameters, factories return
+  `Fragment<BB>`.
 - Nodes that submit tasks implement `TaskNode` (`execute(input)`); the runtime's resolver finds
   them by node id, so their work also runs on other pods. Task inputs must be codec-friendly
   (records of simple types, like `Choice`).
-- Metadata is set by the builder through `JabetAbstractNode.describe(...)` (`.label` / `.kind` apply
-  to the node added last). It is the only thing on a node that changes after construction, and
+- Metadata is set by the builder through `JabetAbstractNode.describe(...)` (label from the factory
+  overload, `.kind` applies to the node added last). It is the only thing on a node that changes after construction, and
   only while the tree is being built.
 - User-facing work functions (`asyncAction`, `choose`) are `Work<I, R>` (may throw checked
   exceptions); nodes run them through `Work.run`, which wraps checked exceptions in
@@ -234,8 +246,9 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   `TreeState` inbox; `awaitEvent` nodes consume matching events. Each event is processed exactly
   once: it is deleted from the store in the same transaction that saves the state containing it.
   This replaces `run.update(lambda)` for anything that must work across pods. HITL is built on it.
-- **`jabet-agentic` module:** primitives are static factories returning fragments
-  (`Consumer<SingleNodeBuilder<BB>>`) composed from core nodes, used via `.subtree(...)`. Their
+- **`jabet-agentic` module:** primitives are factories returning fragments (`Fragment<BB>`)
+  composed from core nodes, used via `.subtree(...)`: static for `Human`, instance methods for
+  `Llm` (so the client and tools aren't passed to every call). Their
   SPIs (`LlmClient`, `HumanChannel`) live in `com.github.warmuuh.jabet.agentic`; the Spring AI
   adapter in the `springai` sub-package with Spring AI as an *optional* dependency. Only an
   in-memory `HumanChannel` for now, no Slack adapter.
@@ -245,7 +258,8 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   id comes from `TaskContext`) and only takes the reply with that id. Replies to earlier requests of
   the node (same prefix) are discarded. Inside `retry`, every attempt asks again with a new id.
 - **LLM prompts and results are task values:** `LlmPrompt` is the task input, so everything a call
-  needs must be in it (it may run on another pod).
+  needs must be in it (it may run on another pod), including the answer type (a `Class`, stored by
+  name by the codec).
 
 ## Known limitations
 

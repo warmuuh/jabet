@@ -27,25 +27,25 @@ final class BookPrompts {
   private BookPrompts() {
   }
 
-  static LlmPrompt parseRequest(BookProject project) {
+  static LlmPrompt<BookRequest> parseRequest(BookProject project) {
     return LlmPrompt.of("Extract a book request from the user's message.", """
         Message: %s
 
         Answer with the 'topic', the 'goal' and the maximum 'wordsPerChapter' (use 1000 if the \
-        message doesn't say).""".formatted(project.getRequestText()));
+        message doesn't say).""".formatted(project.getRequestText()), BookRequest.class);
   }
 
-  static LlmPrompt researchTopic(BookProject project) {
+  static LlmPrompt<ResearchReport> researchTopic(BookProject project) {
     return LlmPrompt.of(RESEARCHER, """
         Book request:
         %s
 
         Research the topic to gather the most important information that will be useful in \
         creating a book outline. Answer with a 'summary' and a list of 'keyPoints'.""".formatted(
-        project.getRequest().describe()));
+        project.getRequest().describe()), ResearchReport.class);
   }
 
-  static LlmPrompt createOutline(BookProject project, int maxChapters) {
+  static LlmPrompt<BookOutline> createOutline(BookProject project, int maxChapters) {
     return LlmPrompt.of(OUTLINER, """
         Book request:
         %s
@@ -57,10 +57,10 @@ final class BookPrompts {
         Each chapter has a 'title' and a brief description ('content') of the topics and subtopics \
         it covers. Do not duplicate chapters or topics. Answer with the book's 'title' and the \
         'chapterOutlines'.""".formatted(project.getRequest().describe(),
-        project.getResearch().describe(), maxChapters));
+        project.getResearch().describe(), maxChapters), BookOutline.class);
   }
 
-  static LlmPrompt researchChapter(BookProject project, int index) {
+  static LlmPrompt<ResearchReport> researchChapter(BookProject project, int index) {
     ChapterOutline chapter = project.chapterOutline(index);
     return LlmPrompt.of(RESEARCHER, """
         Book request:
@@ -75,10 +75,10 @@ final class BookPrompts {
 
         Answer with a 'summary' and a list of 'keyPoints' that can be used to write the chapter."""
         .formatted(project.getRequest().describe(), project.getOutline().describe(),
-            chapter.title(), chapter.content()));
+            chapter.title(), chapter.content()), ResearchReport.class);
   }
 
-  static LlmPrompt writeChapter(BookProject project, int index) {
+  static LlmPrompt<Chapter> writeChapter(BookProject project, int index) {
     ChapterOutline chapter = project.chapterOutline(index);
     return LlmPrompt.of(WRITER, """
         Book request:
@@ -98,6 +98,6 @@ final class BookPrompts {
         Answer with the chapter's 'title' and its 'content'.""".formatted(
         project.getRequest().describe(), project.getOutline().describe(),
         project.getChapterResearch().get(index).describe(), project.getRequest().wordsPerChapter(),
-        chapter.title(), chapter.content()));
+        chapter.title(), chapter.content()), Chapter.class);
   }
 }

@@ -1,6 +1,7 @@
 package com.github.warmuuh.jabet.examples.incident;
 
 import com.github.warmuuh.jabet.agentic.LlmPrompt;
+import com.github.warmuuh.jabet.agentic.Verdict;
 import java.util.stream.Collectors;
 
 /** The prompts of the agent; everything a call needs is in the prompt, as it may run on another pod. */
@@ -13,7 +14,7 @@ final class Prompts {
   private Prompts() {
   }
 
-  static LlmPrompt proposeHypothesis(Investigation investigation) {
+  static LlmPrompt<Hypothesis> proposeHypothesis(Investigation investigation) {
     return LlmPrompt.of(SYSTEM, """
         Incident: %s (service %s)
         Incident channel:
@@ -25,10 +26,11 @@ final class Prompts {
         investigation.getIncident().title(), investigation.getIncident().service(),
         investigation.getChat().stream().map(m -> "- " + m.author() + ": " + m.text())
             .collect(Collectors.joining("\n")),
-        investigation.getDisproven().isEmpty() ? "none" : String.join("; ", investigation.getDisproven())));
+        investigation.getDisproven().isEmpty() ? "none" : String.join("; ", investigation.getDisproven())),
+        Hypothesis.class);
   }
 
-  static LlmPrompt evaluate(Investigation investigation) {
+  static LlmPrompt<Verdict> evaluate(Investigation investigation) {
     return LlmPrompt.of(SYSTEM, """
         Hypothesis: %s
         Evidence:
@@ -37,7 +39,7 @@ final class Prompts {
         Statement to judge: the evidence proves the hypothesis.""".formatted(
         investigation.getHypothesis().statement(),
         investigation.getEvidence().stream().map(e -> "- " + e.source() + ": " + e.finding())
-            .collect(Collectors.joining("\n"))));
+            .collect(Collectors.joining("\n"))), Verdict.class);
   }
 
   static String confirmation(Investigation investigation) {

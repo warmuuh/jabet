@@ -11,15 +11,13 @@ class JabetTreesTest {
   void rendersTreeWithLabelsAndKinds() {
     // given
     JabetNode<Object, ?> tree = Jabet.tree(root -> root
-        .sequence(seq -> seq
-            .action(bb -> {}).label("load incident")
-            .retry(3, attempt -> attempt
+        .sequence("investigate", seq -> seq
+            .action("load incident", bb -> {})
+            .retry("hypothesis cycle", 3, attempt -> attempt
                 .selector(sel -> sel
                     .condition(bb -> true)
-                    .action(bb -> {}).kind("llm").label("propose")))
-            .label("hypothesis cycle")
-            .action(bb -> {}))
-        .label("investigate"));
+                    .action("propose", bb -> {}).kind("llm")))
+            .action(bb -> {})));
 
     // when
     String rendered = JabetTrees.render(tree);

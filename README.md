@@ -20,19 +20,19 @@ JabetNode<Investigation, ?> copilot = Jabet.<Investigation>tree(services, root -
         .pollEvent(ChatMessage.class, (bb, msg) -> msg.isFalseAlarm() ? SUCCESS : FAILURE)
         .sequence(investigate -> investigate
             .retry(4, attempt -> attempt.sequence(cycle -> cycle
-                .subtree(Llm.call(llm, Prompts::proposeHypothesis, Hypothesis.class,
-                    Investigation::setHypothesis))                     // LLM proposes a root cause
-                .parallel(ParallelPolicy.REQUIRE_ALL, evidence -> evidence
+                .subtree("propose hypothesis",                         // LLM proposes a root cause
+                    llm.call(Prompts::proposeHypothesis).thenApply(Investigation::setHypothesis))
+                .parallel("gather evidence", ParallelPolicy.REQUIRE_ALL, evidence -> evidence
                     .subtree(evidence(grafana::metrics))               // all tools at once,
                     .subtree(evidence(kibana::logs))                   // each optional and
                     .subtree(evidence(github::recentDeploys)))         // time-boxed
-                .subtree(Llm.condition(llm, Prompts::evaluate,
-                    Investigation::recordVerdict))))                   // LLM as judge: fails → retry
+                .subtree("prove or disprove",                          // LLM as judge: fails → retry
+                    llm.condition(Prompts::evaluate, Investigation::recordVerdict))))
             .subtree(Human.approval(humans, "confirm-root-cause",
                 Prompts::confirmation, Investigation::confirm))        // durable wait for a human
             .asyncAction(Investigation::rootCausePost, chat::post, (bb, posted) -> { }))));
 
-static Consumer<SingleNodeBuilder<Investigation>> evidence(Work<Hypothesis, Evidence> tool) {
+static Fragment<Investigation> evidence(Work<Hypothesis, Evidence> tool) {
   return source -> source.forceSuccess(optional -> optional.timeout(Duration.ofSeconds(30),
       bounded -> bounded.asyncAction(Investigation::getHypothesis, tool, Investigation::addEvidence)));
 }
@@ -106,7 +106,7 @@ Human: alice approves, the answer arrives on pod-b                     ⑥
 Run finished on pod-b with SUCCESS
 ```
 
-1. **Agentic primitives are nodes.** `Llm.call`, `Llm.condition` and `Human.approval` come from
+1. **Agentic primitives are nodes.** `llm.call`, `llm.condition` and `Human.approval` come from
    `jabet-agentic`. They are built from generic core nodes, so `retry`, `timeout` and guards work
    on them like on any other node.
 2. **Tasks run on any pod.** Every LLM and tool call is a task in the shared queue. The prefix
@@ -196,9 +196,15 @@ JabetNode<Incident, ?> tree = Jabet.<Incident>tree(root -> root
 | `timeout(duration, ...)` | `FAILURE` and cancels the child if it still runs after `duration` |
 | `cooldown(duration, ...)` | after the child finishes, `FAILURE` without ticking it until `duration` has passed |
 
-Any node can be described with `.label("...")` (and fragments set a `.kind(...)`) right after it is
-added, e.g. `.action(bb -> bb.load()).label("load incident")`. Labels are what `choose` offers as
-options and what tooling shows.
+Every factory method takes an optional label as first argument, e.g.
+`.action("load incident", bb -> bb.load())`, `.sequence("investigate", steps -> ...)` or
+`.subtree("propose hypothesis", llm.call(...).thenApply(...))`. Fragments set a `.kind(...)` right after their
+node. Labels are what `choose` offers as options and what tooling shows; a label given to
+`subtree` replaces the fragment's own.
+
+A fragment is a `Fragment<BB>` (a `Consumer<SingleNodeBuilder<BB>>` that defines one node), so a
+reusable piece is a method returning a lambda:
+`static Fragment<Incident> notifyTeam() { return node -> node.action(Incident::notifyTeam); }`.
 
 Sequence and selector remember a `RUNNING` child and resume it on the next tick. Decorators wrap
 exactly one child, e.g. `.retry(3, attempt -> attempt.sequence(...))`. `retry` and `repeat` reset
@@ -305,19 +311,22 @@ external system where to send its answer.
 
 ### Agentic primitives (`jabet-agentic`)
 
-Ready-made fragments for LLM calls and human-in-the-loop, added with `.subtree(...)`:
+Ready-made fragments for LLM calls and human-in-the-loop, added with `.subtree(...)`. The `Llm`
+fragments come from an `Llm` bound to a client; the prompt says which type the answer is converted
+to (`LlmPrompt<T>`, `String` for text):
 
 ```java
-LlmClient llm = new SpringAiLlmClient(chatClientBuilder.build());   // springai package
+Llm<Incident> llm = Llm.using(new SpringAiLlmClient(chatClientBuilder.build())); // springai package
 HumanChannel humans = ...;                                          // InMemoryHumanChannel in tests
 
 Jabet.<Incident>tree(services, root -> root
     .retry(5, attempt -> attempt
         .sequence(cycle -> cycle
-            .subtree(Llm.call(llm,
-                bb -> LlmPrompt.of(SYSTEM, "Incident: " + bb.summary() + "\nPropose a hypothesis."),
-                Hypothesis.class, Incident::setHypothesis))
-            .subtree(Llm.condition(llm,
+            .subtree("propose hypothesis", llm
+                .call(bb -> LlmPrompt.of(SYSTEM, "Incident: " + bb.summary() + "\nPropose a hypothesis.",
+                    Hypothesis.class))
+                .thenApply(Incident::setHypothesis))
+            .subtree("prove or disprove", llm.condition(
                 bb -> LlmPrompt.user("Does " + bb.evidence() + " confirm " + bb.hypothesis() + "?"),
                 Incident::recordVerdict))
             .timeout(Duration.ofHours(4), t -> t
@@ -328,11 +337,10 @@ Jabet.<Incident>tree(services, root -> root
 
 | Fragment | Behavior |
 |---|---|
-| `Llm.call(client, prompt, type, apply)` | async LLM call with structured output, applied to the blackboard |
-| `Llm.text(client, prompt, apply)` | async LLM call with text output |
-| `Llm.condition(client, question[, onVerdict])` | LLM as judge: `SUCCESS` if its `Verdict` holds, `FAILURE` otherwise |
-| `Llm.agent(client, tools, prompt, type, apply)` | like `Llm.call`, but the LLM may call tools (e.g. Spring AI `@Tool` objects) until it answers |
-| `Llm.selector(client, situation, options)` | the LLM picks one of the labeled options to run, based on the situation |
+| `llm.call(prompt).thenApply(apply)` | async LLM call; the answer (structured output, or text for `LlmPrompt<String>`) is applied to the blackboard |
+| `llm.condition(question[, onVerdict])` | LLM as judge: `SUCCESS` if its `Verdict` holds, `FAILURE` otherwise |
+| `llm.withTools(tools).call(prompt).thenApply(apply)` | the LLM may call tools (e.g. Spring AI `@Tool` objects) until it answers; kind `llm-agent` |
+| `llm.selector(situation, options)` | the LLM picks one of the labeled options to run, based on the situation |
 | `Llm.budget(maxTokens, body)` | runs `body` while the blackboard's token usage stays below `maxTokens`, cancels it (`FAILURE`) once used up |
 | `Human.approval(channel, name, question, onResponse)` | asks once, waits for the answer; `SUCCESS` if approved, `FAILURE` if rejected |
 | `Human.input(channel, name, question, onAnswer)` | asks once, waits for a text answer |
@@ -415,9 +423,11 @@ trees as `JabetTreeDefinition` beans and inject `JabetRuntime`. Postgres, Jackso
 
 ```java
 @Bean
-JabetTreeDefinition<Incident> incidentInvestigation(LlmClient llm) {
+JabetTreeDefinition<Incident> incidentInvestigation(LlmClient client) {
+  Llm<Incident> llm = Llm.using(client);
   return JabetTreeDefinition.of("incident-investigation", Incident.class, root -> root
-      .subtree(Llm.call(llm, Prompts::proposeHypothesis, Hypothesis.class, Incident::setHypothesis)));
+      .subtree("propose hypothesis",
+          llm.call(Prompts::proposeHypothesis).thenApply(Incident::setHypothesis)));
 }
 ```
 
@@ -450,9 +460,9 @@ reactiveSelector
     ├── load incident        asyncAction (Grafana)
     ├── read incident channel asyncAction (chat)
     ├── hypothesis cycle     retry(4) → sequence
-    │   ├── propose hypothesis   Llm.call
+    │   ├── propose hypothesis   llm.call
     │   ├── gather evidence      parallel(REQUIRE_ALL) of forceSuccess(timeout(asyncAction)) × 5
-    │   └── prove or disprove    Llm.condition
+    │   └── prove or disprove    llm.condition
     ├── confirm-root-cause   timeout(4h, Human.approval)
     └── post root cause      asyncAction (chat)
 ```
@@ -520,11 +530,11 @@ a human in free text and lets the LLM extract the `BookRequest`.
 
 ```
 sequence
-├── book request         selector(condition request given, Human.input → Llm.call parse request)
-├── research topic       Llm.agent (research tools)
-├── create outline       retry(3) → sequence(Llm.call outline, condition 1..10 chapters)
+├── book request         selector(condition request given, Human.input → llm.call parse request)
+├── research topic       llm.withTools(research tools).call
+├── create outline       retry(3) → sequence(llm.call outline, condition 1..10 chapters)
 ├── write chapters       parallel(REQUIRE_ALL) of 10 chapter slots
-│   └── chapter n        selector(condition not in outline, sequence(Llm.agent research, Llm.call write))
+│   └── chapter n        selector(condition not in outline, sequence(researcher.call research, llm.call write))
 └── publish book         asyncAction (BookPublisher)
 ```
 

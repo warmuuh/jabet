@@ -6,13 +6,12 @@ import com.github.warmuuh.jabet.agentic.Human;
 import com.github.warmuuh.jabet.agentic.HumanChannel;
 import com.github.warmuuh.jabet.agentic.Llm;
 import com.github.warmuuh.jabet.agentic.LlmClient;
-import com.github.warmuuh.jabet.builder.SingleNodeBuilder;
+import com.github.warmuuh.jabet.builder.Fragment;
 import com.github.warmuuh.jabet.core.JabetNode;
 import com.github.warmuuh.jabet.core.ParallelPolicy;
 import com.github.warmuuh.jabet.core.TickResult;
 import com.github.warmuuh.jabet.core.Work;
 import java.time.Duration;
-import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
@@ -38,11 +37,12 @@ public final class IncidentInvestigationAgent {
   private IncidentInvestigationAgent() {
   }
 
-  public static JabetNode<Investigation, ?> tree(JabetServices services, LlmClient llm, Tools tools,
-      HumanChannel humans) {
+  public static JabetNode<Investigation, ?> tree(JabetServices services, LlmClient client,
+      Tools tools, HumanChannel humans) {
+    Llm<Investigation> llm = Llm.using(client);
     return Jabet.<Investigation>tree(services, root -> root
         .reactiveSelector(top -> top
-            .sequence(abort -> abort
+            .sequence("stop on false alarm", abort -> abort
                 .selector(falseAlarm -> falseAlarm
                     .condition(Investigation::isAborted)
                     .pollEvent(ChatMessage.class, (bb, message) -> {
@@ -55,45 +55,40 @@ public final class IncidentInvestigationAgent {
                     }))
                 .forceSuccess(optional -> optional // also stop if the incident isn't loaded yet
                     .subtree(post(tools, bb -> "Stopping the investigation: false alarm."))))
-            .label("stop on false alarm")
-            .sequence(investigate -> investigate
-                .asyncAction(Investigation::getIncidentId, tools.grafana()::incident,
-                    Investigation::setIncident).label("load incident")
-                .asyncAction(Investigation::channelId,
+            .sequence("investigate", investigate -> investigate
+                .asyncAction("load incident", Investigation::getIncidentId,
+                    tools.grafana()::incident, Investigation::setIncident)
+                .asyncAction("read incident channel", Investigation::channelId,
                     channelId -> new ChatHistory(tools.chat().history(channelId)),
-                    Investigation::addChatHistory).label("read incident channel")
-                .retry(MAX_HYPOTHESES, attempt -> attempt
+                    Investigation::addChatHistory)
+                .retry("hypothesis cycle", MAX_HYPOTHESES, attempt -> attempt
                     .sequence(cycle -> cycle
-                        .subtree(Llm.call(llm, Prompts::proposeHypothesis, Hypothesis.class,
-                            Investigation::setHypothesis)).label("propose hypothesis")
-                        .parallel(ParallelPolicy.REQUIRE_ALL, evidence -> evidence
-                            .subtree(evidence(tools.grafana()::metrics)).label("grafana metrics")
-                            .subtree(evidence(tools.honeycomb()::traces)).label("honeycomb traces")
-                            .subtree(evidence(tools.kibana()::logs)).label("kibana logs")
-                            .subtree(evidence(tools.github()::recentDeploys)).label("github deploys")
-                            .subtree(evidence(tools.jira()::relatedIssues)).label("jira issues"))
-                        .label("gather evidence")
-                        .subtree(Llm.condition(llm, Prompts::evaluate, Investigation::recordVerdict))
-                        .label("prove or disprove")))
-                .label("hypothesis cycle")
+                        .subtree("propose hypothesis",
+                            llm.call(Prompts::proposeHypothesis).thenApply(Investigation::setHypothesis))
+                        .parallel("gather evidence", ParallelPolicy.REQUIRE_ALL, evidence -> evidence
+                            .subtree("grafana metrics", evidence(tools.grafana()::metrics))
+                            .subtree("honeycomb traces", evidence(tools.honeycomb()::traces))
+                            .subtree("kibana logs", evidence(tools.kibana()::logs))
+                            .subtree("github deploys", evidence(tools.github()::recentDeploys))
+                            .subtree("jira issues", evidence(tools.jira()::relatedIssues)))
+                        .subtree("prove or disprove",
+                            llm.condition(Prompts::evaluate, Investigation::recordVerdict))))
                 .timeout(CONFIRMATION_TIMEOUT, wait -> wait
                     .subtree(Human.approval(humans, CONFIRMATION, Prompts::confirmation,
                         Investigation::confirm)))
-                .subtree(post(tools, bb -> "Root cause: " + bb.getRootCause().statement()
-                    + " (confirmed by " + bb.getConfirmedBy() + ")")).label("post root cause"))
-            .label("investigate")));
+                .subtree("post root cause", post(tools, bb -> "Root cause: "
+                    + bb.getRootCause().statement() + " (confirmed by " + bb.getConfirmedBy() + ")")))));
   }
 
   /** One evidence source: optional (the investigation goes on without it) and time-boxed. */
-  private static Consumer<SingleNodeBuilder<Investigation>> evidence(Work<Hypothesis, Evidence> query) {
+  private static Fragment<Investigation> evidence(Work<Hypothesis, Evidence> query) {
     return source -> source
         .forceSuccess(optional -> optional
             .timeout(TOOL_TIMEOUT, bounded -> bounded
                 .asyncAction(Investigation::getHypothesis, query, Investigation::addEvidence)));
   }
 
-  private static Consumer<SingleNodeBuilder<Investigation>> post(Tools tools,
-      Function<Investigation, String> text) {
+  private static Fragment<Investigation> post(Tools tools, Function<Investigation, String> text) {
     return message -> message.asyncAction(bb -> new ChatPost(bb.channelId(), text.apply(bb)),
         post -> {
           tools.chat().post(post);

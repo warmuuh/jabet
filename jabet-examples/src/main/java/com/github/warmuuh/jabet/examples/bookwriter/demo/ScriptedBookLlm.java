@@ -36,7 +36,7 @@ public final class ScriptedBookLlm implements LlmClient {
       Pattern.compile("Research the topic of the chapter titled \"([^\"]+)\"");
   private static final Pattern CHAPTER_TITLE = Pattern.compile("Chapter title: (.+)");
 
-  private final List<LlmPrompt> prompts = new CopyOnWriteArrayList<>();
+  private final List<LlmPrompt<?>> prompts = new CopyOnWriteArrayList<>();
   private final CountDownLatch chapterResearchStarted = new CountDownLatch(CHAPTERS);
   private final Consumer<String> log;
   private final int outlineChapters;
@@ -53,13 +53,9 @@ public final class ScriptedBookLlm implements LlmClient {
   }
 
   @Override
-  public String complete(LlmPrompt prompt) {
-    throw new UnsupportedOperationException("the agent only uses structured output");
-  }
-
-  @Override
-  public <T> T complete(LlmPrompt prompt, Class<T> type) {
+  public <T> T complete(LlmPrompt<T> prompt) {
     prompts.add(prompt);
+    Class<T> type = prompt.type();
     Object answer;
     if (type == BookRequest.class) {
       log.accept("LLM extracts the book request: " + REQUEST.topic());
@@ -121,7 +117,7 @@ public final class ScriptedBookLlm implements LlmClient {
   }
 
   /** All prompts sent so far, in order. */
-  public List<LlmPrompt> prompts() {
+  public List<LlmPrompt<?>> prompts() {
     return List.copyOf(prompts);
   }
 

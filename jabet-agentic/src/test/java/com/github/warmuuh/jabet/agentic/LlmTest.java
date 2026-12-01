@@ -24,10 +24,12 @@ class LlmTest {
   @Test
   void callAppliesStructuredAnswer() {
     // given
-    ScriptedLlmClient llm = new ScriptedLlmClient(prompt -> new Hypothesis("bad deploy", 0.7));
+    ScriptedLlmClient client = new ScriptedLlmClient(prompt -> new Hypothesis("bad deploy", 0.7));
+    Llm<List<Object>> llm = Llm.using(client);
     JabetNode<List<Object>, ?> tree = Jabet.tree(services, root -> root
-        .subtree(Llm.call(llm, bb -> LlmPrompt.of("You investigate incidents.", "Errors since 10:02"),
-            Hypothesis.class, List::add)));
+        .subtree(llm
+            .call(bb -> LlmPrompt.of("You investigate incidents.", "Errors since 10:02", Hypothesis.class))
+            .thenApply(List::add)));
 
     // when
     TickResult result = tickUntilDone(tree);
@@ -35,16 +37,16 @@ class LlmTest {
     // then
     assertThat(result).isEqualTo(TickResult.SUCCESS);
     assertThat(blackboard).containsExactly(new Hypothesis("bad deploy", 0.7));
-    assertThat(llm.prompts()).containsExactly(
-        LlmPrompt.of("You investigate incidents.", "Errors since 10:02"));
+    assertThat(client.prompts()).containsExactly(
+        LlmPrompt.of("You investigate incidents.", "Errors since 10:02", Hypothesis.class));
   }
 
   @Test
-  void textAppliesTextAnswer() {
+  void callAppliesTextAnswer() {
     // given
-    ScriptedLlmClient llm = new ScriptedLlmClient(prompt -> "summary of " + prompt.user());
+    Llm<List<Object>> llm = Llm.using(new ScriptedLlmClient(prompt -> "summary of " + prompt.user()));
     JabetNode<List<Object>, ?> tree = Jabet.tree(services, root -> root
-        .subtree(Llm.text(llm, bb -> LlmPrompt.user("the chat"), List::add)));
+        .subtree(llm.call(bb -> LlmPrompt.user("the chat")).thenApply(List::add)));
 
     // when
     TickResult result = tickUntilDone(tree);
@@ -57,9 +59,10 @@ class LlmTest {
   @Test
   void conditionSucceedsWhenVerdictHolds() {
     // given
-    ScriptedLlmClient llm = new ScriptedLlmClient(prompt -> new Verdict(true, "error spike matches"));
+    ScriptedLlmClient client = new ScriptedLlmClient(prompt -> new Verdict(true, "error spike matches"));
     JabetNode<List<Object>, ?> tree = Jabet.tree(services, root -> root
-        .subtree(Llm.condition(llm, bb -> LlmPrompt.user("Is the deploy the cause?"), List::add)));
+        .subtree(Llm.<List<Object>>using(client).condition(bb -> LlmPrompt.user("Is the deploy the cause?"),
+            List::add)));
 
     // when
     TickResult result = tickUntilDone(tree);
@@ -67,33 +70,34 @@ class LlmTest {
     // then
     assertThat(result).isEqualTo(TickResult.SUCCESS);
     assertThat(blackboard).containsExactly(new Verdict(true, "error spike matches"));
-    assertThat(llm.prompts()).containsExactly(
-        new LlmPrompt(Llm.VERDICT_INSTRUCTION, "Is the deploy the cause?"));
+    assertThat(client.prompts()).containsExactly(
+        LlmPrompt.of(Llm.VERDICT_INSTRUCTION, "Is the deploy the cause?", Verdict.class));
   }
 
   @Test
   void conditionFailsWhenVerdictDoesNotHold() {
     // given
-    ScriptedLlmClient llm = new ScriptedLlmClient(prompt -> new Verdict(false, "no deploy"));
+    ScriptedLlmClient client = new ScriptedLlmClient(prompt -> new Verdict(false, "no deploy"));
     JabetNode<List<Object>, ?> tree = Jabet.tree(services, root -> root
-        .subtree(Llm.condition(llm, bb -> LlmPrompt.of("Be strict.", "Is the deploy the cause?"))));
+        .subtree(Llm.<List<Object>>using(client)
+            .condition(bb -> LlmPrompt.of("Be strict.", "Is the deploy the cause?"))));
 
     // when
     TickResult result = tickUntilDone(tree);
 
     // then
     assertThat(result).isEqualTo(TickResult.FAILURE);
-    assertThat(llm.prompts().getFirst().system()).isEqualTo("Be strict.\n\n" + Llm.VERDICT_INSTRUCTION);
+    assertThat(client.prompts().getFirst().system()).isEqualTo("Be strict.\n\n" + Llm.VERDICT_INSTRUCTION);
   }
 
   @Test
   void selectorRunsOptionPickedByLlm() {
     // given
-    ScriptedLlmClient llm = new ScriptedLlmClient(prompt -> new Selection(1, "db metrics look odd"));
+    ScriptedLlmClient client = new ScriptedLlmClient(prompt -> new Selection(1, "db metrics look odd"));
     JabetNode<List<Object>, ?> tree = Jabet.tree(services, root -> root
-        .subtree(Llm.selector(llm, bb -> "latency up since 10:02", options -> options
-            .action(bb -> bb.add("checked deploys")).label("check recent deploys")
-            .action(bb -> bb.add("checked db")).label("check database load"))));
+        .subtree(Llm.<List<Object>>using(client).selector(bb -> "latency up since 10:02", options -> options
+            .action("check recent deploys", bb -> bb.add("checked deploys"))
+            .action("check database load", bb -> bb.add("checked db")))));
 
     // when
     TickResult result = tickUntilDone(tree);
@@ -101,56 +105,59 @@ class LlmTest {
     // then
     assertThat(result).isEqualTo(TickResult.SUCCESS);
     assertThat(blackboard).containsExactly("checked db");
-    assertThat(llm.prompts()).containsExactly(new LlmPrompt(Llm.SELECTOR_INSTRUCTION,
-        "Situation:\nlatency up since 10:02\n\nOptions:\n0. check recent deploys\n1. check database load"));
+    assertThat(client.prompts()).containsExactly(LlmPrompt.of(Llm.SELECTOR_INSTRUCTION,
+        "Situation:\nlatency up since 10:02\n\nOptions:\n0. check recent deploys\n1. check database load",
+        Selection.class));
   }
 
   @Test
-  void agentPassesToolsToClient() {
+  void withToolsPassesToolsToClient() {
     // given
     Object grafanaTools = new Object();
-    ScriptedLlmClient llm = new ScriptedLlmClient(prompt -> new Hypothesis("db overload", 0.6));
+    ScriptedLlmClient client = new ScriptedLlmClient(prompt -> new Hypothesis("db overload", 0.6));
     JabetNode<List<Object>, ?> tree = Jabet.tree(services, root -> root
-        .subtree(Llm.agent(llm, new Object[] {grafanaTools}, bb -> LlmPrompt.user("Investigate"),
-            Hypothesis.class, List::add)));
+        .subtree(Llm.<List<Object>>using(client).withTools(grafanaTools)
+            .call(bb -> LlmPrompt.user("Investigate").returning(Hypothesis.class))
+            .thenApply(List::add)));
 
     // when
     TickResult result = tickUntilDone(tree);
 
     // then
     assertThat(result).isEqualTo(TickResult.SUCCESS);
-    assertThat(llm.tools()).containsExactly(grafanaTools);
+    assertThat(client.tools()).containsExactly(grafanaTools);
+    assertThat(tree.getMetadata().kind()).isEqualTo("llm-agent");
     assertThat(blackboard).containsExactly(new Hypothesis("db overload", 0.6));
   }
 
   @Test
   void fragmentsDescribeTheirNodes() {
     // given
-    ScriptedLlmClient llm = new ScriptedLlmClient(prompt -> null);
+    Llm<List<Object>> llm = Llm.using(new ScriptedLlmClient(prompt -> null));
 
     // when
     JabetNode<List<Object>, ?> tree = Jabet.tree(services, root -> root
         .sequence(seq -> seq
-            .subtree(Llm.call(llm, bb -> LlmPrompt.user("?"), Hypothesis.class, List::add))
-            .label("propose hypothesis")
-            .subtree(Llm.condition(llm, bb -> LlmPrompt.user("?")))
-            .subtree(Llm.selector(llm, bb -> "?", options -> options.action(bb -> {}).label("a")))));
+            .subtree("propose hypothesis",
+                llm.call(bb -> LlmPrompt.user("?").returning(Hypothesis.class)).thenApply(List::add))
+            .subtree("judge", llm.condition(bb -> LlmPrompt.user("?")))
+            .subtree(llm.selector(bb -> "?", options -> options.action("a", bb -> {})))));
 
     // then
     assertThat(tree.getChildren()).extracting(JabetNode::getMetadata).containsExactly(
         new NodeMetadata("llm", "propose hypothesis"),
-        new NodeMetadata("llm-condition", null),
+        new NodeMetadata("llm-condition", "judge"),
         new NodeMetadata("llm-selector", null));
   }
 
   @Test
   void failsWhenLlmCallFails() {
     // given
-    ScriptedLlmClient llm = new ScriptedLlmClient(prompt -> {
+    Llm<List<Object>> llm = Llm.using(new ScriptedLlmClient(prompt -> {
       throw new IllegalStateException("rate limited");
-    });
+    }));
     JabetNode<List<Object>, ?> tree = Jabet.tree(services, root -> root
-        .subtree(Llm.call(llm, bb -> LlmPrompt.user("?"), Hypothesis.class, List::add)));
+        .subtree(llm.call(bb -> LlmPrompt.user("?").returning(Hypothesis.class)).thenApply(List::add)));
 
     // when
     TickResult result = tickUntilDone(tree);
@@ -178,20 +185,21 @@ class LlmTest {
   @Test
   void fragmentsAddUsageToTrackingBlackboard() {
     // given
-    ScriptedLlmClient llm = new ScriptedLlmClient(prompt -> switch (prompt.user()) {
+    Llm<Tracked> llm = Llm.using(new ScriptedLlmClient(prompt -> switch (prompt.user()) {
       case "hypothesis" -> new Hypothesis("bad deploy", 0.7);
       case "summary" -> "all good";
       default -> prompt.user().startsWith("Situation") ? new Selection(0, "first")
           : new Verdict(true, "holds");
-    }, new LlmUsage(100, 20));
+    }, new LlmUsage(100, 20)));
     JabetNode<Tracked, ?> tree = Jabet.tree(services, root -> root
         .sequence(seq -> seq
-            .subtree(Llm.call(llm, bb -> LlmPrompt.user("hypothesis"), Hypothesis.class,
-                (bb, h) -> bb.results.add(h)))
-            .subtree(Llm.text(llm, bb -> LlmPrompt.user("summary"), (bb, text) -> bb.results.add(text)))
-            .subtree(Llm.condition(llm, bb -> LlmPrompt.user("holds?")))
-            .subtree(Llm.selector(llm, bb -> "next", options -> options
-                .action(bb -> bb.results.add("option 0")).label("first")))));
+            .subtree(llm.call(bb -> LlmPrompt.user("hypothesis").returning(Hypothesis.class))
+                .thenApply((bb, h) -> bb.results.add(h)))
+            .subtree(llm.call(bb -> LlmPrompt.user("summary"))
+                .thenApply((bb, text) -> bb.results.add(text)))
+            .subtree(llm.condition(bb -> LlmPrompt.user("holds?")))
+            .subtree(llm.selector(bb -> "next", options -> options
+                .action("first", bb -> bb.results.add("option 0"))))));
     Tracked tracked = new Tracked();
 
     // when
@@ -206,11 +214,13 @@ class LlmTest {
   @Test
   void budgetCancelsBodyOnceTokensAreUsedUp() {
     // given
-    ScriptedLlmClient llm = new ScriptedLlmClient(prompt -> "more", new LlmUsage(8, 2));
+    ScriptedLlmClient client = new ScriptedLlmClient(prompt -> "more", new LlmUsage(8, 2));
+    Llm<Tracked> llm = Llm.using(client);
     JabetNode<Tracked, ?> tree = Jabet.tree(services, root -> root
         .subtree(Llm.budget(25, body -> body
             .repeat(10, again -> again
-                .subtree(Llm.text(llm, bb -> LlmPrompt.user("next"), (bb, text) -> bb.results.add(text)))))));
+                .subtree(llm.call(bb -> LlmPrompt.user("next"))
+                    .thenApply((bb, text) -> bb.results.add(text)))))));
     Tracked tracked = new Tracked();
 
     // when
@@ -220,17 +230,17 @@ class LlmTest {
     assertThat(result).isEqualTo(TickResult.FAILURE);
     assertThat(tracked.results).hasSize(3); // the third call crosses the budget
     assertThat(tracked.getLlmUsage().totalTokens()).isEqualTo(30);
-    assertThat(llm.prompts()).hasSize(4); // the fourth call started in the same tick; its result is dropped
+    assertThat(client.prompts()).hasSize(4); // the fourth call started in the same tick; its result is dropped
     assertThat(tree.getMetadata().kind()).isEqualTo("llm-budget");
   }
 
   @Test
   void budgetSucceedsWithinLimit() {
     // given
-    ScriptedLlmClient llm = new ScriptedLlmClient(prompt -> "done", new LlmUsage(8, 2));
+    Llm<Tracked> llm = Llm.using(new ScriptedLlmClient(prompt -> "done", new LlmUsage(8, 2)));
     JabetNode<Tracked, ?> tree = Jabet.tree(services, root -> root
         .subtree(Llm.budget(25, body -> body
-            .subtree(Llm.text(llm, bb -> LlmPrompt.user("once"), (bb, text) -> bb.results.add(text))))));
+            .subtree(llm.call(bb -> LlmPrompt.user("once")).thenApply((bb, text) -> bb.results.add(text))))));
     Tracked tracked = new Tracked();
 
     // when

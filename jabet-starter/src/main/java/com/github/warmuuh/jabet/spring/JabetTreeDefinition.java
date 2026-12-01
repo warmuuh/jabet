@@ -15,9 +15,10 @@ import java.util.function.Function;
  *
  * <pre>{@code
  * @Bean
- * JabetTreeDefinition<Incident> incidentInvestigation(LlmClient llm) {
+ * JabetTreeDefinition<Incident> incidentInvestigation(LlmClient client) {
+ *   Llm<Incident> llm = Llm.using(client);
  *   return JabetTreeDefinition.of("incident-investigation", Incident.class, root -> root
- *       .subtree(Llm.call(llm, Prompts::propose, Hypothesis.class, Incident::setHypothesis)));
+ *       .subtree("propose", llm.call(Prompts::propose).thenApply(Incident::setHypothesis)));
  * }
  * }</pre>
  *

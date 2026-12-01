@@ -7,23 +7,18 @@ package com.github.warmuuh.jabet.agentic;
  */
 public interface LlmClient {
 
-  /** Returns the model's text answer. */
-  String complete(LlmPrompt prompt);
-
-  /** Returns the model's answer converted to {@code type} (structured output). */
-  <T> T complete(LlmPrompt prompt, Class<T> type);
+  /**
+   * Returns the model's answer as the prompt's {@link LlmPrompt#type() type}: the text answer if
+   * the prompt {@link LlmPrompt#isText() asks for text}, else structured output.
+   */
+  <T> T complete(LlmPrompt<T> prompt);
 
   /**
-   * Like {@link #complete(LlmPrompt)}, with the tokens the call used. The {@link Llm} fragments call
-   * this; the default reports {@link LlmUsage#NONE}.
+   * Like {@link #complete}, with the tokens the call used. The {@link Llm} fragments call this; the
+   * default reports {@link LlmUsage#NONE}.
    */
-  default LlmResult<String> completeWithUsage(LlmPrompt prompt) {
+  default <T> LlmResult<T> completeWithUsage(LlmPrompt<T> prompt) {
     return new LlmResult<>(complete(prompt), LlmUsage.NONE);
-  }
-
-  /** Like {@link #complete(LlmPrompt, Class)}, with the tokens the call used. */
-  default <T> LlmResult<T> completeWithUsage(LlmPrompt prompt, Class<T> type) {
-    return new LlmResult<>(complete(prompt, type), LlmUsage.NONE);
   }
 
   /**

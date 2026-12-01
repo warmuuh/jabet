@@ -19,23 +19,13 @@ final class LoggingLlmClient implements LlmClient {
   }
 
   @Override
-  public String complete(LlmPrompt prompt) {
+  public <T> T complete(LlmPrompt<T> prompt) {
     return completeWithUsage(prompt).value();
   }
 
   @Override
-  public <T> T complete(LlmPrompt prompt, Class<T> type) {
-    return completeWithUsage(prompt, type).value();
-  }
-
-  @Override
-  public LlmResult<String> completeWithUsage(LlmPrompt prompt) {
+  public <T> LlmResult<T> completeWithUsage(LlmPrompt<T> prompt) {
     return logged(delegate.completeWithUsage(prompt));
-  }
-
-  @Override
-  public <T> LlmResult<T> completeWithUsage(LlmPrompt prompt, Class<T> type) {
-    return logged(delegate.completeWithUsage(prompt, type));
   }
 
   private <T> LlmResult<T> logged(LlmResult<T> result) {

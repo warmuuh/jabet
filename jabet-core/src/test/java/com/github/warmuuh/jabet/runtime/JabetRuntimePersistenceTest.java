@@ -324,8 +324,8 @@ class JabetRuntimePersistenceTest {
     JabetRuntime pod = pod("pod-a");
     pod.register("choose", Jabet.tree(services, root -> root
         .choose(bb -> "?", choice -> choice.options().size() - 1, options -> options
-            .action(bb -> {}).label("a")
-            .action(bb -> {}).label("b"))), Investigation.class);
+            .action("a", bb -> {})
+            .action("b", bb -> {}))), Investigation.class);
     TaskWorkResolver resolver = executor.attachedResolvers().getFirst();
 
     // when / then

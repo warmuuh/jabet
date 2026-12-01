@@ -14,7 +14,7 @@ import java.util.function.Consumer;
  */
 public final class ScriptedIncidentLlm implements LlmClient {
 
-  private final List<LlmPrompt> prompts = new CopyOnWriteArrayList<>();
+  private final List<LlmPrompt<?>> prompts = new CopyOnWriteArrayList<>();
   private final Consumer<String> log;
 
   public ScriptedIncidentLlm(Consumer<String> log) {
@@ -22,13 +22,9 @@ public final class ScriptedIncidentLlm implements LlmClient {
   }
 
   @Override
-  public String complete(LlmPrompt prompt) {
-    throw new UnsupportedOperationException("the agent only uses structured output");
-  }
-
-  @Override
-  public <T> T complete(LlmPrompt prompt, Class<T> type) {
+  public <T> T complete(LlmPrompt<T> prompt) {
     prompts.add(prompt);
+    Class<T> type = prompt.type();
     if (type == Hypothesis.class) {
       Hypothesis hypothesis = prompt.user().contains("Disproven so far: none")
           ? new Hypothesis("checkout-db is overloaded", "checkout")
@@ -45,7 +41,7 @@ public final class ScriptedIncidentLlm implements LlmClient {
   }
 
   /** All prompts sent so far, in order. */
-  public List<LlmPrompt> prompts() {
+  public List<LlmPrompt<?>> prompts() {
     return List.copyOf(prompts);
   }
 }

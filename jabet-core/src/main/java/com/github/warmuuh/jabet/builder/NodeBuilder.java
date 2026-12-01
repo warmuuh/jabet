@@ -68,8 +68,8 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
     return append(node);
   }
 
-  /** Describes the node added last, e.g. {@code .action(...).label("load incident")}. */
-  public SELF label(String label) {
+  /** Labels the node that {@code added}, the factory call passed in, just added. */
+  private SELF labeled(String label, SELF added) {
     return describeLast(lastNode("label").getMetadata().withLabel(label));
   }
 
@@ -309,6 +309,128 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
   public SELF cooldown(Duration duration, Consumer<SingleNodeBuilder<BB>> child) {
     return decorator("cooldown", child,
         (id, node) -> new JabetCooldown<>(id, duration, services.clock(), node));
+  }
+
+  // Variants with a label, e.g. {@code .sequence("investigate", steps -> ...)}: the label describes
+  // the node for humans and tooling, and is what {@code choose} offers as option.
+
+  public SELF action(String label, Consumer<BB> action) {
+    return labeled(label, action(action));
+  }
+
+  public SELF actionWithResult(String label, Function<BB, TickResult> action) {
+    return labeled(label, actionWithResult(action));
+  }
+
+  public <I, R> SELF asyncAction(String label, Function<BB, I> input, Work<I, R> work,
+      BiConsumer<BB, R> apply) {
+    return labeled(label, asyncAction(input, work, apply));
+  }
+
+  public <I, R> SELF asyncActionWithResult(String label, Function<BB, I> input, Work<I, R> work,
+      BiFunction<BB, R, TickResult> apply) {
+    return labeled(label, asyncActionWithResult(input, work, apply));
+  }
+
+  public <I, E> SELF requestReply(String label, Function<BB, I> input,
+      Work<CorrelatedRequest<I>, ?> send, Class<E> replyType,
+      Function<? super E, String> correlationOf, BiFunction<BB, ? super E, TickResult> apply) {
+    return labeled(label, requestReply(input, send, replyType, correlationOf, apply));
+  }
+
+  public <E> SELF awaitEvent(String label, Class<E> type, BiConsumer<BB, ? super E> apply) {
+    return labeled(label, awaitEvent(type, apply));
+  }
+
+  public <E> SELF awaitEvent(String label, Class<E> type, BiPredicate<BB, ? super E> matches,
+      BiConsumer<BB, ? super E> apply) {
+    return labeled(label, awaitEvent(type, matches, apply));
+  }
+
+  public <E> SELF awaitEventWithResult(String label, Class<E> type,
+      BiPredicate<BB, ? super E> matches, BiFunction<BB, ? super E, TickResult> apply) {
+    return labeled(label, awaitEventWithResult(type, matches, apply));
+  }
+
+  public <E> SELF pollEvent(String label, Class<E> type,
+      BiFunction<BB, ? super E, TickResult> apply) {
+    return labeled(label, pollEvent(type, apply));
+  }
+
+  public <E> SELF pollEvent(String label, Class<E> type, BiPredicate<BB, ? super E> matches,
+      BiFunction<BB, ? super E, TickResult> apply) {
+    return labeled(label, pollEvent(type, matches, apply));
+  }
+
+  /** Adds the fragment and labels its node, e.g. {@code .subtree("approve fix", Human.approval(...))}. */
+  public SELF subtree(String label, Consumer<SingleNodeBuilder<BB>> fragment) {
+    return labeled(label, subtree(fragment));
+  }
+
+  public SELF condition(String label, Predicate<BB> condition) {
+    return labeled(label, condition(condition));
+  }
+
+  public SELF choose(String label, Function<BB, String> situation, Work<Choice, Integer> decide,
+      Consumer<CompositeBuilder<BB>> children) {
+    return labeled(label, choose(situation, decide, children));
+  }
+
+  public <R> SELF choose(String label, Function<BB, String> situation, Work<Choice, R> decide,
+      BiFunction<BB, R, Integer> apply, Consumer<CompositeBuilder<BB>> children) {
+    return labeled(label, choose(situation, decide, apply, children));
+  }
+
+  public SELF sequence(String label, Consumer<CompositeBuilder<BB>> children) {
+    return labeled(label, sequence(children));
+  }
+
+  public SELF selector(String label, Consumer<CompositeBuilder<BB>> children) {
+    return labeled(label, selector(children));
+  }
+
+  public SELF reactiveSequence(String label, Consumer<CompositeBuilder<BB>> children) {
+    return labeled(label, reactiveSequence(children));
+  }
+
+  public SELF reactiveSelector(String label, Consumer<CompositeBuilder<BB>> children) {
+    return labeled(label, reactiveSelector(children));
+  }
+
+  public SELF parallel(String label, ParallelPolicy policy, Consumer<CompositeBuilder<BB>> children) {
+    return labeled(label, parallel(policy, children));
+  }
+
+  public SELF inverter(String label, Consumer<SingleNodeBuilder<BB>> child) {
+    return labeled(label, inverter(child));
+  }
+
+  public SELF forceSuccess(String label, Consumer<SingleNodeBuilder<BB>> child) {
+    return labeled(label, forceSuccess(child));
+  }
+
+  public SELF forceFailure(String label, Consumer<SingleNodeBuilder<BB>> child) {
+    return labeled(label, forceFailure(child));
+  }
+
+  public SELF once(String label, Consumer<SingleNodeBuilder<BB>> child) {
+    return labeled(label, once(child));
+  }
+
+  public SELF retry(String label, int maxAttempts, Consumer<SingleNodeBuilder<BB>> child) {
+    return labeled(label, retry(maxAttempts, child));
+  }
+
+  public SELF repeat(String label, int times, Consumer<SingleNodeBuilder<BB>> child) {
+    return labeled(label, repeat(times, child));
+  }
+
+  public SELF timeout(String label, Duration duration, Consumer<SingleNodeBuilder<BB>> child) {
+    return labeled(label, timeout(duration, child));
+  }
+
+  public SELF cooldown(String label, Duration duration, Consumer<SingleNodeBuilder<BB>> child) {
+    return labeled(label, cooldown(duration, child));
   }
 
   private SELF decorator(String type, Consumer<SingleNodeBuilder<BB>> child,
