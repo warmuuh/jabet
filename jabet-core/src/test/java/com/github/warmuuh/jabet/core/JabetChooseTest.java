@@ -72,6 +72,53 @@ class JabetChooseTest {
   }
 
   @Test
+  void appliesDecisionValueToGetTheIndex() {
+    // given
+    JabetNode<List<String>, ?> tree = Jabet.tree(services, root -> root
+        .choose(bb -> "error rate up",
+            choice -> "1:queries are slow",
+            (bb, decision) -> {
+              bb.add("reason " + decision.substring(2));
+              return Integer.parseInt(decision.substring(0, 1));
+            },
+            options -> options
+                .action(bb -> bb.add("checked deploy"))
+                .action(bb -> bb.add("checked db"))));
+    TreeState treeState = new TreeState();
+    tree.onTick(blackboard, treeState);
+    executor.completeAll();
+
+    // when
+    TickResult result = tree.onTick(blackboard, treeState);
+
+    // then
+    assertThat(result).isEqualTo(TickResult.SUCCESS);
+    assertThat(blackboard).containsExactly("reason queries are slow", "checked db");
+    assertThat(treeState.isEmpty()).isTrue();
+  }
+
+  @Test
+  void failsIfApplyingTheDecisionThrows() {
+    // given
+    JabetNode<List<String>, ?> tree = Jabet.tree(services, root -> root
+        .choose(bb -> "error rate up",
+            choice -> "not a number",
+            (bb, decision) -> Integer.parseInt(decision),
+            options -> options.action(bb -> bb.add("checked deploy"))));
+    TreeState treeState = new TreeState();
+    tree.onTick(blackboard, treeState);
+    executor.completeAll();
+
+    // when
+    TickResult result = tree.onTick(blackboard, treeState);
+
+    // then
+    assertThat(result).isEqualTo(TickResult.FAILURE);
+    assertThat(blackboard).isEmpty();
+    assertThat(treeState.isEmpty()).isTrue();
+  }
+
+  @Test
   void failsOnInvalidChoice() {
     // given
     JabetNode<List<String>, ?> tree = tree(3);

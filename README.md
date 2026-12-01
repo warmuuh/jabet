@@ -326,12 +326,19 @@ Jabet.<Incident>tree(services, root -> root
 | `Llm.condition(client, question[, onVerdict])` | LLM as judge: `SUCCESS` if its `Verdict` holds, `FAILURE` otherwise |
 | `Llm.agent(client, tools, prompt, type, apply)` | like `Llm.call`, but the LLM may call tools (e.g. Spring AI `@Tool` objects) until it answers |
 | `Llm.selector(client, situation, options)` | the LLM picks one of the labeled options to run, based on the situation |
+| `Llm.budget(maxTokens, body)` | runs `body` while the blackboard's token usage stays below `maxTokens`, cancels it (`FAILURE`) once used up |
 | `Human.approval(channel, name, question, onResponse)` | asks once, waits for the answer; `SUCCESS` if approved, `FAILURE` if rejected |
 | `Human.input(channel, name, question, onAnswer)` | asks once, waits for a text answer |
 
-Fragment nodes carry a kind (`llm`, `llm-agent`, `llm-condition`, `llm-selector`, `human-approval`,
-`human-input`) for tooling. A token budget is a guard for now:
-`reactiveSequence(budget -> budget.condition(bb -> bb.tokensUsed() < max).subtree(...))`.
+Fragment nodes carry a kind (`llm`, `llm-agent`, `llm-condition`, `llm-selector`, `llm-budget`,
+`human-approval`, `human-input`) for tooling.
+
+Token usage: if the blackboard implements `LlmUsageTracking` (a `getLlmUsage` / `setLlmUsage` pair
+holding an `LlmUsage`), every `Llm` fragment adds the tokens of its call, as reported by
+`LlmClient.completeWithUsage` (`SpringAiLlmClient` reads them from the response metadata). The usage
+is part of the blackboard, so it survives restarts and moves with the run. `Llm.budget` checks it in
+a reactive guard; a call's usage is only known when it finishes, so the call that crosses the budget
+still completes.
 
 LLM calls run as async tasks, so reactive guards can cancel them and a distributed executor can run
 them on any pod. `Human.*` sends the question through the `HumanChannel`; the channel's integration

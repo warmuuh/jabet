@@ -10,9 +10,26 @@ final class ScriptedLlmClient implements LlmClient {
   private final Function<LlmPrompt, Object> answer;
   private final List<LlmPrompt> prompts = new CopyOnWriteArrayList<>();
   private final List<Object> tools = new CopyOnWriteArrayList<>();
+  private final LlmUsage usagePerCall;
 
   ScriptedLlmClient(Function<LlmPrompt, Object> answer) {
+    this(answer, LlmUsage.NONE);
+  }
+
+  /** Reports {@code usagePerCall} for every call. */
+  ScriptedLlmClient(Function<LlmPrompt, Object> answer, LlmUsage usagePerCall) {
     this.answer = answer;
+    this.usagePerCall = usagePerCall;
+  }
+
+  @Override
+  public LlmResult<String> completeWithUsage(LlmPrompt prompt) {
+    return new LlmResult<>(complete(prompt), usagePerCall);
+  }
+
+  @Override
+  public <T> LlmResult<T> completeWithUsage(LlmPrompt prompt, Class<T> type) {
+    return new LlmResult<>(complete(prompt, type), usagePerCall);
   }
 
   @Override

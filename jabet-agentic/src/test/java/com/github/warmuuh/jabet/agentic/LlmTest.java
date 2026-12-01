@@ -159,7 +159,93 @@ class LlmTest {
     assertThat(result).isEqualTo(TickResult.FAILURE);
   }
 
+  /** Blackboard that tracks LLM usage. */
+  static final class Tracked implements LlmUsageTracking {
+    private LlmUsage llmUsage = LlmUsage.NONE;
+    private final List<Object> results = new ArrayList<>();
+
+    @Override
+    public LlmUsage getLlmUsage() {
+      return llmUsage;
+    }
+
+    @Override
+    public void setLlmUsage(LlmUsage llmUsage) {
+      this.llmUsage = llmUsage;
+    }
+  }
+
+  @Test
+  void fragmentsAddUsageToTrackingBlackboard() {
+    // given
+    ScriptedLlmClient llm = new ScriptedLlmClient(prompt -> switch (prompt.user()) {
+      case "hypothesis" -> new Hypothesis("bad deploy", 0.7);
+      case "summary" -> "all good";
+      default -> prompt.user().startsWith("Situation") ? new Selection(0, "first")
+          : new Verdict(true, "holds");
+    }, new LlmUsage(100, 20));
+    JabetNode<Tracked, ?> tree = Jabet.tree(services, root -> root
+        .sequence(seq -> seq
+            .subtree(Llm.call(llm, bb -> LlmPrompt.user("hypothesis"), Hypothesis.class,
+                (bb, h) -> bb.results.add(h)))
+            .subtree(Llm.text(llm, bb -> LlmPrompt.user("summary"), (bb, text) -> bb.results.add(text)))
+            .subtree(Llm.condition(llm, bb -> LlmPrompt.user("holds?")))
+            .subtree(Llm.selector(llm, bb -> "next", options -> options
+                .action(bb -> bb.results.add("option 0")).label("first")))));
+    Tracked tracked = new Tracked();
+
+    // when
+    TickResult result = tickUntilDone(tree, tracked);
+
+    // then
+    assertThat(result).isEqualTo(TickResult.SUCCESS);
+    assertThat(tracked.results).containsExactly(new Hypothesis("bad deploy", 0.7), "all good", "option 0");
+    assertThat(tracked.getLlmUsage()).isEqualTo(new LlmUsage(400, 80));
+  }
+
+  @Test
+  void budgetCancelsBodyOnceTokensAreUsedUp() {
+    // given
+    ScriptedLlmClient llm = new ScriptedLlmClient(prompt -> "more", new LlmUsage(8, 2));
+    JabetNode<Tracked, ?> tree = Jabet.tree(services, root -> root
+        .subtree(Llm.budget(25, body -> body
+            .repeat(10, again -> again
+                .subtree(Llm.text(llm, bb -> LlmPrompt.user("next"), (bb, text) -> bb.results.add(text)))))));
+    Tracked tracked = new Tracked();
+
+    // when
+    TickResult result = tickUntilDone(tree, tracked);
+
+    // then
+    assertThat(result).isEqualTo(TickResult.FAILURE);
+    assertThat(tracked.results).hasSize(3); // the third call crosses the budget
+    assertThat(tracked.getLlmUsage().totalTokens()).isEqualTo(30);
+    assertThat(llm.prompts()).hasSize(4); // the fourth call started in the same tick; its result is dropped
+    assertThat(tree.getMetadata().kind()).isEqualTo("llm-budget");
+  }
+
+  @Test
+  void budgetSucceedsWithinLimit() {
+    // given
+    ScriptedLlmClient llm = new ScriptedLlmClient(prompt -> "done", new LlmUsage(8, 2));
+    JabetNode<Tracked, ?> tree = Jabet.tree(services, root -> root
+        .subtree(Llm.budget(25, body -> body
+            .subtree(Llm.text(llm, bb -> LlmPrompt.user("once"), (bb, text) -> bb.results.add(text))))));
+    Tracked tracked = new Tracked();
+
+    // when
+    TickResult result = tickUntilDone(tree, tracked);
+
+    // then
+    assertThat(result).isEqualTo(TickResult.SUCCESS);
+    assertThat(tracked.results).containsExactly("done");
+  }
+
   private TickResult tickUntilDone(JabetNode<List<Object>, ?> tree) {
+    return tickUntilDone(tree, blackboard);
+  }
+
+  private <BB> TickResult tickUntilDone(JabetNode<BB, ?> tree, BB blackboard) {
     TreeState treeState = new TreeState();
     TickResult result = tree.onTick(blackboard, treeState);
     while (result == TickResult.RUNNING) {

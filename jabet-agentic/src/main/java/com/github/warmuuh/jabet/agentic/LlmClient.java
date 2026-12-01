@@ -14,6 +14,19 @@ public interface LlmClient {
   <T> T complete(LlmPrompt prompt, Class<T> type);
 
   /**
+   * Like {@link #complete(LlmPrompt)}, with the tokens the call used. The {@link Llm} fragments call
+   * this; the default reports {@link LlmUsage#NONE}.
+   */
+  default LlmResult<String> completeWithUsage(LlmPrompt prompt) {
+    return new LlmResult<>(complete(prompt), LlmUsage.NONE);
+  }
+
+  /** Like {@link #complete(LlmPrompt, Class)}, with the tokens the call used. */
+  default <T> LlmResult<T> completeWithUsage(LlmPrompt prompt, Class<T> type) {
+    return new LlmResult<>(complete(prompt, type), LlmUsage.NONE);
+  }
+
+  /**
    * A client that lets the model call the given tools before it answers (the tool-calling loop runs
    * inside the client). What a tool object is depends on the implementation, e.g. objects with
    * Spring AI {@code @Tool} methods.

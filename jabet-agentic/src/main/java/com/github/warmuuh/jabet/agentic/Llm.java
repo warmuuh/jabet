@@ -12,6 +12,8 @@ import java.util.function.Function;
  * LLM fragments, added with {@code .subtree(...)}; their nodes have kind {@code llm},
  * {@code llm-agent}, {@code llm-condition} or {@code llm-selector}. Calls run as async tasks: the tick isn't
  * blocked, reactive guards can cancel them, and with a distributed executor they run on any pod.
+ * If the blackboard implements {@link LlmUsageTracking}, every call adds the tokens it used; see
+ * {@link #budget}.
  *
  * <pre>{@code
  * .subtree(Llm.call(llm,
@@ -37,7 +39,8 @@ public final class Llm {
   /** Calls the LLM and applies its answer, converted to {@code type}, to the blackboard. */
   public static <BB, T> Consumer<SingleNodeBuilder<BB>> call(LlmClient client,
       Function<BB, LlmPrompt> prompt, Class<T> type, BiConsumer<BB, T> apply) {
-    return fragment -> fragment.asyncAction(prompt, p -> client.complete(p, type), apply).kind("llm");
+    return fragment -> fragment.asyncAction(prompt, p -> client.completeWithUsage(p, type),
+        tracked(apply)).kind("llm");
   }
 
   /**
@@ -48,8 +51,8 @@ public final class Llm {
   public static <BB, T> Consumer<SingleNodeBuilder<BB>> agent(LlmClient client, Object[] tools,
       Function<BB, LlmPrompt> prompt, Class<T> type, BiConsumer<BB, T> apply) {
     LlmClient withTools = client.withTools(tools);
-    return fragment -> fragment.asyncAction(prompt, p -> withTools.complete(p, type), apply)
-        .kind("llm-agent");
+    return fragment -> fragment.asyncAction(prompt, p -> withTools.completeWithUsage(p, type),
+        tracked(apply)).kind("llm-agent");
   }
 
   /**
@@ -59,7 +62,12 @@ public final class Llm {
   public static <BB> Consumer<SingleNodeBuilder<BB>> selector(LlmClient client,
       Function<BB, String> situation, Consumer<CompositeBuilder<BB>> options) {
     return fragment -> fragment
-        .choose(situation, choice -> client.complete(selectionPrompt(choice), Selection.class).option(),
+        .choose(situation,
+            choice -> client.completeWithUsage(selectionPrompt(choice), Selection.class),
+            (blackboard, result) -> {
+              LlmUsageTracking.record(blackboard, result.usage());
+              return result.value().option();
+            },
             options)
         .kind("llm-selector");
   }
@@ -75,8 +83,8 @@ public final class Llm {
   /** Calls the LLM and applies its text answer to the blackboard. */
   public static <BB> Consumer<SingleNodeBuilder<BB>> text(LlmClient client,
       Function<BB, LlmPrompt> prompt, BiConsumer<BB, String> apply) {
-    return fragment -> fragment.<LlmPrompt, String>asyncAction(prompt, client::complete, apply)
-        .kind("llm");
+    return fragment -> fragment.<LlmPrompt, LlmResult<String>>asyncAction(prompt,
+        client::completeWithUsage, tracked(apply)).kind("llm");
   }
 
   /** LLM as judge: succeeds if the LLM's {@link Verdict} holds, fails otherwise. */
@@ -90,12 +98,41 @@ public final class Llm {
       Function<BB, LlmPrompt> question, BiConsumer<BB, Verdict> onVerdict) {
     return fragment -> fragment.asyncActionWithResult(
         question.andThen(Llm::withVerdictInstruction),
-        p -> client.complete(p, Verdict.class),
-        (blackboard, verdict) -> {
-          onVerdict.accept(blackboard, verdict);
-          return verdict.holds() ? TickResult.SUCCESS : TickResult.FAILURE;
+        p -> client.completeWithUsage(p, Verdict.class),
+        (blackboard, result) -> {
+          LlmUsageTracking.record(blackboard, result.usage());
+          onVerdict.accept(blackboard, result.value());
+          return result.value().holds() ? TickResult.SUCCESS : TickResult.FAILURE;
         })
         .kind("llm-condition");
+  }
+
+  /**
+   * Runs {@code body} while the blackboard's {@link LlmUsageTracking#getLlmUsage() usage} stays
+   * below {@code maxTokens}: a reactive guard checks it every tick and cancels the body (the
+   * fragment fails) once the budget is used up. A call's usage is only known when it finishes, so
+   * the call that crosses the budget still completes; calls still running then are cancelled.
+   * Kind {@code llm-budget}.
+   */
+  public static <BB extends LlmUsageTracking> Consumer<SingleNodeBuilder<BB>> budget(long maxTokens,
+      Consumer<SingleNodeBuilder<BB>> body) {
+    if (maxTokens < 1) {
+      throw new IllegalArgumentException("maxTokens must be >= 1, was " + maxTokens);
+    }
+    return fragment -> fragment
+        .reactiveSequence(guarded -> guarded
+            .condition(blackboard -> blackboard.getLlmUsage() == null
+                || blackboard.getLlmUsage().totalTokens() < maxTokens)
+            .label("within " + maxTokens + " tokens")
+            .subtree(body))
+        .kind("llm-budget");
+  }
+
+  private static <BB, T> BiConsumer<BB, LlmResult<T>> tracked(BiConsumer<BB, T> apply) {
+    return (blackboard, result) -> {
+      LlmUsageTracking.record(blackboard, result.usage());
+      apply.accept(blackboard, result.value());
+    };
   }
 
   private static LlmPrompt withVerdictInstruction(LlmPrompt prompt) {

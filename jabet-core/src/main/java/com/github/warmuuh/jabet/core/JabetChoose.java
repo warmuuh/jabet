@@ -6,13 +6,15 @@ import com.github.warmuuh.jabet.spi.TaskId;
 import com.github.warmuuh.jabet.spi.TaskRequest;
 import com.github.warmuuh.jabet.spi.TaskStatus;
 import java.util.List;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 
 /**
  * Composite that first decides, as a task, which single child to run (e.g. an LLM picking the most
  * promising investigation), then runs only that child and returns its result. The decision gets a
- * {@link Choice} with the children's labels; an index out of range fails the node. A new decision
- * is made every time the node starts again.
+ * {@link Choice} with the children's labels and returns a value; {@code apply} turns it into the
+ * child index on the ticking thread (and may record more of the decision on the blackboard). An
+ * index out of range fails the node. A new decision is made every time the node starts again.
  */
 public final class JabetChoose<BB> extends JabetAbstractNode<BB, ChooseMemory> implements TaskNode {
 
@@ -21,16 +23,19 @@ public final class JabetChoose<BB> extends JabetAbstractNode<BB, ChooseMemory> i
 
   private final TaskExecutor taskExecutor;
   private final Function<BB, String> situation;
-  private final Work<Choice, Integer> decide;
+  private final Work<Choice, ?> decide;
+  private final BiFunction<BB, Object, Integer> apply;
   private final List<JabetNode<BB, ?>> nodes;
   private final List<String> options;
 
-  public JabetChoose(NodeId nodeId, TaskExecutor taskExecutor, Function<BB, String> situation,
-      Work<Choice, Integer> decide, List<JabetNode<BB, ?>> nodes) {
+  @SuppressWarnings("unchecked")
+  public <R> JabetChoose(NodeId nodeId, TaskExecutor taskExecutor, Function<BB, String> situation,
+      Work<Choice, R> decide, BiFunction<BB, ? super R, Integer> apply, List<JabetNode<BB, ?>> nodes) {
     super(nodeId, new ChooseMemory(null, null));
     this.taskExecutor = taskExecutor;
     this.situation = situation;
     this.decide = decide;
+    this.apply = (blackboard, value) -> apply.apply(blackboard, (R) value);
     this.nodes = List.copyOf(nodes);
     this.options = this.nodes.stream().map(JabetChoose::describe).toList();
   }
@@ -62,13 +67,13 @@ public final class JabetChoose<BB> extends JabetAbstractNode<BB, ChooseMemory> i
       if (status instanceof TaskStatus.Pending) {
         return TickResult.RUNNING;
       }
-      if (!(status instanceof TaskStatus.Succeeded(Object value))
-          || !(value instanceof Number index)
-          || index.intValue() < 0 || index.intValue() >= nodes.size()) {
+      Integer index = status instanceof TaskStatus.Succeeded(Object value)
+          ? applyDecision(blackboard, value) : null;
+      if (index == null || index < 0 || index >= nodes.size()) {
         resetMemory(treeState);
         return TickResult.FAILURE;
       }
-      chosen = index.intValue();
+      chosen = index;
       setMemory(treeState, new ChooseMemory(null, chosen));
     }
     TickResult result = nodes.get(chosen).onTick(blackboard, treeState);
@@ -76,6 +81,14 @@ public final class JabetChoose<BB> extends JabetAbstractNode<BB, ChooseMemory> i
       resetMemory(treeState);
     }
     return result;
+  }
+
+  private Integer applyDecision(BB blackboard, Object value) {
+    try {
+      return apply.apply(blackboard, value);
+    } catch (Exception e) {
+      return null;
+    }
   }
 
   private TickResult startDecision(BB blackboard, TreeState treeState) {

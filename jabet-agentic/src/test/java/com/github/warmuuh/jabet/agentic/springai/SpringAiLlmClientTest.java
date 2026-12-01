@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.github.warmuuh.jabet.agentic.LlmClient;
 import com.github.warmuuh.jabet.agentic.LlmPrompt;
+import com.github.warmuuh.jabet.agentic.LlmResult;
+import com.github.warmuuh.jabet.agentic.LlmUsage;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.Test;
@@ -11,6 +13,8 @@ import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.MessageType;
+import org.springframework.ai.chat.metadata.ChatResponseMetadata;
+import org.springframework.ai.chat.metadata.DefaultUsage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
@@ -41,7 +45,8 @@ class SpringAiLlmClientTest {
     @Override
     public ChatResponse call(Prompt prompt) {
       prompts.add(prompt);
-      return new ChatResponse(List.of(new Generation(new AssistantMessage(answer))));
+      return new ChatResponse(List.of(new Generation(new AssistantMessage(answer))),
+          ChatResponseMetadata.builder().usage(new DefaultUsage(120, 30)).build());
     }
   }
 
@@ -113,5 +118,22 @@ class SpringAiLlmClientTest {
 
     // then
     assertThat(hypothesis).isEqualTo(new Hypothesis("bad deploy", 0.8));
+  }
+
+  @Test
+  void reportsTokenUsage() {
+    // given
+    FakeChatModel model = new FakeChatModel("{\"cause\": \"bad deploy\", \"confidence\": 0.8}");
+    SpringAiLlmClient client = new SpringAiLlmClient(ChatClient.create(model));
+
+    // when
+    LlmResult<Hypothesis> structured = client.completeWithUsage(LlmPrompt.user("Propose a cause"),
+        Hypothesis.class);
+    LlmResult<String> text = client.completeWithUsage(LlmPrompt.user("Propose a cause"));
+
+    // then
+    assertThat(structured).isEqualTo(new LlmResult<>(new Hypothesis("bad deploy", 0.8), new LlmUsage(120, 30)));
+    assertThat(text.usage()).isEqualTo(new LlmUsage(120, 30));
+    assertThat(text.value()).contains("bad deploy");
   }
 }

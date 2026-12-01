@@ -188,8 +188,18 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
    */
   public SELF choose(Function<BB, String> situation, Work<Choice, Integer> decide,
       Consumer<CompositeBuilder<BB>> children) {
+    return choose(situation, decide, (blackboard, index) -> index, children);
+  }
+
+  /**
+   * Like {@link #choose(Function, Work, Consumer)}, but {@code decide} returns any task value (e.g.
+   * the index with a reason) and {@code apply} turns it into the index to run. {@code apply} runs on
+   * the ticking thread, so it may also record the decision on the blackboard.
+   */
+  public <R> SELF choose(Function<BB, String> situation, Work<Choice, R> decide,
+      BiFunction<BB, R, Integer> apply, Consumer<CompositeBuilder<BB>> children) {
     return composite("choose", children,
-        (id, nodes) -> new JabetChoose<>(id, services.taskExecutor(), situation, decide, nodes));
+        (id, nodes) -> new JabetChoose<>(id, services.taskExecutor(), situation, decide, apply, nodes));
   }
 
   /** Runs children in order until one fails (logical AND). */

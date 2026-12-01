@@ -61,7 +61,9 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   unique tree names / run ids, since the tables are shared between tests.
 - `jabet-agentic` – fragments in `com.github.warmuuh.jabet.agentic`: `Human` (approval / input via
   `HumanChannel`, `HumanRequest`, `HumanResponse`, `InMemoryHumanChannel`) and `Llm` (call / text /
-  condition via `LlmClient`, `LlmPrompt`, `Verdict`). `springai/SpringAiLlmClient` needs Spring AI
+  condition / selector / agent / budget via `LlmClient`, `LlmPrompt`, `Verdict`). Usage: clients
+  report `LlmUsage` through `completeWithUsage` (task result `LlmResult<T>`); fragments add it to
+  blackboards implementing `LlmUsageTracking`; `Llm.budget` guards on it. `springai/SpringAiLlmClient` needs Spring AI
   2.x, an `optional` dependency: never use Spring AI types outside the `springai` package.
   Fragments set a `kind` (and `Human.*` a label = question name). Tools for `Llm.agent` are passed
   to `LlmClient.withTools(...)`; for Spring AI they are objects with `@Tool` methods.
@@ -89,7 +91,7 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   `getMemory`/`setMemory`/`resetMemory` helpers), `TreeState`, `NodeMemory`, `TickResult`, and the
   node implementations: leaves `JabetAction`, `JabetCondition`, `JabetAsyncAction`; composites
   `JabetSequence`, `JabetSelector`, `JabetParallel`, `JabetReactiveSequence`, `JabetReactiveSelector`,
-  `JabetChoose` (decision as a task, input `Choice`); decorators (sealed base `JabetDecorator`) `JabetInverter`, `JabetForceSuccess`,
+  `JabetChoose` (decision as a task, input `Choice`, result mapped to the index by `apply`); decorators (sealed base `JabetDecorator`) `JabetInverter`, `JabetForceSuccess`,
   `JabetForceFailure`, `JabetOnce`, `JabetRetry`, `JabetRepeat`, `JabetTimeout`, `JabetCooldown`.
   `TreeState` carries the run's `RunId`, the tree name and a transient wake-up request for the tick
   loop, plus the run's event inbox (`addEvent`, `takeEvent`). `JabetAsyncAction.execute(input)` is
