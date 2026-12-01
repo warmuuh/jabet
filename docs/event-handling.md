@@ -253,9 +253,10 @@ These follow directly from the design. Keep them in mind when you build trees wi
   inbox, and the next `awaitEvent` with the same name takes it, e.g. the next attempt inside a
   `retry`, possibly before the new question has reached anyone. Use distinct names per attempt if
   that matters.
-- **`pollEvent` takes everything of its type.** It has no match predicate, and every event it
-  drains is gone, even if `apply` returned `FAILURE`. Don't wait with `awaitEvent` for an event
-  type that a guard polls at the same time. The guard runs first and drains the events.
+- **`pollEvent` takes everything that matches.** Every event it drains is gone, even if `apply`
+  returned `FAILURE`. Without a match predicate that is every event of its type, so a guard that
+  polls a type drains the events an `awaitEvent` elsewhere waits for (the guard runs first). Give
+  the guard a predicate (`pollEvent(type, matches, apply)`) to leave the others in the inbox.
 - **Unconsumed events stay until they expire.** Events that no node takes stay in the inbox (and
   so in every saved state) until the run ends, unless the runtime has an `eventExpiry`. Then they
   are dropped before a tick once they are older than that. The age counts from when the owner moved

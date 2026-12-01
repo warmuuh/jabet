@@ -160,7 +160,16 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
    * guards, e.g. to abort when a chat message says "false alarm".
    */
   public <E> SELF pollEvent(Class<E> type, BiFunction<BB, ? super E, TickResult> apply) {
-    return add(new JabetPollEvent<>(nextId(), type, apply));
+    return pollEvent(type, (blackboard, event) -> true, apply);
+  }
+
+  /**
+   * Like {@link #pollEvent(Class, BiFunction)}, but only takes events that match; the others stay
+   * in the inbox, so a guard and an {@code awaitEvent} can share an event type.
+   */
+  public <E> SELF pollEvent(Class<E> type, BiPredicate<BB, ? super E> matches,
+      BiFunction<BB, ? super E, TickResult> apply) {
+    return add(new JabetPollEvent<>(nextId(), type, matches, apply));
   }
 
   /**
