@@ -10,6 +10,7 @@ import com.github.warmuuh.jabet.builder.SingleNodeBuilder;
 import com.github.warmuuh.jabet.core.JabetNode;
 import com.github.warmuuh.jabet.core.ParallelPolicy;
 import com.github.warmuuh.jabet.core.TickResult;
+import com.github.warmuuh.jabet.core.Work;
 import java.time.Duration;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -83,7 +84,7 @@ public final class IncidentInvestigationAgent {
   }
 
   /** One evidence source: optional (the investigation goes on without it) and time-boxed. */
-  private static Consumer<SingleNodeBuilder<Investigation>> evidence(Function<Hypothesis, Evidence> query) {
+  private static Consumer<SingleNodeBuilder<Investigation>> evidence(Work<Hypothesis, Evidence> query) {
     return source -> source
         .forceSuccess(optional -> optional
             .timeout(TOOL_TIMEOUT, bounded -> bounded

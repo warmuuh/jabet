@@ -21,12 +21,12 @@ public final class JabetChoose<BB> extends JabetAbstractNode<BB, ChooseMemory> i
 
   private final TaskExecutor taskExecutor;
   private final Function<BB, String> situation;
-  private final Function<Choice, Integer> decide;
+  private final Work<Choice, Integer> decide;
   private final List<JabetNode<BB, ?>> nodes;
   private final List<String> options;
 
   public JabetChoose(NodeId nodeId, TaskExecutor taskExecutor, Function<BB, String> situation,
-      Function<Choice, Integer> decide, List<JabetNode<BB, ?>> nodes) {
+      Work<Choice, Integer> decide, List<JabetNode<BB, ?>> nodes) {
     super(nodeId, new ChooseMemory(null, null));
     this.taskExecutor = taskExecutor;
     this.situation = situation;
@@ -94,7 +94,7 @@ public final class JabetChoose<BB> extends JabetAbstractNode<BB, ChooseMemory> i
 
   @Override
   public Object execute(Object taskInput) {
-    return decide.apply((Choice) taskInput);
+    return Work.run(decide, (Choice) taskInput);
   }
 
   @Override

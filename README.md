@@ -93,7 +93,8 @@ touches the blackboard:
     .asyncAction(bb -> bb.hypothesis(), h -> kibana.searchLogs(h), Incident::addEvidence))
 ```
 
-Background work runs on the `TaskExecutor` of the tree's `JabetServices`. `Jabet.tree(...)` uses an
+The work function is a `Work<I, R>`, which may throw checked exceptions (e.g. `IOException` of a
+tool client); any exception fails the node. Background work runs on the `TaskExecutor` of the tree's `JabetServices`. `Jabet.tree(...)` uses an
 in-memory executor on virtual threads and the system clock. Pass your own with
 `Jabet.tree(services, root -> ...)`, e.g. a fake clock in tests or, later, a distributed executor.
 Cancelling an async action (directly, through `timeout`, or because a `parallel` was decided)
@@ -341,7 +342,6 @@ reactiveSelector
 
 ## Limitations
 
-- Work functions of async actions are plain `Function`s; wrap checked exceptions.
 - The JSON codec loses generic type arguments of task values; use records or simple types.
 - Changing a tree's structure breaks resuming runs that are in progress (no tree versioning yet).
 - `run.update(...)` only reaches runs owned by the same pod; use `runtime.signal(...)` across pods.

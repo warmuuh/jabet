@@ -140,6 +140,10 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 - Metadata is set by the builder through `JabetAbstractNode.describe(...)` (`.label` / `.kind` apply
   to the node added last). It is the only thing on a node that changes after construction, and
   only while the tree is being built.
+- User-facing work functions (`asyncAction`, `choose`) are `Work<I, R>` (may throw checked
+  exceptions); nodes run them through `Work.run`, which wraps checked exceptions in
+  `WorkFailedException`. The SPI (`TaskExecutor.submit`, `TaskWorkResolver`) keeps plain
+  `Function`s.
 - Async nodes: user code that touches the blackboard runs on the ticking thread only; the
   background part gets an explicit input value and returns a value. Memory stores the `TaskId`.
   Cancelling must call `TaskExecutor.cancel`.
@@ -198,8 +202,6 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 
 ## Known limitations
 
-- Work functions of async actions are plain `Function`s: checked exceptions (e.g. `IOException`
-  from HTTP/LLM clients) must be wrapped.
 - Task values lose generic type arguments in the JSON codec: use records or simple types as task
   inputs and results, not `List<MyRecord>`.
 - Changing a tree's structure breaks resuming runs that are in progress (no tree versioning yet).
@@ -237,8 +239,8 @@ JUnit Jupiter 6 + AssertJ, in each module's `src/test/java`. Assert on results; 
 - Multi-pod tests: two `JabetRuntime`s with `recoverAutomatically(false)` sharing one store and one
   `ManualTaskExecutor` (see `JabetRuntimePersistenceTest`). Look runs up with `find` before their
   tasks complete, as finished runs are no longer active.
-- Async work functions are plain `Function`s: test code that blocks must handle
-  `InterruptedException` itself.
+- Work passed directly to `TaskExecutor.submit` (SPI tests) is a plain `Function`: test code that
+  blocks there must handle `InterruptedException` itself.
 - Assert that `TreeState` is empty after a terminal result, so leaked memory gets caught
   (except for `Once` caches, which stay until reset).
 

@@ -84,6 +84,24 @@ class JabetAsyncActionTest {
   }
 
   @Test
+  void failsWhenWorkThrowsCheckedException() {
+    // given: e.g. an HTTP client of a tool
+    JabetNode<List<String>, ?> failing = Jabet.tree(services, root -> root
+        .<String, String>asyncAction(bb -> bb.getFirst(), incident -> {
+          throw new java.io.IOException("grafana unreachable");
+        }, List::add));
+    TreeState treeState = new TreeState();
+    failing.onTick(blackboard, treeState);
+    executor.completeAll();
+
+    // when
+    TickResult result = failing.onTick(blackboard, treeState);
+
+    // then
+    assertThat(result).isEqualTo(TickResult.FAILURE);
+  }
+
+  @Test
   void failsWithoutSubmittingWhenInputThrows() {
     // given
     JabetNode<List<String>, ?> failing = Jabet.tree(services, root -> root

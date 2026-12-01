@@ -27,11 +27,11 @@ public final class JabetAsyncAction<BB, I, R> extends JabetAbstractNode<BB, Asyn
 
   private final TaskExecutor taskExecutor;
   private final Function<BB, I> input;
-  private final Function<I, R> work;
+  private final Work<I, R> work;
   private final BiFunction<BB, R, TickResult> apply;
 
   public JabetAsyncAction(NodeId nodeId, TaskExecutor taskExecutor, Function<BB, I> input,
-      Function<I, R> work, BiFunction<BB, R, TickResult> apply) {
+      Work<I, R> work, BiFunction<BB, R, TickResult> apply) {
     super(nodeId, new AsyncMemory(null));
     this.taskExecutor = taskExecutor;
     this.input = input;
@@ -81,7 +81,7 @@ public final class JabetAsyncAction<BB, I, R> extends JabetAbstractNode<BB, Asyn
   @Override
   @SuppressWarnings("unchecked")
   public Object execute(Object taskInput) {
-    return work.apply((I) taskInput);
+    return Work.run(work, (I) taskInput);
   }
 
   @SuppressWarnings("unchecked")

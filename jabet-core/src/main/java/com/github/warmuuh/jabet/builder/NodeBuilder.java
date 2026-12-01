@@ -27,6 +27,7 @@ import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.NodeMetadata;
 import com.github.warmuuh.jabet.core.ParallelPolicy;
 import com.github.warmuuh.jabet.core.TickResult;
+import com.github.warmuuh.jabet.core.Work;
 import com.github.warmuuh.jabet.exception.JabetException;
 import java.time.Duration;
 import java.util.List;
@@ -107,10 +108,11 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
    * only parts that touch the blackboard.
    *
    * @param input reads what the work needs from the blackboard
-   * @param work the slow part, e.g. an LLM or tool call; must not access the blackboard
+   * @param work the slow part, e.g. an LLM or tool call; may throw checked exceptions; must not
+   *     access the blackboard
    * @param apply writes the result of the work to the blackboard
    */
-  public <I, R> SELF asyncAction(Function<BB, I> input, Function<I, R> work, BiConsumer<BB, R> apply) {
+  public <I, R> SELF asyncAction(Function<BB, I> input, Work<I, R> work, BiConsumer<BB, R> apply) {
     return asyncActionWithResult(input, work, (blackboard, result) -> {
       apply.accept(blackboard, result);
       return TickResult.SUCCESS;
@@ -121,7 +123,7 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
    * Like {@link #asyncAction}, but {@code apply} decides the result ({@code SUCCESS} or
    * {@code FAILURE}), e.g. depending on an LLM's verdict.
    */
-  public <I, R> SELF asyncActionWithResult(Function<BB, I> input, Function<I, R> work,
+  public <I, R> SELF asyncActionWithResult(Function<BB, I> input, Work<I, R> work,
       BiFunction<BB, R, TickResult> apply) {
     return add(new JabetAsyncAction<>(nextId(), services.taskExecutor(), input, work, apply));
   }
@@ -184,7 +186,7 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
    * {@code situation} and the children's labels as options and returns the index to run; it may run
    * on another pod. See {@code Llm.selector} for an LLM making the choice.
    */
-  public SELF choose(Function<BB, String> situation, Function<Choice, Integer> decide,
+  public SELF choose(Function<BB, String> situation, Work<Choice, Integer> decide,
       Consumer<CompositeBuilder<BB>> children) {
     return composite("choose", children,
         (id, nodes) -> new JabetChoose<>(id, services.taskExecutor(), situation, decide, nodes));
