@@ -44,7 +44,8 @@ source ~/.sdkman/bin/sdkman-init.sh && sdk use java 25-tem && mvn test
   empty composites).
 - `core/` – engine: `JabetNode` (contract), `JabetAbstractNode` (holds `NodeId` + initial memory and
   `getMemory`/`setMemory`/`resetMemory` helpers), `TreeState`, `NodeMemory`, `TickResult`, and the
-  node implementations (`JabetSequence`, `JabetAction`).
+  node implementations: leaves `JabetAction`, `JabetCondition`; composites `JabetSequence`,
+  `JabetSelector`.
 - `agentic/` – `Prompt` is an old experiment; ignore it and don't build on it.
 - `exception/` – `JabetException` (runtime) and subtypes.
 
@@ -54,7 +55,10 @@ source ~/.sdkman/bin/sdkman-init.sh && sdk use java 25-tem && mvn test
   `final` node classes. Every new node type must be added to the `permits` clause of
   `JabetAbstractNode` and live in `core/`. Users extend via leaf lambdas, never by subclassing.
 - Every new node type needs a factory method in `NodeBuilder`; composites get a
-  `Consumer<CompositeBuilder<BB>>` and must reject having no children.
+  `Consumer<CompositeBuilder<BB>>` and must reject having no children (see `composite(...)`).
+- Don't overload builder methods with functional interfaces of the same arity (e.g. `Consumer<BB>`
+  and `Function<BB, ?>`): `bb -> foo(bb)` fits both and won't compile. Use distinct names instead
+  (`action` / `actionWithResult`).
 - Every node implements the lifecycle: `getChildren()`, `cancel(TreeState)` (stop running work in the
   subtree, clear its memory; no-op if not running) and `reset(TreeState)` (clear memory of the whole
   subtree, no side effects).
@@ -98,9 +102,9 @@ JUnit Jupiter 6 + AssertJ, in `src/test/java`. Assert on results; don't just pri
 `// given` / `// when` / `// then` sections.
 
 - Build trees through `Jabet.tree(...)` in tests, not node constructors, so IDs match real usage.
-- The node hierarchy is sealed, so tests cannot write fake nodes. To test `RUNNING`-dependent
-  behaviour (resume, cancel), put the memory records into `TreeState` by hand, e.g.
-  `treeState.put(NodeId.root(), new SequenceMemory(1))`.
+- The node hierarchy is sealed, so tests cannot write fake nodes. To get `RUNNING`, use
+  `actionWithResult(bb -> done.get() ? SUCCESS : RUNNING)`. To set up a specific state, put memory
+  records into `TreeState` by hand, e.g. `treeState.put(NodeId.root(), new SequenceMemory(1))`.
 - Assert that `TreeState` is empty after a terminal result, so leaked memory gets caught.
 
 ## Commits

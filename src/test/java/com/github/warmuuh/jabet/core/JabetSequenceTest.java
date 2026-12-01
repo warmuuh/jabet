@@ -6,6 +6,7 @@ import com.github.warmuuh.jabet.Jabet;
 import com.github.warmuuh.jabet.core.JabetSequence.SequenceMemory;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 
 class JabetSequenceTest {
@@ -14,10 +15,10 @@ class JabetSequenceTest {
 
   private final JabetNode<Object, ?> tree = Jabet.tree(root -> root
       .sequence(seq -> seq
-          .action(() -> calls.add("a"))
+          .action(bb -> calls.add("a"))
           .sequence(inner -> inner
-              .action(() -> calls.add("b"))
-              .action(() -> calls.add("c")))));
+              .action(bb -> calls.add("b"))
+              .action(bb -> calls.add("c")))));
 
   @Test
   void runsChildrenInOrderAndSucceeds() {
@@ -38,11 +39,11 @@ class JabetSequenceTest {
     // given
     JabetNode<Object, ?> failing = Jabet.tree(root -> root
         .sequence(seq -> seq
-            .action(() -> calls.add("a"))
-            .action(() -> {
+            .action(bb -> calls.add("a"))
+            .action(bb -> {
               throw new IllegalStateException("boom");
             })
-            .action(() -> calls.add("c"))));
+            .action(bb -> calls.add("c"))));
     TreeState treeState = new TreeState();
 
     // when
@@ -66,6 +67,50 @@ class JabetSequenceTest {
     // then
     assertThat(result).isEqualTo(TickResult.SUCCESS);
     assertThat(calls).containsExactly("b", "c");
+  }
+
+  @Test
+  void resumesRunningChildWithoutRerunningEarlierChildren() {
+    // given
+    AtomicBoolean done = new AtomicBoolean(false);
+    JabetNode<Object, ?> polling = Jabet.tree(root -> root
+        .sequence(seq -> seq
+            .action(bb -> calls.add("a"))
+            .actionWithResult(bb -> {
+              calls.add("poll");
+              return done.get() ? TickResult.SUCCESS : TickResult.RUNNING;
+            })
+            .action(bb -> calls.add("c"))));
+    TreeState treeState = new TreeState();
+
+    // when
+    TickResult first = polling.onTick(null, treeState);
+    done.set(true);
+    TickResult second = polling.onTick(null, treeState);
+
+    // then
+    assertThat(first).isEqualTo(TickResult.RUNNING);
+    assertThat(second).isEqualTo(TickResult.SUCCESS);
+    assertThat(calls).containsExactly("a", "poll", "poll", "c");
+    assertThat(treeState.isEmpty()).isTrue();
+  }
+
+  @Test
+  void cancelRestartsFromFirstChild() {
+    // given
+    JabetNode<Object, ?> polling = Jabet.tree(root -> root
+        .sequence(seq -> seq
+            .action(bb -> calls.add("a"))
+            .actionWithResult(bb -> TickResult.RUNNING)));
+    TreeState treeState = new TreeState();
+    polling.onTick(null, treeState);
+
+    // when
+    polling.cancel(treeState);
+    polling.onTick(null, treeState);
+
+    // then
+    assertThat(calls).containsExactly("a", "a");
   }
 
   @Test

@@ -4,7 +4,7 @@ jabet is a small behavior tree engine for building LLM agents on the JVM, for ex
 investigation agent that forms hypotheses, gathers evidence from Grafana, Honeycomb, Kibana, GitHub
 and Jira, and confirms or rejects each hypothesis.
 
-> Status: early prototype. Only `sequence` and `action` exist so far; the API will change.
+> Status: early prototype; the API will change.
 
 ## Why behavior trees?
 
@@ -37,13 +37,25 @@ after a restart.
 ## Usage
 
 ```java
-JabetNode<IncidentBlackboard, ?> tree = Jabet.<IncidentBlackboard>tree(root -> root
+JabetNode<Incident, ?> tree = Jabet.<Incident>tree(root -> root
     .sequence(seq -> seq
-        .action(() -> fetchIncident())
-        .sequence(investigate -> investigate
-            .action(() -> proposeHypothesis())
-            .action(() -> evaluateHypothesis()))));
+        .action(bb -> bb.load())
+        .selector(rootCause -> rootCause                       // first branch that succeeds wins
+            .sequence(deploy -> deploy
+                .condition(bb -> bb.hasRecentDeploy())
+                .action(bb -> bb.checkDeploy()))
+            .actionWithResult(bb -> bb.askHuman()))));         // may return RUNNING while waiting
 ```
+
+| Node | Result |
+|---|---|
+| `action(Consumer<BB>)` | `SUCCESS`, or `FAILURE` if it throws |
+| `actionWithResult(Function<BB, TickResult>)` | whatever the function returns; `FAILURE` if it throws |
+| `condition(Predicate<BB>)` | `SUCCESS` if true, `FAILURE` if false or it throws |
+| `sequence(...)` | runs children in order until one fails (AND) |
+| `selector(...)` | runs children in order until one succeeds (OR, fallback) |
+
+Sequence and selector remember a `RUNNING` child and resume it on the next tick.
 
 The builder assigns path-based node IDs (`root`, `root/0`, `root/1/0`, ...), so a stored
 `TreeState` still matches the tree after it is rebuilt, as long as the structure is unchanged.
@@ -65,8 +77,8 @@ state of the whole tree so the next tick starts fresh.
 
 1. ~~**Lifecycle and construction**~~ (done): sealed node hierarchy, `cancel` / `reset` passed
    down through subtrees, fluent lambda builder with path-based `NodeId`s
-2. **Basic leaves and composites**: `Condition`, `Selector` (fallback); leaves get the blackboard
-   passed in (`Consumer<BB>`, `Function<BB, TickResult>`)
+2. ~~**Basic leaves and composites**~~ (done): `condition`, `selector` (fallback); leaves get the
+   blackboard passed in (`action(Consumer<BB>)`, `actionWithResult(Function<BB, TickResult>)`)
 3. **Decorators**: `Inverter`, `ForceSuccess`, `Once`, `Retry(n)`, `Repeat(n)`
 4. **Async and concurrency**: `AsyncAction` (memory holds a `taskId`), `Parallel` with
    `ParallelMemory`, `Timeout`. Built against SPIs (`TaskExecutor`, `RunStore`) with in-memory

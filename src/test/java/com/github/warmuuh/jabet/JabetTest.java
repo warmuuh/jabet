@@ -16,10 +16,10 @@ class JabetTest {
     // when
     JabetNode<Object, ?> tree = Jabet.tree(root -> root
         .sequence(seq -> seq
-            .action(() -> {})
+            .action(bb -> {})
             .sequence(inner -> inner
-                .action(() -> {})
-                .action(() -> {}))));
+                .action(bb -> {})
+                .action(bb -> {}))));
 
     // then
     assertThat(tree.getNodeId()).isEqualTo(new NodeId("root"));
@@ -33,7 +33,7 @@ class JabetTest {
   @Test
   void buildsTreeWithSingleAction() {
     // when
-    JabetNode<Object, ?> tree = Jabet.tree(root -> root.action(() -> {}));
+    JabetNode<Object, ?> tree = Jabet.tree(root -> root.action(bb -> {}));
 
     // then
     assertThat(tree.getNodeId()).isEqualTo(new NodeId("root"));
@@ -49,7 +49,7 @@ class JabetTest {
 
   @Test
   void rejectsMultipleRoots() {
-    assertThatThrownBy(() -> Jabet.tree(root -> root.action(() -> {}).action(() -> {})))
+    assertThatThrownBy(() -> Jabet.tree(root -> root.action(bb -> {}).action(bb -> {})))
         .isInstanceOf(JabetException.class)
         .hasMessageContaining("one root");
   }
@@ -58,7 +58,7 @@ class JabetTest {
   void rejectsEmptySequence() {
     assertThatThrownBy(() -> Jabet.tree(root -> root
         .sequence(seq -> seq
-            .action(() -> {})
+            .action(bb -> {})
             .sequence(inner -> {}))))
         .isInstanceOf(JabetException.class)
         .hasMessage("sequence root/1 has no children");

@@ -3,18 +3,20 @@ package com.github.warmuuh.jabet.core;
 import com.github.warmuuh.jabet.core.NodeMemory.EmptyNodeMemory;
 import com.github.warmuuh.jabet.exception.JabetExecutionException;
 import java.util.List;
+import java.util.function.Function;
 
 /**
- * Stateless leaf: runs the action on every tick. Wrap it in a {@code Once} decorator if the
- * side effect must not be repeated when a parent (e.g. a reactive composite) re-ticks it.
+ * Stateless leaf: runs the action on every tick and returns its result. An exception thrown by the
+ * action results in {@link TickResult#FAILURE}. Wrap it in a {@code Once} decorator if the side
+ * effect must not be repeated when a parent (e.g. a reactive composite) re-ticks it.
  */
 public final class JabetAction<BB> extends JabetAbstractNode<BB, EmptyNodeMemory> {
 
-  private final Runnable runnable;
+  private final Function<BB, TickResult> action;
 
-  public JabetAction(NodeId nodeId, Runnable runnable) {
+  public JabetAction(NodeId nodeId, Function<BB, TickResult> action) {
     super(nodeId, NodeMemory.empty());
-    this.runnable = runnable;
+    this.action = action;
   }
 
   @Override
@@ -24,12 +26,16 @@ public final class JabetAction<BB> extends JabetAbstractNode<BB, EmptyNodeMemory
 
   @Override
   public TickResult onTick(BB blackboard, TreeState treeState) throws JabetExecutionException {
+    TickResult result;
     try {
-      runnable.run();
-      return TickResult.SUCCESS;
+      result = action.apply(blackboard);
     } catch (Exception e) {
       return TickResult.FAILURE;
     }
+    if (result == null) {
+      throw new JabetExecutionException("action " + getNodeId() + " returned null");
+    }
+    return result;
   }
 
   @Override

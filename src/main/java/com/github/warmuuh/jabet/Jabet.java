@@ -10,8 +10,8 @@ import java.util.function.Consumer;
  * <pre>{@code
  * JabetNode<MyBlackboard, ?> tree = Jabet.<MyBlackboard>tree(root -> root
  *     .sequence(seq -> seq
- *         .action(() -> fetchIncident())
- *         .action(() -> fetchChat())));
+ *         .action(bb -> bb.fetchIncident())
+ *         .action(bb -> bb.fetchChat())));
  * }</pre>
  */
 public final class Jabet {
