@@ -54,6 +54,8 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   `HumanChannel`, `HumanRequest`, `HumanResponse`, `InMemoryHumanChannel`) and `Llm` (call / text /
   condition via `LlmClient`, `LlmPrompt`, `Verdict`). `springai/SpringAiLlmClient` needs Spring AI
   2.x, an `optional` dependency: never use Spring AI types outside the `springai` package.
+  Fragments set a `kind` (and `Human.*` a label = question name). Tools for `Llm.agent` are passed
+  to `LlmClient.withTools(...)`; for Spring AI they are objects with `@Tool` methods.
 
 `jabet-core/src/main/java/com/github/warmuuh/jabet/`
 
@@ -224,6 +226,8 @@ JUnit Jupiter 6 + AssertJ, in each module's `src/test/java`. Assert on results; 
 - Agentic tests: `HumanTest` uses the real runtime with `InMemoryHumanChannel` (wait for the
   request before answering); `LlmTest` uses `ScriptedLlmClient` with `ManualTaskExecutor`;
   `SpringAiLlmClientTest` uses a fake `ChatModel` behind `ChatClient.create(...)` (no network).
+  Spring AI 2 only attaches tools if `ChatModel.getOptions()` returns `ToolCallingChatOptions`,
+  so the fake overrides it.
 - Never rely on the order in which `CompletableFuture` callbacks run: the runtime unregisters a run
   (`detach()`) *before* completing its result, so `find` never returns a finished run.
 - Multi-pod tests: two `JabetRuntime`s with `recoverAutomatically(false)` sharing one store and one

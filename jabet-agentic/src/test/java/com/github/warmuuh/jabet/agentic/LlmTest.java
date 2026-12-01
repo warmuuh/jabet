@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.github.warmuuh.jabet.Jabet;
 import com.github.warmuuh.jabet.JabetServices;
 import com.github.warmuuh.jabet.core.JabetNode;
+import com.github.warmuuh.jabet.core.NodeMetadata;
 import com.github.warmuuh.jabet.core.TickResult;
 import com.github.warmuuh.jabet.core.TreeState;
 import com.github.warmuuh.jabet.support.ManualTaskExecutor;
@@ -83,6 +84,63 @@ class LlmTest {
     // then
     assertThat(result).isEqualTo(TickResult.FAILURE);
     assertThat(llm.prompts().getFirst().system()).isEqualTo("Be strict.\n\n" + Llm.VERDICT_INSTRUCTION);
+  }
+
+  @Test
+  void selectorRunsOptionPickedByLlm() {
+    // given
+    ScriptedLlmClient llm = new ScriptedLlmClient(prompt -> new Selection(1, "db metrics look odd"));
+    JabetNode<List<Object>, ?> tree = Jabet.tree(services, root -> root
+        .subtree(Llm.selector(llm, bb -> "latency up since 10:02", options -> options
+            .action(bb -> bb.add("checked deploys")).label("check recent deploys")
+            .action(bb -> bb.add("checked db")).label("check database load"))));
+
+    // when
+    TickResult result = tickUntilDone(tree);
+
+    // then
+    assertThat(result).isEqualTo(TickResult.SUCCESS);
+    assertThat(blackboard).containsExactly("checked db");
+    assertThat(llm.prompts()).containsExactly(new LlmPrompt(Llm.SELECTOR_INSTRUCTION,
+        "Situation:\nlatency up since 10:02\n\nOptions:\n0. check recent deploys\n1. check database load"));
+  }
+
+  @Test
+  void agentPassesToolsToClient() {
+    // given
+    Object grafanaTools = new Object();
+    ScriptedLlmClient llm = new ScriptedLlmClient(prompt -> new Hypothesis("db overload", 0.6));
+    JabetNode<List<Object>, ?> tree = Jabet.tree(services, root -> root
+        .subtree(Llm.agent(llm, new Object[] {grafanaTools}, bb -> LlmPrompt.user("Investigate"),
+            Hypothesis.class, List::add)));
+
+    // when
+    TickResult result = tickUntilDone(tree);
+
+    // then
+    assertThat(result).isEqualTo(TickResult.SUCCESS);
+    assertThat(llm.tools()).containsExactly(grafanaTools);
+    assertThat(blackboard).containsExactly(new Hypothesis("db overload", 0.6));
+  }
+
+  @Test
+  void fragmentsDescribeTheirNodes() {
+    // given
+    ScriptedLlmClient llm = new ScriptedLlmClient(prompt -> null);
+
+    // when
+    JabetNode<List<Object>, ?> tree = Jabet.tree(services, root -> root
+        .sequence(seq -> seq
+            .subtree(Llm.call(llm, bb -> LlmPrompt.user("?"), Hypothesis.class, List::add))
+            .label("propose hypothesis")
+            .subtree(Llm.condition(llm, bb -> LlmPrompt.user("?")))
+            .subtree(Llm.selector(llm, bb -> "?", options -> options.action(bb -> {}).label("a")))));
+
+    // then
+    assertThat(tree.getChildren()).extracting(JabetNode::getMetadata).containsExactly(
+        new NodeMetadata("llm", "propose hypothesis"),
+        new NodeMetadata("llm-condition", null),
+        new NodeMetadata("llm-selector", null));
   }
 
   @Test

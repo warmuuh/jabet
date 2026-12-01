@@ -19,7 +19,8 @@ import java.util.function.Function;
  *         (bb, response) -> bb.setApprovedBy(response.responder()))))
  * }</pre>
  *
- * Each fragment sends the question once through the {@link HumanChannel} (as a task, so a slow
+ * The fragment's node has kind {@code human-approval} / {@code human-input} and the question's name
+ * as label. Each fragment sends the question once through the {@link HumanChannel} (as a task, so a slow
  * channel doesn't block the tick) and then waits for the {@link HumanResponse} with the same name.
  * The wait survives restarts and moves between pods with the run. Inside a {@code retry}, every
  * attempt asks again.
@@ -35,7 +36,7 @@ public final class Human {
    */
   public static <BB> Consumer<SingleNodeBuilder<BB>> approval(HumanChannel channel, String name,
       Function<BB, String> question, BiConsumer<BB, HumanResponse> onResponse) {
-    return ask(channel, name, HumanRequest.Kind.APPROVAL, question, (blackboard, response) -> {
+    return ask(channel, name, "human-approval", HumanRequest.Kind.APPROVAL, question, (blackboard, response) -> {
       onResponse.accept(blackboard, response);
       return response.approved() ? TickResult.SUCCESS : TickResult.FAILURE;
     });
@@ -44,14 +45,14 @@ public final class Human {
   /** Asks for free text and succeeds with the answer. */
   public static <BB> Consumer<SingleNodeBuilder<BB>> input(HumanChannel channel, String name,
       Function<BB, String> question, BiConsumer<BB, String> onAnswer) {
-    return ask(channel, name, HumanRequest.Kind.INPUT, question, (blackboard, response) -> {
+    return ask(channel, name, "human-input", HumanRequest.Kind.INPUT, question, (blackboard, response) -> {
       onAnswer.accept(blackboard, response.answer());
       return TickResult.SUCCESS;
     });
   }
 
   private static <BB> Consumer<SingleNodeBuilder<BB>> ask(HumanChannel channel, String name,
-      HumanRequest.Kind kind, Function<BB, String> question,
+      String nodeKind, HumanRequest.Kind kind, Function<BB, String> question,
       BiFunction<BB, HumanResponse, TickResult> onResponse) {
     return fragment -> fragment
         .sequence(seq -> seq
@@ -59,7 +60,9 @@ public final class Human {
                 .asyncAction(question, text -> send(channel, name, kind, text), (bb, sent) -> { }))
             .awaitEventWithResult(HumanResponse.class,
                 (bb, response) -> response.name().equals(name),
-                onResponse));
+                onResponse))
+        .kind(nodeKind)
+        .label(name);
   }
 
   private static String send(HumanChannel channel, String name, HumanRequest.Kind kind, String question) {

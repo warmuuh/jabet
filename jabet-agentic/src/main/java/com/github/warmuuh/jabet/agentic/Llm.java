@@ -1,13 +1,16 @@
 package com.github.warmuuh.jabet.agentic;
 
+import com.github.warmuuh.jabet.builder.CompositeBuilder;
 import com.github.warmuuh.jabet.builder.SingleNodeBuilder;
+import com.github.warmuuh.jabet.core.Choice;
 import com.github.warmuuh.jabet.core.TickResult;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
- * LLM fragments, added with {@code .subtree(...)}. Calls run as async tasks: the tick isn't
+ * LLM fragments, added with {@code .subtree(...)}; their nodes have kind {@code llm},
+ * {@code llm-agent}, {@code llm-condition} or {@code llm-selector}. Calls run as async tasks: the tick isn't
  * blocked, reactive guards can cancel them, and with a distributed executor they run on any pod.
  *
  * <pre>{@code
@@ -24,6 +27,9 @@ public final class Llm {
 
   static final String VERDICT_INSTRUCTION =
       "Answer whether the statement holds, as 'holds' (true or false) with a short 'reason'.";
+  static final String SELECTOR_INSTRUCTION =
+      "Pick the option that is most promising for the situation. "
+          + "Answer with the 0-based 'option' index and a short 'reason'.";
 
   private Llm() {
   }
@@ -31,13 +37,46 @@ public final class Llm {
   /** Calls the LLM and applies its answer, converted to {@code type}, to the blackboard. */
   public static <BB, T> Consumer<SingleNodeBuilder<BB>> call(LlmClient client,
       Function<BB, LlmPrompt> prompt, Class<T> type, BiConsumer<BB, T> apply) {
-    return fragment -> fragment.asyncAction(prompt, p -> client.complete(p, type), apply);
+    return fragment -> fragment.asyncAction(prompt, p -> client.complete(p, type), apply).kind("llm");
+  }
+
+  /**
+   * Like {@link #call}, but the LLM may call {@code tools} (e.g. Grafana or Kibana clients with
+   * Spring AI {@code @Tool} methods) as often as it needs before answering; the tool-calling loop
+   * runs inside the client. The tools are part of the tree, so every pod builds them itself.
+   */
+  public static <BB, T> Consumer<SingleNodeBuilder<BB>> agent(LlmClient client, Object[] tools,
+      Function<BB, LlmPrompt> prompt, Class<T> type, BiConsumer<BB, T> apply) {
+    LlmClient withTools = client.withTools(tools);
+    return fragment -> fragment.asyncAction(prompt, p -> withTools.complete(p, type), apply)
+        .kind("llm-agent");
+  }
+
+  /**
+   * The LLM picks which one of the {@code options} (by their labels) to run for the situation;
+   * only that one runs and its result is the result. Label every option.
+   */
+  public static <BB> Consumer<SingleNodeBuilder<BB>> selector(LlmClient client,
+      Function<BB, String> situation, Consumer<CompositeBuilder<BB>> options) {
+    return fragment -> fragment
+        .choose(situation, choice -> client.complete(selectionPrompt(choice), Selection.class).option(),
+            options)
+        .kind("llm-selector");
+  }
+
+  static LlmPrompt selectionPrompt(Choice choice) {
+    StringBuilder user = new StringBuilder("Situation:\n").append(choice.situation()).append("\n\nOptions:");
+    for (int i = 0; i < choice.options().size(); i++) {
+      user.append("\n").append(i).append(". ").append(choice.options().get(i));
+    }
+    return new LlmPrompt(SELECTOR_INSTRUCTION, user.toString());
   }
 
   /** Calls the LLM and applies its text answer to the blackboard. */
   public static <BB> Consumer<SingleNodeBuilder<BB>> text(LlmClient client,
       Function<BB, LlmPrompt> prompt, BiConsumer<BB, String> apply) {
-    return fragment -> fragment.<LlmPrompt, String>asyncAction(prompt, client::complete, apply);
+    return fragment -> fragment.<LlmPrompt, String>asyncAction(prompt, client::complete, apply)
+        .kind("llm");
   }
 
   /** LLM as judge: succeeds if the LLM's {@link Verdict} holds, fails otherwise. */
@@ -55,7 +94,8 @@ public final class Llm {
         (blackboard, verdict) -> {
           onVerdict.accept(blackboard, verdict);
           return verdict.holds() ? TickResult.SUCCESS : TickResult.FAILURE;
-        });
+        })
+        .kind("llm-condition");
   }
 
   private static LlmPrompt withVerdictInstruction(LlmPrompt prompt) {

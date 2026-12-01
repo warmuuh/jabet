@@ -2,6 +2,7 @@ package com.github.warmuuh.jabet.agentic.springai;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.github.warmuuh.jabet.agentic.LlmClient;
 import com.github.warmuuh.jabet.agentic.LlmPrompt;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -13,7 +14,10 @@ import org.springframework.ai.chat.messages.MessageType;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
+import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.model.tool.ToolCallingChatOptions;
+import org.springframework.ai.tool.annotation.Tool;
 
 class SpringAiLlmClientTest {
 
@@ -26,6 +30,12 @@ class SpringAiLlmClientTest {
 
     private FakeChatModel(String answer) {
       this.answer = answer;
+    }
+
+    /** Like real tool-capable models; Spring AI only attaches tools to tool-calling options. */
+    @Override
+    public ChatOptions getOptions() {
+      return ToolCallingChatOptions.builder().build();
     }
 
     @Override
@@ -65,6 +75,31 @@ class SpringAiLlmClientTest {
     // then
     assertThat(model.prompts.getFirst().getInstructions()).extracting(Message::getMessageType)
         .containsExactly(MessageType.USER);
+  }
+
+  /** Tool as Spring AI expects it. */
+  static final class IncidentTools {
+    @Tool(description = "Error rate of a service in the last hour")
+    double errorRate(String service) {
+      return 0.12;
+    }
+  }
+
+  @Test
+  void registersToolsWithRequest() {
+    // given
+    FakeChatModel model = new FakeChatModel("done");
+    LlmClient client = new SpringAiLlmClient(ChatClient.create(model)).withTools(new IncidentTools());
+
+    // when
+    client.complete(LlmPrompt.user("Investigate checkout"));
+
+    // then
+    assertThat(model.prompts.getFirst().getOptions())
+        .isInstanceOfSatisfying(ToolCallingChatOptions.class, options ->
+            assertThat(options.getToolCallbacks())
+                .extracting(callback -> callback.getToolDefinition().name())
+                .containsExactly("errorRate"));
   }
 
   @Test

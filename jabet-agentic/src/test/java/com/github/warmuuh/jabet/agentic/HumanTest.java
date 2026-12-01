@@ -6,6 +6,7 @@ import com.github.warmuuh.jabet.Jabet;
 import com.github.warmuuh.jabet.JabetServices;
 import com.github.warmuuh.jabet.agentic.HumanRequest.Kind;
 import com.github.warmuuh.jabet.core.JabetNode;
+import com.github.warmuuh.jabet.core.NodeMetadata;
 import com.github.warmuuh.jabet.core.TickResult;
 import com.github.warmuuh.jabet.runtime.InMemoryTaskExecutor;
 import com.github.warmuuh.jabet.runtime.JabetRun;
@@ -119,6 +120,16 @@ class HumanTest {
     // then
     assertThat(doneAfterWrongAnswer).isFalse();
     assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.FAILURE);
+  }
+
+  @Test
+  void describesFragmentNode() {
+    // when
+    JabetNode<Incident, ?> tree = Jabet.tree(services, root -> root
+        .subtree(Human.approval(channel, "apply-fix", bb -> "Apply?", (bb, response) -> { })));
+
+    // then
+    assertThat(tree.getMetadata()).isEqualTo(new NodeMetadata("human-approval", "apply-fix"));
   }
 
   @Test
