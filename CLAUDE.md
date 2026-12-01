@@ -93,6 +93,12 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   shuts down while waiting for the human, pod B takes over). This is where codec problems of the
   agent show up: blackboard fields must not be final (Jackson 3 can't set them;
   `JacksonCodec.checkBlackboardType` rejects such blackboards at `register`).
+  `examples/bookwriter/BookWriterAgent` ports Embabel's BookWriter (research, outline, chapters in
+  parallel, publish). The dynamic chapter list maps onto `MAX_CHAPTERS` fixed slots in a `parallel`
+  that skip themselves past the outline's end (no dynamic fan-out yet, #22). `demo/ScriptedBookLlm`
+  makes chapter research wait for all chapters, so the test proves they ran in parallel;
+  `demo/BookWriterDemo` (`-Dexec.mainClass=...bookwriter.demo.BookWriterDemo`, `claude` as first
+  arg) reuses `incident/demo/ClaudeLlm`.
 
 `jabet-core/src/main/java/com/github/warmuuh/jabet/`
 

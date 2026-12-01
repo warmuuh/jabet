@@ -509,6 +509,43 @@ Run finished on pod-b with SUCCESS
 codec: task results like the channel history are records (`ChatHistory`), and the blackboard's
 fields have setters, since Jackson can't restore final fields (registering such a blackboard fails).
 
+## Example: book writer
+
+`BookWriterAgent` (package `examples.bookwriter`) is a port of Embabel's
+[BookWriter](https://github.com/embabel/embabel-agent-examples/blob/main/examples-java/src/main/java/com/embabel/example/crew/bookwriter/BookWriter.java)
+(itself based on CrewAI's "write a book with flows"): research the topic, outline the book, research
+and write every chapter in parallel, publish the result as markdown. Where Embabel plans the order
+of its actions from their types, the tree states it; and where Embabel asks for a form, the tree asks
+a human in free text and lets the LLM extract the `BookRequest`.
+
+```
+sequence
+├── book request         selector(condition request given, Human.input → Llm.call parse request)
+├── research topic       Llm.agent (research tools)
+├── create outline       retry(3) → sequence(Llm.call outline, condition 1..10 chapters)
+├── write chapters       parallel(REQUIRE_ALL) of 10 chapter slots
+│   └── chapter n        selector(condition not in outline, sequence(Llm.agent research, Llm.call write))
+└── publish book         asyncAction (BookPublisher)
+```
+
+Embabel's `parallelMap` over the outline's chapters has no direct counterpart yet
+([#22](https://github.com/warmuuh/jabet/issues/22)): a tree's structure is fixed, so the tree has
+ten chapter slots, and a slot whose chapter isn't in the outline succeeds right away. Since every
+chapter is its own pair of tasks, a run that moves to another pod keeps the finished chapters.
+
+```bash
+mvn -q -pl jabet-examples exec:java \
+  -Dexec.mainClass=com.github.warmuuh.jabet.examples.bookwriter.demo.BookWriterDemo
+# with Claude, optionally with your own book description:
+ANTHROPIC_API_KEY=... mvn -q -pl jabet-examples exec:java \
+  -Dexec.mainClass=com.github.warmuuh.jabet.examples.bookwriter.demo.BookWriterDemo \
+  -Dexec.args="claude A short guide to Rust for Java developers, 500 words per chapter"
+```
+
+The demo saves the book to `target/books`. It passes no research tools, so Claude researches
+from its own knowledge; pass e.g. a web search with Spring AI `@Tool` methods as `researchTools`.
+`BookWriterAgentTest` runs it with `ScriptedBookLlm`.
+
 ## Limitations
 
 - Changing a tree's structure breaks resuming runs that are in progress (no tree versioning yet).
