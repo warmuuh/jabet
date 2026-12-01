@@ -35,7 +35,12 @@ source ~/.sdkman/bin/sdkman-init.sh && sdk use java 25-tem && mvn test
 
 ## Layout
 
-`src/main/java/com/github/warmuuh/jabet/`
+Multi-module Maven build, groupId `com.github.warmuuh`:
+
+- `jabet-core` – engine, builder, SPIs, in-memory runtime. **No runtime dependencies.** Also
+  publishes a test-jar with test helpers and SPI contract tests for backend modules.
+
+`jabet-core/src/main/java/com/github/warmuuh/jabet/`
 
 - `Jabet` – entry point: `Jabet.tree(root -> ...)` or `Jabet.tree(services, root -> ...)`.
 - `JabetServices` – infrastructure the nodes need (`TaskExecutor`, `Clock`), wired in at build time.
@@ -126,14 +131,14 @@ source ~/.sdkman/bin/sdkman-init.sh && sdk use java 25-tem && mvn test
 
 ## Tests
 
-JUnit Jupiter 6 + AssertJ, in `src/test/java`. Assert on results; don't just print. Use
+JUnit Jupiter 6 + AssertJ, in each module's `src/test/java`. Assert on results; don't just print. Use
 `// given` / `// when` / `// then` sections.
 
 - Build trees through `Jabet.tree(...)` in tests, not node constructors, so IDs match real usage.
 - The node hierarchy is sealed, so tests cannot write fake nodes. To get `RUNNING`, use
   `actionWithResult(bb -> done.get() ? SUCCESS : RUNNING)`. To set up a specific state, put memory
   records into `TreeState` by hand, e.g. `treeState.put(NodeId.root(), new SequenceMemory(1))`.
-- Test helpers live in `src/test/.../support/`: `ManualTaskExecutor` (tasks run only when the test
+- Test helpers live in `jabet-core/src/test/.../support/` (shared via the test-jar): `ManualTaskExecutor` (tasks run only when the test
   calls `complete`/`completeAll`; also `lose`, `cancelledTasks`, `pendingTaskOf(nodeId)`) and
   `MutableClock`. Use them instead of sleeping; only `InMemoryTaskExecutorTest` and
   `JabetRuntimeTest` use real threads.
