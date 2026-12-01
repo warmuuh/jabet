@@ -4,6 +4,7 @@ import com.github.warmuuh.jabet.JabetServices;
 import com.github.warmuuh.jabet.core.JabetAction;
 import com.github.warmuuh.jabet.core.JabetAsyncAction;
 import com.github.warmuuh.jabet.core.JabetCondition;
+import com.github.warmuuh.jabet.core.JabetCooldown;
 import com.github.warmuuh.jabet.core.JabetForceFailure;
 import com.github.warmuuh.jabet.core.JabetForceSuccess;
 import com.github.warmuuh.jabet.core.JabetInverter;
@@ -151,6 +152,15 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
   public SELF timeout(Duration duration, Consumer<SingleNodeBuilder<BB>> child) {
     return decorator("timeout", child,
         (id, node) -> new JabetTimeout<>(id, duration, services.clock(), node));
+  }
+
+  /**
+   * After the child finishes, fails without ticking it until {@code duration} has passed.
+   * Rate-limits tool calls or messages.
+   */
+  public SELF cooldown(Duration duration, Consumer<SingleNodeBuilder<BB>> child) {
+    return decorator("cooldown", child,
+        (id, node) -> new JabetCooldown<>(id, duration, services.clock(), node));
   }
 
   private SELF decorator(String type, Consumer<SingleNodeBuilder<BB>> child,

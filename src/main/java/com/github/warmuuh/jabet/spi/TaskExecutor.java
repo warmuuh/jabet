@@ -1,6 +1,7 @@
 package com.github.warmuuh.jabet.spi;
 
 import com.github.warmuuh.jabet.core.NodeId;
+import com.github.warmuuh.jabet.core.RunId;
 import java.util.concurrent.Callable;
 
 /**
@@ -10,8 +11,8 @@ import java.util.concurrent.Callable;
  */
 public interface TaskExecutor {
 
-  /** Starts {@code work} for the given node and returns immediately. */
-  TaskId submit(NodeId nodeId, Callable<?> work);
+  /** Starts {@code work} for the given node of the given run and returns immediately. */
+  TaskId submit(RunId runId, NodeId nodeId, Callable<?> work);
 
   /**
    * Returns the current status without blocking. Once a terminal status (anything but
@@ -21,4 +22,12 @@ public interface TaskExecutor {
 
   /** Cancels the task if it is still running (best-effort) and forgets it. */
   void cancel(TaskId taskId);
+
+  /**
+   * Registers a listener that is called (on any thread) after a task has finished, so that the run
+   * can be ticked again. Once called, {@link #poll} returns a terminal status for the task.
+   */
+  void addCompletionListener(TaskCompletionListener listener);
+
+  void removeCompletionListener(TaskCompletionListener listener);
 }

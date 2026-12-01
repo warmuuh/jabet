@@ -5,7 +5,7 @@ import java.util.List;
 /** Base of all nodes that wrap exactly one child and modify its result or how often it runs. */
 public abstract sealed class JabetDecorator<BB, MEM extends NodeMemory> extends JabetAbstractNode<BB, MEM>
     permits JabetInverter, JabetForceSuccess, JabetForceFailure, JabetOnce, JabetRetry, JabetRepeat,
-    JabetTimeout {
+    JabetTimeout, JabetCooldown {
 
   protected final JabetNode<BB, ?> child;
 

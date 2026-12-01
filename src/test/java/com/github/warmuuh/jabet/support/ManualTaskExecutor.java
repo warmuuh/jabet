@@ -1,6 +1,8 @@
 package com.github.warmuuh.jabet.support;
 
 import com.github.warmuuh.jabet.core.NodeId;
+import com.github.warmuuh.jabet.core.RunId;
+import com.github.warmuuh.jabet.spi.TaskCompletionListener;
 import com.github.warmuuh.jabet.spi.TaskExecutor;
 import com.github.warmuuh.jabet.spi.TaskId;
 import com.github.warmuuh.jabet.spi.TaskStatus;
@@ -19,14 +21,27 @@ public final class ManualTaskExecutor implements TaskExecutor {
   private final Map<TaskId, Callable<?>> pending = new LinkedHashMap<>();
   private final Map<TaskId, TaskStatus> done = new HashMap<>();
   private final Map<TaskId, NodeId> nodes = new HashMap<>();
+  private final Map<TaskId, RunId> runs = new HashMap<>();
   private final Set<TaskId> cancelled = new HashSet<>();
+  private final List<TaskCompletionListener> listeners = new ArrayList<>();
 
   @Override
-  public TaskId submit(NodeId nodeId, Callable<?> work) {
+  public TaskId submit(RunId runId, NodeId nodeId, Callable<?> work) {
     TaskId taskId = TaskId.random();
     pending.put(taskId, work);
     nodes.put(taskId, nodeId);
+    runs.put(taskId, runId);
     return taskId;
+  }
+
+  @Override
+  public void addCompletionListener(TaskCompletionListener listener) {
+    listeners.add(listener);
+  }
+
+  @Override
+  public void removeCompletionListener(TaskCompletionListener listener) {
+    listeners.remove(listener);
   }
 
   @Override
@@ -53,6 +68,7 @@ public final class ManualTaskExecutor implements TaskExecutor {
     } catch (Exception e) {
       done.put(taskId, new TaskStatus.Failed(e.toString()));
     }
+    listeners.forEach(listener -> listener.taskFinished(runs.get(taskId), taskId));
   }
 
   /** Runs all pending tasks in submission order. */

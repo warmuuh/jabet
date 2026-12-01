@@ -75,6 +75,19 @@ class JabetTimeoutTest {
   }
 
   @Test
+  void requestsWakeUpAtDeadlineWhileRunning() {
+    // given
+    TreeState treeState = new TreeState();
+
+    // when
+    tree.onTick(blackboard, treeState);
+
+    // then
+    assertThat(treeState.takeWakeUpRequest()).isEqualTo(clock.instant().plusSeconds(60));
+    assertThat(treeState.takeWakeUpRequest()).isNull();
+  }
+
+  @Test
   void rejectsNonPositiveDuration() {
     assertThatThrownBy(() -> Jabet.tree(services, root -> root
         .timeout(Duration.ZERO, c -> c.action(bb -> {}))))

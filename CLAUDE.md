@@ -47,9 +47,12 @@ source ~/.sdkman/bin/sdkman-init.sh && sdk use java 25-tem && mvn test
   `getMemory`/`setMemory`/`resetMemory` helpers), `TreeState`, `NodeMemory`, `TickResult`, and the
   node implementations: leaves `JabetAction`, `JabetCondition`, `JabetAsyncAction`; composites
   `JabetSequence`, `JabetSelector`, `JabetParallel`, `JabetReactiveSequence`, `JabetReactiveSelector`; decorators (sealed base `JabetDecorator`) `JabetInverter`, `JabetForceSuccess`,
-  `JabetForceFailure`, `JabetOnce`, `JabetRetry`, `JabetRepeat`, `JabetTimeout`.
-- `spi/` – interfaces for pluggable infrastructure: `TaskExecutor`, `TaskId`, `TaskStatus`.
-- `runtime/` – in-memory implementations of the SPIs (`InMemoryTaskExecutor`, virtual threads).
+  `JabetForceFailure`, `JabetOnce`, `JabetRetry`, `JabetRepeat`, `JabetTimeout`, `JabetCooldown`.
+  `TreeState` carries the run's `RunId` and a transient wake-up request for the tick loop.
+- `spi/` – interfaces for pluggable infrastructure: `TaskExecutor`, `TaskId`, `TaskStatus`,
+  `TaskCompletionListener`.
+- `runtime/` – `JabetRuntime` / `JabetRun` (event-driven tick loop, one virtual thread per run,
+  mailbox for `update`/`wakeUp`) and in-memory SPI implementations (`InMemoryTaskExecutor`).
 - `agentic/` – `Prompt` is an old experiment; ignore it and don't build on it.
 - `exception/` – `JabetException` (runtime) and subtypes.
 
@@ -76,7 +79,7 @@ source ~/.sdkman/bin/sdkman-init.sh && sdk use java 25-tem && mvn test
   children's subtree on a terminal result: a reactive parent may re-tick a finished branch, and
   `Once` caches inside it must survive. Subtrees are reset only when a loop (`Retry`, `Repeat`)
   starts a new iteration, or when the whole tree is reset / a fresh `TreeState` is used for a new run.
-  `Once` is the one node whose memory outlives its terminal result.
+  `Once` and `Cooldown` are the nodes whose memory outlives their terminal result.
 - Loops (`Retry`, `Repeat`) iterate within the same tick until the child returns `RUNNING`.
 - `cancel` on a node that is not running must have no effect, in particular it must not clear a
   `Once` cache. Composites only cancel children that are actually running: reactive composites
@@ -88,6 +91,11 @@ source ~/.sdkman/bin/sdkman-init.sh && sdk use java 25-tem && mvn test
 - Services: a node that needs infrastructure gets it from `JabetServices` in its builder method
   (constructor argument), never from a static or from the blackboard. Time always comes from the
   services' `Clock`, never `Instant.now()`.
+- Time-based nodes (`Timeout`, later others) must call `treeState.requestWakeUpAt(deadline)` while
+  `RUNNING`, otherwise the runtime only notices the deadline after its idle interval.
+- `TaskExecutor` implementations must call completion listeners only after `poll` returns the
+  terminal status (the in-memory one uses `FutureTask.done()`), or a woken run sees `Pending` and
+  sleeps again.
 - Async nodes: user code that touches the blackboard runs on the ticking thread only; the
   background part gets an explicit input value and returns a value. Memory stores the `TaskId`.
   Cancelling must call `TaskExecutor.cancel`.
@@ -127,7 +135,11 @@ JUnit Jupiter 6 + AssertJ, in `src/test/java`. Assert on results; don't just pri
   records into `TreeState` by hand, e.g. `treeState.put(NodeId.root(), new SequenceMemory(1))`.
 - Test helpers live in `src/test/.../support/`: `ManualTaskExecutor` (tasks run only when the test
   calls `complete`/`completeAll`; also `lose`, `cancelledTasks`, `pendingTaskOf(nodeId)`) and
-  `MutableClock`. Use them instead of sleeping; only `InMemoryTaskExecutorTest` uses real threads.
+  `MutableClock`. Use them instead of sleeping; only `InMemoryTaskExecutorTest` and
+  `JabetRuntimeTest` use real threads.
+- Runtime tests use a long idle interval (1 minute) with 5-second timeouts, so they fail if a wake-up
+  is not event-driven. When asserting that a task was interrupted, first wait until the task has
+  started: a task cancelled before it starts is never interrupted.
 - If a work lambda only throws, Java cannot infer its result type: write
   `.<String, String>asyncAction(...)`.
 - Assert that `TreeState` is empty after a terminal result, so leaked memory gets caught

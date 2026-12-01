@@ -3,17 +3,21 @@ package com.github.warmuuh.jabet.runtime;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.github.warmuuh.jabet.core.NodeId;
+import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.spi.TaskId;
 import com.github.warmuuh.jabet.spi.TaskStatus;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 class InMemoryTaskExecutorTest {
 
+  private static final RunId RUN = RunId.random();
   private static final NodeId NODE = NodeId.root();
 
   private final InMemoryTaskExecutor executor = new InMemoryTaskExecutor();
@@ -26,7 +30,7 @@ class InMemoryTaskExecutorTest {
   @Test
   void returnsResultOfFinishedTask() throws Exception {
     // given
-    TaskId taskId = executor.submit(NODE, () -> "result");
+    TaskId taskId = executor.submit(RUN, NODE, () -> "result");
 
     // when
     TaskStatus status = awaitTerminal(taskId);
@@ -38,7 +42,7 @@ class InMemoryTaskExecutorTest {
   @Test
   void reportsFailureOfThrowingTask() throws Exception {
     // given
-    TaskId taskId = executor.submit(NODE, () -> {
+    TaskId taskId = executor.submit(RUN, NODE, () -> {
       throw new IllegalStateException("boom");
     });
 
@@ -54,7 +58,7 @@ class InMemoryTaskExecutorTest {
   void reportsPendingWhileRunning() throws Exception {
     // given
     CountDownLatch release = new CountDownLatch(1);
-    TaskId taskId = executor.submit(NODE, () -> release.await(5, TimeUnit.SECONDS));
+    TaskId taskId = executor.submit(RUN, NODE, () -> release.await(5, TimeUnit.SECONDS));
 
     // when
     TaskStatus status = executor.poll(taskId);
@@ -70,7 +74,7 @@ class InMemoryTaskExecutorTest {
     // given
     CountDownLatch started = new CountDownLatch(1);
     CountDownLatch interrupted = new CountDownLatch(1);
-    TaskId taskId = executor.submit(NODE, () -> {
+    TaskId taskId = executor.submit(RUN, NODE, () -> {
       started.countDown();
       try {
         Thread.sleep(Duration.ofSeconds(10));
@@ -92,7 +96,7 @@ class InMemoryTaskExecutorTest {
   @Test
   void forgetsTaskAfterTerminalPoll() throws Exception {
     // given
-    TaskId taskId = executor.submit(NODE, () -> "result");
+    TaskId taskId = executor.submit(RUN, NODE, () -> "result");
     awaitTerminal(taskId);
 
     // when
@@ -100,6 +104,42 @@ class InMemoryTaskExecutorTest {
 
     // then
     assertThat(status).isEqualTo(new TaskStatus.Unknown());
+  }
+
+  @Test
+  void notifiesListenerAfterTaskFinished() throws Exception {
+    // given
+    CompletableFuture<TaskStatus> statusSeenByListener = new CompletableFuture<>();
+    executor.addCompletionListener((runId, taskId) ->
+        statusSeenByListener.complete(runId.equals(RUN) ? executor.poll(taskId) : null));
+
+    // when
+    executor.submit(RUN, NODE, () -> "result");
+
+    // then: the listener already sees the terminal status
+    assertThat(statusSeenByListener.get(5, TimeUnit.SECONDS))
+        .isEqualTo(new TaskStatus.Succeeded("result"));
+  }
+
+  @Test
+  void doesNotNotifyListenerForCancelledTask() throws Exception {
+    // given
+    CountDownLatch started = new CountDownLatch(1);
+    AtomicBoolean notified = new AtomicBoolean();
+    executor.addCompletionListener((runId, taskId) -> notified.set(true));
+    TaskId taskId = executor.submit(RUN, NODE, () -> {
+      started.countDown();
+      Thread.sleep(Duration.ofSeconds(10));
+      return null;
+    });
+    started.await(5, TimeUnit.SECONDS);
+
+    // when
+    executor.cancel(taskId);
+    Thread.sleep(50);
+
+    // then
+    assertThat(notified).isFalse();
   }
 
   private TaskStatus awaitTerminal(TaskId taskId) throws InterruptedException {

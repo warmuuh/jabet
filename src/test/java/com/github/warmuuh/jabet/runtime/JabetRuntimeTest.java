@@ -1,0 +1,169 @@
+package com.github.warmuuh.jabet.runtime;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.github.warmuuh.jabet.Jabet;
+import com.github.warmuuh.jabet.JabetServices;
+import com.github.warmuuh.jabet.core.JabetNode;
+import com.github.warmuuh.jabet.core.TickResult;
+import com.github.warmuuh.jabet.exception.JabetException;
+import com.github.warmuuh.jabet.exception.JabetExecutionException;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Uses real threads. The idle interval is one minute, so a test only finishes within its 5 second
+ * limit if the run is woken up by an event.
+ */
+class JabetRuntimeTest {
+
+  static final class Investigation {
+    boolean abortRequested;
+    final List<String> log = new ArrayList<>();
+  }
+
+  private final InMemoryTaskExecutor executor = new InMemoryTaskExecutor();
+  private final JabetServices services = JabetServices.defaults().withTaskExecutor(executor);
+  private final JabetRuntime runtime = new JabetRuntime(services, Duration.ofMinutes(1));
+  private final Investigation investigation = new Investigation();
+  private final CountDownLatch started = new CountDownLatch(1);
+  private final CountDownLatch interrupted = new CountDownLatch(1);
+
+  @AfterEach
+  void close() {
+    runtime.close();
+    executor.close();
+  }
+
+  @Test
+  void runsTreeToCompletion() throws Exception {
+    // given
+    JabetNode<Investigation, ?> tree = Jabet.tree(services, root -> root
+        .sequence(seq -> seq
+            .action(bb -> bb.log.add("load"))
+            .asyncAction(bb -> "incident", i -> "hypothesis for " + i, (bb, h) -> bb.log.add(h))
+            .asyncAction(bb -> "hypothesis", h -> "evidence", (bb, e) -> bb.log.add(e))));
+
+    // when
+    TickResult result = runtime.start(tree, investigation).result().get(5, TimeUnit.SECONDS);
+
+    // then
+    assertThat(result).isEqualTo(TickResult.SUCCESS);
+    assertThat(investigation.log).containsExactly("load", "hypothesis for incident", "evidence");
+  }
+
+  @Test
+  void updatePreemptsRunningWork() throws Exception {
+    // given
+    JabetNode<Investigation, ?> tree = Jabet.tree(services, root -> root
+        .reactiveSelector(sel -> sel
+            .sequence(abort -> abort
+                .condition(bb -> bb.abortRequested)
+                .action(bb -> bb.log.add("aborted")))
+            .asyncAction(bb -> "traces", this::slowQuery, (bb, r) -> bb.log.add("traces"))));
+    JabetRun<Investigation> run = runtime.start(tree, investigation);
+    started.await(5, TimeUnit.SECONDS);
+
+    // when: e.g. a Slack webhook
+    run.update(bb -> bb.abortRequested = true).get(5, TimeUnit.SECONDS);
+    TickResult result = run.result().get(5, TimeUnit.SECONDS);
+
+    // then
+    assertThat(result).isEqualTo(TickResult.SUCCESS);
+    assertThat(investigation.log).containsExactly("aborted");
+    assertThat(interrupted.await(5, TimeUnit.SECONDS)).isTrue();
+  }
+
+  @Test
+  void wakesUpAtTimeoutDeadline() throws Exception {
+    // given
+    JabetNode<Investigation, ?> tree = Jabet.tree(services, root -> root
+        .timeout(Duration.ofMillis(100), t -> t
+            .asyncAction(bb -> "traces", this::slowQuery, (bb, r) -> bb.log.add("traces"))));
+
+    // when
+    TickResult result = runtime.start(tree, investigation).result().get(5, TimeUnit.SECONDS);
+
+    // then
+    assertThat(result).isEqualTo(TickResult.FAILURE);
+    assertThat(interrupted.await(5, TimeUnit.SECONDS)).isTrue();
+  }
+
+  @Test
+  void cancelStopsRunningWork() throws Exception {
+    // given
+    JabetNode<Investigation, ?> tree = Jabet.tree(services, root -> root
+        .asyncAction(bb -> "traces", this::slowQuery, (bb, r) -> bb.log.add("traces")));
+    JabetRun<Investigation> run = runtime.start(tree, investigation);
+    started.await(5, TimeUnit.SECONDS);
+
+    // when
+    run.cancel();
+
+    // then
+    assertThatThrownBy(() -> run.result().get(5, TimeUnit.SECONDS))
+        .isInstanceOf(CancellationException.class);
+    assertThat(interrupted.await(5, TimeUnit.SECONDS)).isTrue();
+  }
+
+  @Test
+  void findsActiveRunsOnly() throws Exception {
+    // given
+    JabetNode<Investigation, ?> tree = Jabet.tree(services, root -> root
+        .asyncAction(bb -> "traces", this::slowQuery, (bb, r) -> bb.log.add("traces")));
+    JabetRun<Investigation> run = runtime.start(tree, investigation);
+
+    // when
+    boolean foundWhileRunning = runtime.find(run.id()).isPresent();
+    run.cancel();
+    run.result().handle((r, e) -> null).get(5, TimeUnit.SECONDS);
+
+    // then
+    assertThat(foundWhileRunning).isTrue();
+    assertThat(runtime.find(run.id())).isEmpty();
+  }
+
+  @Test
+  void rejectsUpdateAfterRunFinished() throws Exception {
+    // given
+    JabetNode<Investigation, ?> tree = Jabet.tree(services, root -> root.action(bb -> {}));
+    JabetRun<Investigation> run = runtime.start(tree, investigation);
+    run.result().get(5, TimeUnit.SECONDS);
+
+    // when / then
+    assertThatThrownBy(() -> run.update(bb -> bb.log.add("late")).get(5, TimeUnit.SECONDS))
+        .isInstanceOf(ExecutionException.class)
+        .hasCauseInstanceOf(JabetException.class);
+    assertThat(investigation.log).isEmpty();
+  }
+
+  @Test
+  void completesExceptionallyOnMisuse() {
+    // given
+    JabetNode<Investigation, ?> tree = Jabet.tree(services, root -> root.actionWithResult(bb -> null));
+
+    // when / then
+    assertThatThrownBy(() -> runtime.start(tree, investigation).result().get(5, TimeUnit.SECONDS))
+        .isInstanceOf(ExecutionException.class)
+        .hasCauseInstanceOf(JabetExecutionException.class);
+  }
+
+  private String slowQuery(String query) {
+    started.countDown();
+    try {
+      Thread.sleep(Duration.ofSeconds(30));
+      return query;
+    } catch (InterruptedException e) {
+      interrupted.countDown();
+      throw new IllegalStateException("interrupted", e);
+    }
+  }
+}

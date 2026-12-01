@@ -8,8 +8,8 @@ import java.time.Instant;
 
 /**
  * Fails and cancels the child if it is still running after {@code duration}, counted from the first
- * tick. The deadline is only checked when the node is ticked, so the tick loop has to tick the tree
- * again around the deadline.
+ * tick. The deadline is only checked when the node is ticked; the node asks the tick loop to wake
+ * up at the deadline via {@link TreeState#requestWakeUpAt}.
  */
 public final class JabetTimeout<BB> extends JabetDecorator<BB, TimeoutMemory> {
 
@@ -41,6 +41,7 @@ public final class JabetTimeout<BB> extends JabetDecorator<BB, TimeoutMemory> {
     TickResult result = child.onTick(blackboard, treeState);
     if (result == TickResult.RUNNING) {
       setMemory(treeState, new TimeoutMemory(deadline));
+      treeState.requestWakeUpAt(deadline);
     } else {
       resetMemory(treeState);
     }

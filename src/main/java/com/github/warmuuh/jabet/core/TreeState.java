@@ -1,6 +1,7 @@
 package com.github.warmuuh.jabet.core;
 
 import java.io.Serializable;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -8,10 +9,28 @@ import java.util.Map;
  * Per-run execution state of a behavior tree. Nodes are stateless; every node stores its
  * {@link NodeMemory} here under its {@link NodeId}, so a single tree instance can be shared
  * across many concurrent runs and the state can be persisted between ticks.
+ *
+ * <p>Besides node memory, nodes can leave a wake-up request for the tick loop (e.g. a timeout
+ * deadline). It is only a hint for the current tick and is not part of the persisted state.
  */
 public class TreeState implements Serializable {
 
+  private final RunId runId;
   private final Map<NodeId, NodeMemory> memory = new HashMap<>();
+  private transient Instant wakeUpAt;
+
+  /** State for a new run with a random {@link RunId}. */
+  public TreeState() {
+    this(RunId.random());
+  }
+
+  public TreeState(RunId runId) {
+    this.runId = runId;
+  }
+
+  public RunId runId() {
+    return runId;
+  }
 
   @SuppressWarnings("unchecked")
   public <M extends NodeMemory> M get(NodeId nodeId, M defaultMemory) {
@@ -32,5 +51,22 @@ public class TreeState implements Serializable {
 
   public void clear(NodeId nodeId) {
     memory.remove(nodeId);
+  }
+
+  /**
+   * Asks the tick loop to tick again at {@code instant} at the latest, e.g. because a deadline
+   * expires then. With several requests in one tick, the earliest wins.
+   */
+  public void requestWakeUpAt(Instant instant) {
+    if (wakeUpAt == null || instant.isBefore(wakeUpAt)) {
+      wakeUpAt = instant;
+    }
+  }
+
+  /** Returns and clears the earliest wake-up requested during the last tick, or {@code null}. */
+  public Instant takeWakeUpRequest() {
+    Instant result = wakeUpAt;
+    wakeUpAt = null;
+    return result;
   }
 }

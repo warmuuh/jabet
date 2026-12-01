@@ -64,6 +64,7 @@ JabetNode<Incident, ?> tree = Jabet.<Incident>tree(root -> root
 | `asyncAction(input, work, apply)` | runs `work` in the background, `RUNNING` until done; `FAILURE` if any step throws |
 | `parallel(policy, ...)` | ticks all children; `REQUIRE_ALL` or `REQUIRE_ONE` decides, the rest are cancelled |
 | `timeout(duration, ...)` | `FAILURE` and cancels the child if it still runs after `duration` |
+| `cooldown(duration, ...)` | after the child finishes, `FAILURE` without ticking it until `duration` has passed |
 
 Sequence and selector remember a `RUNNING` child and resume it on the next tick. Decorators wrap
 exactly one child, e.g. `.retry(3, attempt -> attempt.sequence(...))`. `retry` and `repeat` reset
@@ -115,7 +116,29 @@ restarts preempts the work after it.
 The builder assigns path-based node IDs (`root`, `root/0`, `root/1/0`, ...), so a stored
 `TreeState` still matches the tree after it is rebuilt, as long as the structure is unchanged.
 
-The tree is an immutable blueprint. Each run gets its own `TreeState`:
+### Running trees
+
+`JabetRuntime` runs each tree run on its own virtual thread and only ticks when something can
+change the outcome: a task of the run finished, a node's deadline is reached (e.g. `timeout`), or
+an external event arrived. There is no busy polling; leaves that poll by returning `RUNNING` are
+ticked again after an idle interval (default 1 second).
+
+```java
+JabetServices services = JabetServices.defaults();
+JabetNode<Incident, ?> tree = Jabet.tree(services, root -> ...);   // build once, share
+JabetRuntime runtime = new JabetRuntime(services);                  // same services as the tree
+
+JabetRun<Incident> run = runtime.start(tree, incident);
+
+// from a Slack webhook: applied on the run's thread, then the tree is ticked
+runtime.<Incident>find(runId).ifPresent(r -> r.update(bb -> bb.addChatMessage(message)));
+
+TickResult result = run.result().get();   // SUCCESS or FAILURE; cancelled by run.cancel()
+```
+
+Only the run's thread touches the blackboard: change it from outside through `run.update(...)`.
+
+To tick a tree by hand (e.g. in tests), give each run its own `TreeState`:
 
 ```java
 TreeState state = new TreeState();
@@ -139,11 +162,14 @@ state of the whole tree so the next tick starts fresh.
    `timeout`; `TaskExecutor` SPI with an in-memory default on virtual threads; services (executor,
    clock) wired in at build time
 5. ~~**Reactive preemption**~~ (done): `reactiveSequence`, `reactiveSelector`
-6. **Runtime**: event-driven tick loop (wakes on task completion, external events and timeout
-   deadlines), `RunStore` SPI with an in-memory default, JSON serialization of `TreeState` and the
-   blackboard, `Cooldown`
+6. ~~**Runtime**~~ (done): `JabetRuntime`, an event-driven tick loop per run (wakes on task
+   completion, external updates and node deadlines), `cooldown`
 7. **Distributed execution**: runs and async tasks visible across pods
-   - `RunStore`: persisted `TreeState` + blackboard with optimistic versioning
+   - Switch to a multi-module build (`jabet-core`, `jabet-jackson`, `jabet-postgres`)
+   - JSON serialization of `TreeState` (polymorphic `NodeMemory`) and the blackboard, in its own
+     module so the core stays free of dependencies
+   - `RunStore`: persisted `TreeState` + blackboard with optimistic versioning; `JabetRuntime` saves
+     after every tick and can resume runs from it
    - `TaskExecutor`: submit / poll / cancel by `taskId`, executable on any pod
    - Run ownership via leases (one pod ticks a run at a time; another pod takes over if it dies)
    - Wake-up events: task finished, task cancelled, external event, all routed to whichever pod owns the run
