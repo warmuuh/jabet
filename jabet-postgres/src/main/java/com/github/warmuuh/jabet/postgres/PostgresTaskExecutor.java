@@ -1,0 +1,363 @@
+package com.github.warmuuh.jabet.postgres;
+
+import com.github.warmuuh.jabet.core.NodeId;
+import com.github.warmuuh.jabet.core.RunId;
+import com.github.warmuuh.jabet.spi.JabetCodec;
+import com.github.warmuuh.jabet.spi.TaskCompletionListener;
+import com.github.warmuuh.jabet.spi.TaskExecutor;
+import com.github.warmuuh.jabet.spi.TaskId;
+import com.github.warmuuh.jabet.spi.TaskRequest;
+import com.github.warmuuh.jabet.spi.TaskStatus;
+import com.github.warmuuh.jabet.spi.TaskWorkResolver;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
+import javax.sql.DataSource;
+import org.postgresql.PGConnection;
+import org.postgresql.PGNotification;
+
+/**
+ * Distributed {@link TaskExecutor} on the {@code jabet_task} table. Tasks are queued as data and
+ * executed by worker threads on any pod that runs this executor with a runtime attached. Trees using
+ * this executor must be registered in a runtime: workers only claim tasks of trees their runtime
+ * knows, so pods with different trees (e.g. during a rolling deployment) can share the table.
+ * <ul>
+ *   <li>Workers claim tasks with {@code FOR UPDATE SKIP LOCKED} and keep their claim alive with
+ *       heartbeats. If a worker's pod dies, the claim expires and another worker runs the task again
+ *       (at-least-once; work must be idempotent).</li>
+ *   <li>{@code LISTEN/NOTIFY} wakes workers on new tasks, notifies completion listeners on every pod
+ *       and interrupts cancelled tasks. Workers also poll periodically in case a notification was
+ *       missed.</li>
+ *   <li>Rows are kept after completion, so a new owner of a run can still read results.</li>
+ * </ul>
+ */
+public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
+
+  private static final String CHANNEL_NEW = "jabet_task_new";
+  private static final String CHANNEL_DONE = "jabet_task_done";
+  private static final String CHANNEL_CANCEL = "jabet_task_cancel";
+
+  private final DataSource dataSource;
+  private final Jdbc jdbc;
+  private final JabetCodec codec;
+  private final String workerName;
+  private final int concurrency;
+  private final Duration claimDuration;
+  private final Duration pollInterval;
+
+  private final List<TaskCompletionListener> listeners = new CopyOnWriteArrayList<>();
+  private final List<TaskWorkResolver> resolvers = new CopyOnWriteArrayList<>();
+  private final ConcurrentMap<TaskId, Thread> runningHere = new ConcurrentHashMap<>();
+  private final Semaphore newTasks = new Semaphore(0);
+  private final List<Thread> threads = new ArrayList<>();
+  private volatile boolean closed;
+
+  private PostgresTaskExecutor(Builder builder) {
+    this.dataSource = builder.dataSource;
+    this.jdbc = new Jdbc(builder.dataSource);
+    this.codec = builder.codec;
+    this.workerName = builder.workerName;
+    this.concurrency = builder.concurrency;
+    this.claimDuration = builder.claimDuration;
+    this.pollInterval = builder.pollInterval;
+    threads.add(Thread.ofVirtual().name("jabet-pg-listener-" + workerName).start(this::listen));
+    threads.add(Thread.ofVirtual().name("jabet-pg-heartbeat-" + workerName).start(this::heartbeat));
+    for (int i = 0; i < concurrency; i++) {
+      threads.add(Thread.ofVirtual().name("jabet-pg-worker-" + workerName + "-" + i).start(this::work));
+    }
+  }
+
+  public static Builder builder(DataSource dataSource, JabetCodec codec) {
+    return new Builder(dataSource, codec);
+  }
+
+  @Override
+  public TaskId submit(TaskRequest request, Function<Object, ?> work) {
+    TaskId taskId = TaskId.random();
+    jdbc.inTransaction(connection -> {
+      Jdbc.update(connection, """
+          insert into jabet_task (task_id, run_id, tree_name, node_id, input, status)
+          values (?, ?, ?, ?, ?, 'PENDING')""",
+          taskId.id(), request.runId().id(), request.treeName(), request.nodeId().id(),
+          codec.encodeValue(request.input()));
+      notify(connection, CHANNEL_NEW, taskId.id());
+      return null;
+    });
+    return taskId;
+  }
+
+  @Override
+  public TaskStatus poll(TaskId taskId) {
+    return jdbc.queryOne("select status, result, error from jabet_task where task_id = ?",
+        row -> switch (row.getString("status")) {
+          case "PENDING", "RUNNING" -> new TaskStatus.Pending();
+          case "SUCCEEDED" -> new TaskStatus.Succeeded(codec.decodeValue(row.getString("result")));
+          case "FAILED" -> new TaskStatus.Failed(row.getString("error"));
+          default -> new TaskStatus.Failed("cancelled");
+        }, taskId.id()).orElseGet(TaskStatus.Unknown::new);
+  }
+
+  @Override
+  public void cancel(TaskId taskId) {
+    jdbc.inTransaction(connection -> {
+      int cancelled = Jdbc.update(connection, """
+          update jabet_task set status = 'CANCELLED', finished_at = now()
+           where task_id = ? and status in ('PENDING', 'RUNNING')""", taskId.id());
+      if (cancelled > 0) {
+        notify(connection, CHANNEL_CANCEL, taskId.id());
+      }
+      return null;
+    });
+  }
+
+  @Override
+  public void addCompletionListener(TaskCompletionListener listener) {
+    listeners.add(listener);
+  }
+
+  @Override
+  public void removeCompletionListener(TaskCompletionListener listener) {
+    listeners.remove(listener);
+  }
+
+  @Override
+  public void attach(TaskWorkResolver resolver) {
+    resolvers.add(resolver);
+    newTasks.release(concurrency); // tasks may have been waiting for a resolver
+  }
+
+  @Override
+  public void detach(TaskWorkResolver resolver) {
+    resolvers.remove(resolver);
+  }
+
+  /** Stops workers, listener and heartbeat. Tasks running here are interrupted; their claims expire. */
+  @Override
+  public void close() {
+    closed = true;
+    threads.forEach(Thread::interrupt);
+    runningHere.values().forEach(Thread::interrupt);
+  }
+
+  // --- workers
+
+  private record ClaimedTask(TaskId taskId, RunId runId, String treeName, NodeId nodeId, String input) {}
+
+  private void work() {
+    while (!closed) {
+      try {
+        Set<String> treeNames = knownTreeNames();
+        Optional<ClaimedTask> task = treeNames.isEmpty() ? Optional.empty() : claim(treeNames);
+        if (task.isPresent()) {
+          execute(task.get());
+        } else {
+          newTasks.tryAcquire(pollInterval.toMillis(), TimeUnit.MILLISECONDS);
+        }
+      } catch (InterruptedException e) {
+        return;
+      } catch (RuntimeException e) {
+        sleepQuietly(pollInterval); // database unavailable: retry later
+      }
+    }
+  }
+
+  private Set<String> knownTreeNames() {
+    Set<String> names = new HashSet<>();
+    resolvers.forEach(resolver -> names.addAll(resolver.treeNames()));
+    return names;
+  }
+
+  private Optional<ClaimedTask> claim(Set<String> treeNames) {
+    return jdbc.inTransaction(connection -> Jdbc.query(connection, """
+        update jabet_task
+           set status = 'RUNNING', worker = ?, attempts = attempts + 1,
+               claimed_until = now() + (? * interval '1 millisecond')
+         where task_id = (select task_id from jabet_task
+                           where tree_name = any(?)
+                             and (status = 'PENDING' or (status = 'RUNNING' and claimed_until < now()))
+                           order by created_at
+                           for update skip locked
+                           limit 1)
+        returning task_id, run_id, tree_name, node_id, input""",
+        row -> new ClaimedTask(new TaskId(row.getString("task_id")), new RunId(row.getString("run_id")),
+            row.getString("tree_name"), new NodeId(row.getString("node_id")), row.getString("input")),
+        workerName, claimDuration.toMillis(), connection.createArrayOf("text", treeNames.toArray()))
+        .stream().findFirst());
+  }
+
+  private void execute(ClaimedTask task) {
+    Optional<Function<Object, ?>> work = resolve(task);
+    if (work.isEmpty()) {
+      finish(task, "FAILED", null, "no work function for " + task.treeName() + " " + task.nodeId());
+      return;
+    }
+    runningHere.put(task.taskId(), Thread.currentThread());
+    String result = null;
+    String error = null;
+    try {
+      result = codec.encodeValue(work.get().apply(codec.decodeValue(task.input())));
+    } catch (RuntimeException e) {
+      error = e.toString();
+    } finally {
+      runningHere.remove(task.taskId());
+      Thread.interrupted(); // clear a cancellation interrupt before talking to the database
+    }
+    finish(task, error == null ? "SUCCEEDED" : "FAILED", result, error);
+  }
+
+  private Optional<Function<Object, ?>> resolve(ClaimedTask task) {
+    for (TaskWorkResolver resolver : resolvers) {
+      Optional<Function<Object, ?>> work = resolver.resolve(task.treeName(), task.nodeId());
+      if (work.isPresent()) {
+        return work;
+      }
+    }
+    return Optional.empty();
+  }
+
+  /** Stores the outcome unless the task was cancelled or reclaimed meanwhile, then notifies all pods. */
+  private void finish(ClaimedTask task, String status, String result, String error) {
+    jdbc.inTransaction(connection -> {
+      int updated = Jdbc.update(connection, """
+          update jabet_task set status = ?, result = ?, error = ?, finished_at = now()
+           where task_id = ? and worker = ? and status = 'RUNNING'""",
+          status, result, error, task.taskId().id(), workerName);
+      if (updated > 0) {
+        notify(connection, CHANNEL_DONE, task.runId().id() + " " + task.taskId().id());
+      }
+      return null;
+    });
+  }
+
+  private void heartbeat() {
+    while (!closed) {
+      try {
+        Thread.sleep(claimDuration.dividedBy(3));
+        if (!runningHere.isEmpty()) {
+          String[] taskIds = runningHere.keySet().stream().map(TaskId::id).toArray(String[]::new);
+          jdbc.inTransaction(connection -> Jdbc.update(connection, """
+              update jabet_task set claimed_until = now() + (? * interval '1 millisecond')
+               where task_id = any(?) and worker = ? and status = 'RUNNING'""",
+              claimDuration.toMillis(), connection.createArrayOf("text", taskIds), workerName));
+        }
+      } catch (InterruptedException e) {
+        return;
+      } catch (RuntimeException e) {
+        // database unavailable: try again with the next beat
+      }
+    }
+  }
+
+  // --- notifications
+
+  private void listen() {
+    while (!closed) {
+      try (Connection connection = dataSource.getConnection();
+           Statement statement = connection.createStatement()) {
+        statement.execute("listen " + CHANNEL_NEW + "; listen " + CHANNEL_DONE + "; listen " + CHANNEL_CANCEL);
+        PGConnection pgConnection = connection.unwrap(PGConnection.class);
+        newTasks.release(concurrency); // catch up on anything missed while not listening
+        while (!closed) {
+          PGNotification[] notifications = pgConnection.getNotifications((int) pollInterval.toMillis());
+          if (notifications != null) {
+            for (PGNotification notification : notifications) {
+              dispatch(notification);
+            }
+          }
+        }
+      } catch (SQLException e) {
+        if (!closed) {
+          sleepQuietly(pollInterval); // reconnect
+        }
+      }
+    }
+  }
+
+  private void dispatch(PGNotification notification) {
+    switch (notification.getName()) {
+      case CHANNEL_NEW -> newTasks.release();
+      case CHANNEL_DONE -> {
+        String[] parts = notification.getParameter().split(" ", 2);
+        RunId runId = new RunId(parts[0]);
+        TaskId taskId = new TaskId(parts[1]);
+        listeners.forEach(listener -> listener.taskFinished(runId, taskId));
+      }
+      case CHANNEL_CANCEL -> {
+        Thread thread = runningHere.get(new TaskId(notification.getParameter()));
+        if (thread != null) {
+          thread.interrupt();
+        }
+      }
+      default -> { }
+    }
+  }
+
+  private static void notify(Connection connection, String channel, String payload) throws SQLException {
+    Jdbc.query(connection, "select pg_notify(?, ?)", row -> null, channel, payload);
+  }
+
+  private static void sleepQuietly(Duration duration) {
+    try {
+      Thread.sleep(duration);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
+  }
+
+  public static final class Builder {
+
+    private final DataSource dataSource;
+    private final JabetCodec codec;
+    private String workerName = "jabet-" + UUID.randomUUID();
+    private int concurrency = 4;
+    private Duration claimDuration = Duration.ofSeconds(30);
+    private Duration pollInterval = Duration.ofSeconds(1);
+
+    private Builder(DataSource dataSource, JabetCodec codec) {
+      this.dataSource = dataSource;
+      this.codec = codec;
+    }
+
+    /** Identifies this pod's workers in the task table, e.g. the pod name. */
+    public Builder workerName(String workerName) {
+      this.workerName = workerName;
+      return this;
+    }
+
+    /** Number of tasks this pod runs at the same time (default 4). */
+    public Builder concurrency(int concurrency) {
+      this.concurrency = concurrency;
+      return this;
+    }
+
+    /** How long a claim lasts without heartbeat before another worker may take the task (default 30s). */
+    public Builder claimDuration(Duration claimDuration) {
+      this.claimDuration = claimDuration;
+      return this;
+    }
+
+    /** Fallback polling interval of workers and listener (default 1s). */
+    public Builder pollInterval(Duration pollInterval) {
+      this.pollInterval = pollInterval;
+      return this;
+    }
+
+    /** Builds the executor and starts its workers. Close it on shutdown. */
+    public PostgresTaskExecutor build() {
+      return new PostgresTaskExecutor(this);
+    }
+  }
+}

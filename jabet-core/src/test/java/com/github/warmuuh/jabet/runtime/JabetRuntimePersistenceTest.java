@@ -157,6 +157,7 @@ class JabetRuntimePersistenceTest {
     TaskWorkResolver resolver = executor.attachedResolvers().getFirst();
 
     // when / then
+    assertThat(resolver.treeNames()).containsExactly(TREE);
     assertThat(resolver.resolve(TREE, new NodeId("root/1")))
         .hasValueSatisfying(work -> assertThat(work.apply("INC-3")).isEqualTo("hypothesis for INC-3"));
     assertThat(resolver.resolve(TREE, new NodeId("root/0"))).isEmpty();   // not async

@@ -153,6 +153,27 @@ JabetRuntime runtime = JabetRuntime.builder(services)
     .register("incident-investigation", tree, Incident.class);
 ```
 
+With the `jabet-postgres` module, pods share one database:
+
+```java
+JabetPostgresSchema.createIfMissing(dataSource);   // or copy JabetPostgresSchema.sql() into Flyway
+JacksonCodec codec = new JacksonCodec();
+PostgresTaskExecutor executor = PostgresTaskExecutor.builder(dataSource, codec)
+    .workerName(podName)
+    .build();                                       // starts workers; close on shutdown
+JabetServices services = JabetServices.defaults().withTaskExecutor(executor);
+JabetRuntime runtime = JabetRuntime.builder(services)
+    .persistence(new PostgresRunStore(dataSource), codec)
+    .owner(podName)
+    .build()
+    .register("incident-investigation", Jabet.tree(services, root -> ...), Incident.class);
+```
+
+Tasks go into the `jabet_task` table and are run by workers on any pod that knows the tree. Workers
+keep their claim alive with heartbeats; if a pod dies, its tasks are run again elsewhere (at least
+once, so make task work idempotent). `LISTEN/NOTIFY` wakes the run's owner when a task finishes on
+another pod.
+
 Task values are encoded with their class name; generic type arguments are lost, so use records or
 simple types as task inputs and results (not `List<MyRecord>`). Every pod must register the same
 trees under the same names. Async tasks are described by data
@@ -194,18 +215,13 @@ state of the whole tree so the next tick starts fresh.
    - ~~Tasks described by data~~ (done): `TaskRequest` + `TaskWorkResolver`, so any pod can run them
    - ~~`jabet-jackson`~~ (done): `JacksonCodec` (Jackson 3) for `TreeState` (node memory with class
      names, so custom memory types work), blackboard and task values
-   - `TaskExecutor`: submit / poll / cancel by `taskId`, executable on any pod
-   - Run ownership via leases (one pod ticks a run at a time; another pod takes over if it dies)
-   - Wake-up events: task finished, task cancelled, external event, all routed to whichever pod owns the run
+   - ~~`jabet-postgres`~~ (done): `PostgresRunStore`, `PostgresTaskExecutor` (task queue with
+     `SKIP LOCKED` claims, heartbeats, `LISTEN/NOTIFY` for new, finished and cancelled tasks),
+     schema in `schema.sql`; tested with Testcontainers, including two pods sharing a database
+   - Retention: delete finished runs and tasks after a configurable time
+   - Contract test for `TaskExecutor` implementations
    - External updates for runs owned by another pod: events as data instead of lambdas (together
      with `AwaitEvent` in step 8); until then `run.update` only works on the owning pod
-   - Async results are returned as serializable values and applied to the blackboard on the ticking
-     pod, instead of the task mutating the blackboard on its own pod
-   - Actions run at least once: stale results are discarded via an attempt counter, and actions must be idempotent
-   - Backends are pluggable: the SPIs live in the core with in-memory defaults; each backend is a
-     separate Maven module, so the core has no database dependency
-   - First backend: `jabet-postgres` (plain JDBC): versioned rows for runs, leases via
-     `SELECT … FOR UPDATE SKIP LOCKED`, wake-ups via `LISTEN/NOTIFY`, a task table as the work queue
    - Later backends (e.g. Redis) implement the same SPIs and must pass a shared SPI test suite
 8. **Agentic primitives** (separate module, built only from core nodes)
    - Core prerequisites: `AwaitEvent` leaf (`RUNNING` until a correlated event arrives on the

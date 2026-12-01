@@ -42,6 +42,10 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 - `jabet-jackson` – `JacksonCodec` (Jackson 3, `tools.jackson`; annotations are still in
   `com.fasterxml.jackson.annotation`). Node memory gets an `@type` class name via a mixin, task
   values an envelope `{type, value}`; decoding loads named classes, so stored data must be trusted.
+- `jabet-postgres` – `PostgresRunStore`, `PostgresTaskExecutor`, `JabetPostgresSchema` (DDL in
+  `schema.sql`), plain JDBC via the package-private `Jdbc` helper. Tests use Testcontainers
+  (`PostgresTestDatabase`, one shared container; needs Docker) and isolate themselves through
+  unique tree names / run ids, since the tables are shared between tests.
 
 `jabet-core/src/main/java/com/github/warmuuh/jabet/`
 
@@ -130,6 +134,11 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 - **Tasks are data:** `TaskRequest(runId, treeName, nodeId, input)`. A pod that did not submit a
   task finds the work function through the `TaskWorkResolver` the runtime attaches to the executor
   (registered tree name + node ID). So all pods must register the same trees under the same names.
+- **Postgres executor:** workers only claim tasks whose `tree_name` is known to an attached
+  resolver (`TaskWorkResolver.treeNames()`), so pods with different trees can share the table.
+  Trees using it must therefore be registered in a runtime. Task rows are kept after completion so
+  a new run owner can still read results. Database time (`now()`) is used for task claims; the
+  runtime's `Clock` for run leases.
 - **Run ownership:** the lease lives on the run row of the `RunStore`. Every save checks version and
   owner (`RunConflictException` otherwise); a run that hits a conflict stops locally *without*
   cancelling its tasks (the new owner polls them). `close()` with persistence hands runs over

@@ -22,6 +22,7 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
@@ -70,7 +71,17 @@ public final class JabetRuntime implements AutoCloseable {
       run.wakeUp();
     }
   };
-  private final TaskWorkResolver workResolver = this::resolveWork;
+  private final TaskWorkResolver workResolver = new TaskWorkResolver() {
+    @Override
+    public Set<String> treeNames() {
+      return Set.copyOf(registry.keySet());
+    }
+
+    @Override
+    public Optional<Function<Object, ?>> resolve(String treeName, NodeId nodeId) {
+      return resolveWork(treeName, nodeId);
+    }
+  };
   private final Thread recoveryThread;
 
   /** In-memory runtime without persistence. */

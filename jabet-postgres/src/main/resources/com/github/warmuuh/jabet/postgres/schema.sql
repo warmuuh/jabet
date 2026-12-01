@@ -1,0 +1,34 @@
+-- jabet schema; idempotent. Copy into your migration tool (Flyway, Liquibase) if you use one.
+
+create table if not exists jabet_run (
+    run_id      text primary key,
+    tree_name   text        not null,
+    state       text        not null,
+    blackboard  text        not null,
+    version     bigint      not null,
+    status      text        not null,
+    lease_owner text,
+    lease_until timestamptz,
+    created_at  timestamptz not null default now(),
+    updated_at  timestamptz not null default now()
+);
+
+create index if not exists jabet_run_takeover on jabet_run (lease_until) where status = 'ACTIVE';
+
+create table if not exists jabet_task (
+    task_id       text primary key,
+    run_id        text        not null,
+    tree_name     text,
+    node_id       text        not null,
+    input         text        not null,
+    status        text        not null,
+    result        text,
+    error         text,
+    worker        text,
+    claimed_until timestamptz,
+    attempts      int         not null default 0,
+    created_at    timestamptz not null default now(),
+    finished_at   timestamptz
+);
+
+create index if not exists jabet_task_open on jabet_task (created_at) where status in ('PENDING', 'RUNNING');
