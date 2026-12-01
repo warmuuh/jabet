@@ -8,6 +8,8 @@ import com.github.warmuuh.jabet.core.TreeState;
 import com.github.warmuuh.jabet.core.TreeState.InboxEvent;
 import com.github.warmuuh.jabet.exception.JabetException;
 import com.github.warmuuh.jabet.spi.JabetCodec;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -15,6 +17,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.function.Predicate;
 import java.util.Set;
 import tools.jackson.databind.DatabindContext;
@@ -109,6 +112,38 @@ public final class JacksonCodec implements JabetCodec {
   @Override
   public <BB> BB decodeBlackboard(String encoded, Class<BB> type) {
     return mapper.readValue(encoded, type);
+  }
+
+  /**
+   * Fails if the type has properties that are written but can't be read back and are backed by a
+   * field, e.g. a final field or a collection with only a getter: Jackson would silently drop their
+   * values when decoding. Computed getters without a field are fine.
+   */
+  @Override
+  public void checkBlackboardType(Class<?> type) {
+    Set<String> written = new TreeSet<>();
+    mapper._serializationContext().findValueSerializer(type).properties()
+        .forEachRemaining(property -> written.add(property.getName()));
+    mapper._deserializationContext().findRootValueDeserializer(mapper.constructType(type))
+        .getKnownPropertyNames().forEach(name -> written.remove(String.valueOf(name)));
+    written.removeIf(name -> !hasInstanceField(type, name));
+    if (!written.isEmpty()) {
+      throw new JabetException("blackboard " + type.getName() + ": " + written
+          + " would be lost when the run is restored, as they can't be set (final field or no setter)."
+          + " Make the fields non-final with setters, or @JsonIgnore them");
+    }
+  }
+
+  private static boolean hasInstanceField(Class<?> type, String name) {
+    for (Class<?> current = type; current != null && current != Object.class; current = current.getSuperclass()) {
+      for (Field field : current.getDeclaredFields()) {
+        int modifiers = field.getModifiers();
+        if (field.getName().equals(name) && !Modifier.isStatic(modifiers) && !Modifier.isTransient(modifiers)) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   @Override

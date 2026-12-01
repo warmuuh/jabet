@@ -392,8 +392,9 @@ wake-ups, takeover and how pods communicate.
 Task values are encoded with their class name, and so are properties declared as `Object` or as a
 type variable (e.g. `T value` of a generic result record), so `List<MyRecord>` or `Result<T>` task
 values decode to the right types.
-The blackboard is stored as plain JSON: give its fields setters or make them non-final, as Jackson
-does not fill final fields and does not complain about it. Every pod must register the same
+The blackboard is stored as plain JSON: give its fields setters and don't make them final, as
+Jackson can't restore final fields or collections that only have a getter. `JacksonCodec` checks the
+blackboard type when the tree is registered and fails with the offending fields. Every pod must register the same
 trees under the same names. Async tasks are described by data
 (run, tree name, node ID, input), so a distributed executor can run them on any pod: the worker
 finds the work function in its own copy of the tree. Task inputs, results and the blackboard must
@@ -479,8 +480,8 @@ Run finished on pod-b with SUCCESS
 ```
 
 `MultiPodIncidentTest` checks the same. On several pods everything the run holds goes through the
-codec: task results like the channel history are records (`ChatHistory`, not `List<ChatMessage>`),
-and the blackboard's fields are not final, since Jackson silently skips final fields without setter.
+codec: task results like the channel history are records (`ChatHistory`), and the blackboard's
+fields have setters, since Jackson can't restore final fields (registering such a blackboard fails).
 
 ## Limitations
 

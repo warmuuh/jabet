@@ -76,7 +76,8 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   `PostgresTaskExecutor` + store, short lease), `DemoDatabase` (Testcontainers, main scope),
   `MultiPodDemo` (`-Dexec.mainClass=...multipod.MultiPodDemo`) and `MultiPodIncidentTest` (pod A
   shuts down while waiting for the human, pod B takes over). This is where codec problems of the
-  agent show up: blackboard fields must not be final (Jackson 3 skips them silently).
+  agent show up: blackboard fields must not be final (Jackson 3 can't set them;
+  `JacksonCodec.checkBlackboardType` rejects such blackboards at `register`).
 
 `jabet-core/src/main/java/com/github/warmuuh/jabet/`
 

@@ -11,6 +11,8 @@ import com.github.warmuuh.jabet.exception.JabetException;
 import com.github.warmuuh.jabet.spi.JabetCodec;
 import com.github.warmuuh.jabet.support.AbstractCodecTest;
 import com.github.warmuuh.jabet.support.Fixtures.Hypothesis;
+import com.github.warmuuh.jabet.support.Fixtures.Investigation;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -50,5 +52,51 @@ class JacksonCodecTest extends AbstractCodecTest {
     assertThatThrownBy(() -> codec.decodeValue(encoded))
         .isInstanceOf(JabetException.class)
         .hasMessageContaining("is not allowed");
+  }
+
+  /** Jackson writes {@code id} and {@code log} but can't set them again. */
+  public static final class FinalFields {
+    private final String id;
+    private final List<String> log = new ArrayList<>();
+    private int count;
+
+    public FinalFields() {
+      this.id = "new";
+    }
+
+    public String getId() {
+      return id;
+    }
+
+    public List<String> getLog() {
+      return log;
+    }
+
+    public int getCount() {
+      return count;
+    }
+
+    public void setCount(int count) {
+      this.count = count;
+    }
+
+    public String getSummary() {
+      return id + ": " + count;
+    }
+  }
+
+  @Test
+  void rejectsBlackboardWithPropertiesThatCantBeRestored() {
+    assertThatThrownBy(() -> new JacksonCodec().checkBlackboardType(FinalFields.class))
+        .isInstanceOf(JabetException.class)
+        .hasMessageContaining("[id, log]")
+        .hasMessageNotContaining("summary");
+  }
+
+  @Test
+  void acceptsBlackboardWithSettableProperties() {
+    // when / then
+    new JacksonCodec().checkBlackboardType(Investigation.class);
+    new JacksonCodec().checkBlackboardType(Hypothesis.class);
   }
 }

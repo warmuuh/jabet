@@ -128,9 +128,13 @@ public final class JabetRuntime implements AutoCloseable {
 
   /**
    * Registers a tree under a name. Runtimes on all pods must register the same trees under the same
-   * names, so that runs and tasks can move between them.
+   * names, so that runs and tasks can move between them. With persistence, the codec checks the
+   * blackboard type first ({@link JabetCodec#checkBlackboardType}).
    */
   public <BB> JabetRuntime register(String name, JabetNode<BB, ?> tree, Class<BB> blackboardType) {
+    if (persistence != null) {
+      persistence.codec().checkBlackboardType(blackboardType);
+    }
     Registration<BB> registration = new Registration<>(name, tree, blackboardType, indexNodes(tree));
     if (registry.putIfAbsent(name, registration) != null) {
       throw new JabetException("tree " + name + " is already registered");
