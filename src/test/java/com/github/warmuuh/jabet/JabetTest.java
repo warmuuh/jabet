@@ -44,14 +44,50 @@ class JabetTest {
   void rejectsTreeWithoutRoot() {
     assertThatThrownBy(() -> Jabet.tree(root -> {}))
         .isInstanceOf(JabetException.class)
-        .hasMessageContaining("no root");
+        .hasMessage("tree has no node");
   }
 
   @Test
   void rejectsMultipleRoots() {
     assertThatThrownBy(() -> Jabet.tree(root -> root.action(bb -> {}).action(bb -> {})))
         .isInstanceOf(JabetException.class)
-        .hasMessageContaining("one root");
+        .hasMessage("tree can only have one node; wrap them in a sequence");
+  }
+
+  @Test
+  void assignsChildIdToDecoratedNode() {
+    // when
+    JabetNode<Object, ?> tree = Jabet.tree(root -> root
+        .retry(3, attempt -> attempt
+            .sequence(seq -> seq.action(bb -> {}))));
+
+    // then
+    JabetNode<Object, ?> sequence = tree.getChildren().getFirst();
+    assertThat(sequence.getNodeId()).isEqualTo(new NodeId("root/0"));
+    assertThat(sequence.getChildren()).extracting(JabetNode::getNodeId)
+        .containsExactly(new NodeId("root/0/0"));
+  }
+
+  @Test
+  void rejectsDecoratorWithoutChild() {
+    assertThatThrownBy(() -> Jabet.tree(root -> root.inverter(child -> {})))
+        .isInstanceOf(JabetException.class)
+        .hasMessage("inverter root has no node");
+  }
+
+  @Test
+  void rejectsDecoratorWithSeveralChildren() {
+    assertThatThrownBy(() -> Jabet.tree(root -> root
+        .once(child -> child.action(bb -> {}).action(bb -> {}))))
+        .isInstanceOf(JabetException.class)
+        .hasMessage("once root can only have one node; wrap them in a sequence");
+  }
+
+  @Test
+  void rejectsRetryWithoutAttempts() {
+    assertThatThrownBy(() -> Jabet.tree(root -> root.retry(0, child -> child.action(bb -> {}))))
+        .isInstanceOf(JabetException.class)
+        .hasMessage("retry root needs at least 1 attempt, got 0");
   }
 
   @Test

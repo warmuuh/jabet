@@ -1,0 +1,217 @@
+package com.github.warmuuh.jabet.core;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.github.warmuuh.jabet.Jabet;
+import com.github.warmuuh.jabet.core.JabetOnce.OnceMemory;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+
+class JabetDecoratorTest {
+
+  private final List<String> calls = new ArrayList<>();
+
+  @ParameterizedTest
+  @CsvSource({
+      "SUCCESS, FAILURE, SUCCESS, FAILURE",
+      "FAILURE, SUCCESS, SUCCESS, FAILURE",
+      "RUNNING, RUNNING, RUNNING, RUNNING",
+  })
+  void mapsChildResult(TickResult child, TickResult inverted, TickResult forcedSuccess,
+      TickResult forcedFailure) {
+    assertThat(tick(Jabet.tree(root -> root.inverter(c -> c.actionWithResult(bb -> child)))))
+        .isEqualTo(inverted);
+    assertThat(tick(Jabet.tree(root -> root.forceSuccess(c -> c.actionWithResult(bb -> child)))))
+        .isEqualTo(forcedSuccess);
+    assertThat(tick(Jabet.tree(root -> root.forceFailure(c -> c.actionWithResult(bb -> child)))))
+        .isEqualTo(forcedFailure);
+  }
+
+  @Test
+  void onceReturnsCachedResultWithoutRerunningChild() {
+    // given
+    JabetNode<Object, ?> tree = Jabet.tree(root -> root.once(c -> c.action(bb -> calls.add("side effect"))));
+    TreeState treeState = new TreeState();
+
+    // when
+    TickResult first = tree.onTick(null, treeState);
+    TickResult second = tree.onTick(null, treeState);
+
+    // then
+    assertThat(first).isEqualTo(TickResult.SUCCESS);
+    assertThat(second).isEqualTo(TickResult.SUCCESS);
+    assertThat(calls).containsExactly("side effect");
+    assertThat(treeState.<NodeMemory>get(NodeId.root(), null)).isEqualTo(new OnceMemory(TickResult.SUCCESS));
+  }
+
+  @Test
+  void onceKeepsTickingRunningChild() {
+    // given
+    AtomicBoolean done = new AtomicBoolean(false);
+    JabetNode<Object, ?> tree = Jabet.tree(root -> root.once(c -> c.actionWithResult(bb -> {
+      calls.add("poll");
+      return done.get() ? TickResult.SUCCESS : TickResult.RUNNING;
+    })));
+    TreeState treeState = new TreeState();
+
+    // when
+    TickResult first = tree.onTick(null, treeState);
+    done.set(true);
+    TickResult second = tree.onTick(null, treeState);
+    TickResult third = tree.onTick(null, treeState);
+
+    // then
+    assertThat(List.of(first, second, third))
+        .containsExactly(TickResult.RUNNING, TickResult.SUCCESS, TickResult.SUCCESS);
+    assertThat(calls).containsExactly("poll", "poll");
+  }
+
+  @Test
+  void resetClearsOnceCache() {
+    // given
+    JabetNode<Object, ?> tree = Jabet.tree(root -> root.once(c -> c.action(bb -> calls.add("side effect"))));
+    TreeState treeState = new TreeState();
+    tree.onTick(null, treeState);
+
+    // when
+    tree.reset(treeState);
+    tree.onTick(null, treeState);
+
+    // then
+    assertThat(calls).containsExactly("side effect", "side effect");
+  }
+
+  @Test
+  void retryRunsChildUntilItSucceeds() {
+    // given
+    AtomicInteger attempts = new AtomicInteger();
+    JabetNode<Object, ?> tree = Jabet.tree(root -> root.retry(5, c -> c.actionWithResult(bb ->
+        attempts.incrementAndGet() < 3 ? TickResult.FAILURE : TickResult.SUCCESS)));
+    TreeState treeState = new TreeState();
+
+    // when
+    TickResult result = tree.onTick(null, treeState);
+
+    // then
+    assertThat(result).isEqualTo(TickResult.SUCCESS);
+    assertThat(attempts).hasValue(3);
+    assertThat(treeState.isEmpty()).isTrue();
+  }
+
+  @Test
+  void retryFailsAfterMaxAttempts() {
+    // given
+    JabetNode<Object, ?> tree = Jabet.tree(root -> root.retry(3, c -> c.actionWithResult(bb -> {
+      calls.add("attempt");
+      return TickResult.FAILURE;
+    })));
+    TreeState treeState = new TreeState();
+
+    // when
+    TickResult result = tree.onTick(null, treeState);
+
+    // then
+    assertThat(result).isEqualTo(TickResult.FAILURE);
+    assertThat(calls).containsExactly("attempt", "attempt", "attempt");
+    assertThat(treeState.isEmpty()).isTrue();
+  }
+
+  @Test
+  void retryResetsOnceInsideBetweenAttempts() {
+    // given: the once-guarded step runs once per attempt, not once overall
+    AtomicInteger attempts = new AtomicInteger();
+    JabetNode<Object, ?> tree = Jabet.tree(root -> root
+        .retry(3, attempt -> attempt
+            .sequence(seq -> seq
+                .once(o -> o.action(bb -> calls.add("propose")))
+                .actionWithResult(bb ->
+                    attempts.incrementAndGet() < 2 ? TickResult.FAILURE : TickResult.SUCCESS))));
+    TreeState treeState = new TreeState();
+
+    // when
+    TickResult result = tree.onTick(null, treeState);
+
+    // then
+    assertThat(result).isEqualTo(TickResult.SUCCESS);
+    assertThat(calls).containsExactly("propose", "propose");
+  }
+
+  @Test
+  void retryContinuesWithSameAttemptAfterRunning() {
+    // given
+    AtomicInteger ticks = new AtomicInteger();
+    JabetNode<Object, ?> tree = Jabet.tree(root -> root.retry(2, c -> c.actionWithResult(bb ->
+        switch (ticks.incrementAndGet()) {
+          case 1 -> TickResult.FAILURE;   // attempt 1 fails
+          case 2 -> TickResult.RUNNING;   // attempt 2 is running
+          default -> TickResult.FAILURE;  // attempt 2 fails, no attempts left
+        })));
+    TreeState treeState = new TreeState();
+
+    // when
+    TickResult first = tree.onTick(null, treeState);
+    TickResult second = tree.onTick(null, treeState);
+
+    // then
+    assertThat(first).isEqualTo(TickResult.RUNNING);
+    assertThat(second).isEqualTo(TickResult.FAILURE);
+    assertThat(ticks).hasValue(3);
+  }
+
+  @Test
+  void repeatRunsChildGivenTimes() {
+    // given
+    JabetNode<Object, ?> tree = Jabet.tree(root -> root.repeat(3, c -> c.action(bb -> calls.add("run"))));
+    TreeState treeState = new TreeState();
+
+    // when
+    TickResult result = tree.onTick(null, treeState);
+
+    // then
+    assertThat(result).isEqualTo(TickResult.SUCCESS);
+    assertThat(calls).containsExactly("run", "run", "run");
+    assertThat(treeState.isEmpty()).isTrue();
+  }
+
+  @Test
+  void repeatStopsAtFirstFailure() {
+    // given
+    AtomicInteger runs = new AtomicInteger();
+    JabetNode<Object, ?> tree = Jabet.tree(root -> root.repeat(5, c -> c.actionWithResult(bb ->
+        runs.incrementAndGet() < 2 ? TickResult.SUCCESS : TickResult.FAILURE)));
+
+    // when
+    TickResult result = tick(tree);
+
+    // then
+    assertThat(result).isEqualTo(TickResult.FAILURE);
+    assertThat(runs).hasValue(2);
+  }
+
+  @Test
+  void cancelPropagatesThroughDecorator() {
+    // given
+    JabetNode<Object, ?> tree = Jabet.tree(root -> root
+        .retry(3, attempt -> attempt
+            .sequence(seq -> seq
+                .action(bb -> calls.add("a"))
+                .actionWithResult(bb -> TickResult.RUNNING))));
+    TreeState treeState = new TreeState();
+    tree.onTick(null, treeState);
+
+    // when
+    tree.cancel(treeState);
+
+    // then
+    assertThat(treeState.isEmpty()).isTrue();
+  }
+
+  private static TickResult tick(JabetNode<Object, ?> tree) {
+    return tree.onTick(null, new TreeState());
+  }
+}

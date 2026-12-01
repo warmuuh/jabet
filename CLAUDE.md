@@ -39,23 +39,26 @@ source ~/.sdkman/bin/sdkman-init.sh && sdk use java 25-tem && mvn test
 
 - `Jabet` – entry point: `Jabet.tree(root -> root.sequence(seq -> seq.action(...)))`.
 - `builder/` – fluent lambda builder. `NodeBuilder` (sealed) holds one factory method per node type;
-  `TreeBuilder` takes exactly one root, `CompositeBuilder` collects children. The builder assigns
-  path-based `NodeId`s (`root`, `root/0`, `root/1/0`) and validates (no root, several roots,
-  empty composites).
+  `SingleNodeBuilder` takes exactly one node (tree root or decorator child), `CompositeBuilder`
+  collects children. The builder assigns path-based `NodeId`s (`root`, `root/0`, `root/1/0`) and
+  validates the definition (missing or extra nodes, empty composites, invalid counts).
 - `core/` – engine: `JabetNode` (contract), `JabetAbstractNode` (holds `NodeId` + initial memory and
   `getMemory`/`setMemory`/`resetMemory` helpers), `TreeState`, `NodeMemory`, `TickResult`, and the
   node implementations: leaves `JabetAction`, `JabetCondition`; composites `JabetSequence`,
-  `JabetSelector`.
+  `JabetSelector`; decorators (sealed base `JabetDecorator`) `JabetInverter`, `JabetForceSuccess`,
+  `JabetForceFailure`, `JabetOnce`, `JabetRetry`, `JabetRepeat`.
 - `agentic/` – `Prompt` is an old experiment; ignore it and don't build on it.
 - `exception/` – `JabetException` (runtime) and subtypes.
 
 ## Conventions for node implementations
 
 - The node hierarchy is sealed: `JabetNode` permits `JabetAbstractNode`, which permits the concrete
-  `final` node classes. Every new node type must be added to the `permits` clause of
-  `JabetAbstractNode` and live in `core/`. Users extend via leaf lambdas, never by subclassing.
+  `final` node classes and intermediate sealed bases (`JabetDecorator`). Every new node type must be
+  added to the matching `permits` clause and live in `core/`. Users extend via leaf lambdas, never by subclassing.
 - Every new node type needs a factory method in `NodeBuilder`; composites get a
-  `Consumer<CompositeBuilder<BB>>` and must reject having no children (see `composite(...)`).
+  `Consumer<CompositeBuilder<BB>>` (see `composite(...)`), decorators a
+  `Consumer<SingleNodeBuilder<BB>>` (see `decorator(...)`). Validate arguments (e.g. counts >= 1)
+  in the node constructor and mention the `NodeId` in the message.
 - Don't overload builder methods with functional interfaces of the same arity (e.g. `Consumer<BB>`
   and `Function<BB, ?>`): `bb -> foo(bb)` fits both and won't compile. Use distinct names instead
   (`action` / `actionWithResult`).
@@ -66,7 +69,12 @@ source ~/.sdkman/bin/sdkman-init.sh && sdk use java 25-tem && mvn test
   NodeMemory` and read/write it through `JabetAbstractNode` helpers.
 - Leaves are stateless by default (`JabetAction` re-runs on every tick). Result caching for
   side effects belongs in a `Once` decorator, and `Parallel` tracks its finished children in its own memory.
-- Reset a node's memory (`resetMemory`) when it reaches a terminal result, so the next run starts fresh.
+- Reset a node's own memory (`resetMemory`) when it reaches a terminal result. Do **not** reset the
+  children's subtree on a terminal result: a reactive parent may re-tick a finished branch, and
+  `Once` caches inside it must survive. Subtrees are reset only when a loop (`Retry`, `Repeat`)
+  starts a new iteration, or when the whole tree is reset / a fresh `TreeState` is used for a new run.
+  `Once` is the one node whose memory outlives its terminal result.
+- Loops (`Retry`, `Repeat`) iterate within the same tick until the child returns `RUNNING`.
 - Composites pass the same `blackboard` and `treeState` down to children.
 - Memory records must stay serializable (`NodeMemory extends Serializable`): store IDs/handles, not
   live objects like `CompletableFuture`.
@@ -105,7 +113,8 @@ JUnit Jupiter 6 + AssertJ, in `src/test/java`. Assert on results; don't just pri
 - The node hierarchy is sealed, so tests cannot write fake nodes. To get `RUNNING`, use
   `actionWithResult(bb -> done.get() ? SUCCESS : RUNNING)`. To set up a specific state, put memory
   records into `TreeState` by hand, e.g. `treeState.put(NodeId.root(), new SequenceMemory(1))`.
-- Assert that `TreeState` is empty after a terminal result, so leaked memory gets caught.
+- Assert that `TreeState` is empty after a terminal result, so leaked memory gets caught
+  (except for `Once` caches, which stay until reset).
 
 ## Commits
 

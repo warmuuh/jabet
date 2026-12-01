@@ -54,8 +54,15 @@ JabetNode<Incident, ?> tree = Jabet.<Incident>tree(root -> root
 | `condition(Predicate<BB>)` | `SUCCESS` if true, `FAILURE` if false or it throws |
 | `sequence(...)` | runs children in order until one fails (AND) |
 | `selector(...)` | runs children in order until one succeeds (OR, fallback) |
+| `inverter(...)` | swaps `SUCCESS` and `FAILURE` of its child |
+| `forceSuccess(...)` / `forceFailure(...)` | always `SUCCESS` / `FAILURE` once the child finishes |
+| `once(...)` | runs the child once and keeps its result until reset; for side effects in reactive branches |
+| `retry(n, ...)` | runs the child up to `n` times until it succeeds |
+| `repeat(n, ...)` | runs the child `n` times; fails as soon as the child fails |
 
-Sequence and selector remember a `RUNNING` child and resume it on the next tick.
+Sequence and selector remember a `RUNNING` child and resume it on the next tick. Decorators wrap
+exactly one child, e.g. `.retry(3, attempt -> attempt.sequence(...))`. `retry` and `repeat` reset
+their child between iterations, which also clears `once` caches inside it.
 
 The builder assigns path-based node IDs (`root`, `root/0`, `root/1/0`, ...), so a stored
 `TreeState` still matches the tree after it is rebuilt, as long as the structure is unchanged.
@@ -79,7 +86,7 @@ state of the whole tree so the next tick starts fresh.
    down through subtrees, fluent lambda builder with path-based `NodeId`s
 2. ~~**Basic leaves and composites**~~ (done): `condition`, `selector` (fallback); leaves get the
    blackboard passed in (`action(Consumer<BB>)`, `actionWithResult(Function<BB, TickResult>)`)
-3. **Decorators**: `Inverter`, `ForceSuccess`, `Once`, `Retry(n)`, `Repeat(n)`
+3. ~~**Decorators**~~ (done): `inverter`, `forceSuccess`, `forceFailure`, `once`, `retry(n)`, `repeat(n)`
 4. **Async and concurrency**: `AsyncAction` (memory holds a `taskId`), `Parallel` with
    `ParallelMemory`, `Timeout`. Built against SPIs (`TaskExecutor`, `RunStore`) with in-memory
    defaults on virtual threads, so distribution can be added later without touching nodes
