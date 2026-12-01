@@ -73,7 +73,8 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   `JabetForceFailure`, `JabetOnce`, `JabetRetry`, `JabetRepeat`, `JabetTimeout`, `JabetCooldown`.
   `TreeState` carries the run's `RunId`, the tree name and a transient wake-up request for the tick
   loop, plus the run's event inbox (`addEvent`, `takeEvent`). `JabetAsyncAction.execute(input)` is
-  what workers call, also on other pods. `JabetAwaitEvent` consumes events from the inbox.
+  what workers call, also on other pods. `JabetAwaitEvent` (blocking) and `JabetPollEvent` (non-blocking, for guards) consume events from
+  the inbox.
   `NodeMetadata` (kind, label) describes nodes; `TaskNode` marks nodes whose work runs as a task.
 - `spi/` – interfaces for pluggable infrastructure: `TaskExecutor` (+ `TaskRequest`, `TaskId`,
   `TaskStatus`, `TaskCompletionListener`, `TaskWorkResolver`, `TaskContext`), `RunStore` (+

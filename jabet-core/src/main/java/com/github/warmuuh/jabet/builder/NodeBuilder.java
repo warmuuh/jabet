@@ -15,6 +15,7 @@ import com.github.warmuuh.jabet.core.JabetInverter;
 import com.github.warmuuh.jabet.core.JabetNode;
 import com.github.warmuuh.jabet.core.JabetOnce;
 import com.github.warmuuh.jabet.core.JabetParallel;
+import com.github.warmuuh.jabet.core.JabetPollEvent;
 import com.github.warmuuh.jabet.core.JabetReactiveSelector;
 import com.github.warmuuh.jabet.core.JabetReactiveSequence;
 import com.github.warmuuh.jabet.core.JabetRepeat;
@@ -149,6 +150,15 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
   public <E> SELF awaitEventWithResult(Class<E> type, BiPredicate<BB, ? super E> matches,
       BiFunction<BB, ? super E, TickResult> apply) {
     return add(new JabetAwaitEvent<>(nextId(), type, matches, apply));
+  }
+
+  /**
+   * Non-blocking: applies all events of {@code type} that are in the run's inbox; succeeds if
+   * {@code apply} returned SUCCESS for one of them, fails otherwise (also without events). Use it in
+   * guards, e.g. to abort when a chat message says "false alarm".
+   */
+  public <E> SELF pollEvent(Class<E> type, BiFunction<BB, ? super E, TickResult> apply) {
+    return add(new JabetPollEvent<>(nextId(), type, apply));
   }
 
   /**

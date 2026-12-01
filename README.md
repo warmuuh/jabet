@@ -62,6 +62,7 @@ JabetNode<Incident, ?> tree = Jabet.<Incident>tree(root -> root
 | `asyncActionWithResult(input, work, apply)` | like `asyncAction`, but `apply` returns `SUCCESS` or `FAILURE` |
 | `awaitEvent(type, [match,] apply)` | `RUNNING` until a matching event is signalled to the run; then applies it and succeeds |
 | `choose(situation, decide, ...)` | decides as a task which one child to run (e.g. by an LLM), then runs only that child |
+| `pollEvent(type, apply)` | non-blocking: applies all events of `type` in the inbox; `SUCCESS` if one of them returned `SUCCESS`, else `FAILURE` |
 | `subtree(fragment)` | adds a reusable fragment (e.g. from `jabet-agentic`) at this position |
 | `reactiveSequence(...)` | like `sequence`, but re-checks all children every tick; a failing earlier child cancels the running one |
 | `reactiveSelector(...)` | like `selector`, but re-checks all children every tick; an earlier child that succeeds or runs cancels the running one |

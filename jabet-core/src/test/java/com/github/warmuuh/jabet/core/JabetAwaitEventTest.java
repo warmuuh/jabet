@@ -91,6 +91,32 @@ class JabetAwaitEventTest {
   }
 
   @Test
+  void pollEventAppliesAllEventsWithoutWaiting() {
+    // given
+    JabetNode<List<String>, ?> guard = Jabet.tree(root -> root
+        .pollEvent(String.class, (bb, message) -> {
+          bb.add(message);
+          return message.contains("false alarm") ? TickResult.SUCCESS : TickResult.FAILURE;
+        }));
+    TreeState treeState = new TreeState();
+
+    // when
+    TickResult withoutEvents = guard.onTick(blackboard, treeState);
+    treeState.addEvent("looking into it");
+    TickResult unrelated = guard.onTick(blackboard, treeState);
+    treeState.addEvent("still checking");
+    treeState.addEvent("false alarm, chaos test");
+    treeState.addEvent(new Approval("deploy-fix", true));
+    TickResult abort = guard.onTick(blackboard, treeState);
+
+    // then
+    assertThat(List.of(withoutEvents, unrelated, abort))
+        .containsExactly(TickResult.FAILURE, TickResult.FAILURE, TickResult.SUCCESS);
+    assertThat(blackboard).containsExactly("looking into it", "still checking", "false alarm, chaos test");
+    assertThat(treeState.eventsSnapshot()).containsExactly(new Approval("deploy-fix", true));
+  }
+
+  @Test
   void canBeBoundedByTimeout() {
     // given
     var clock = new com.github.warmuuh.jabet.support.MutableClock();
