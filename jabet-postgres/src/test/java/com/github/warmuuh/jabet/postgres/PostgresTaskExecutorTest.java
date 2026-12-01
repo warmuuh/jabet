@@ -6,11 +6,12 @@ import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.jackson.JacksonCodec;
 import com.github.warmuuh.jabet.spi.JabetCodec;
+import com.github.warmuuh.jabet.spi.TaskExecutor;
 import com.github.warmuuh.jabet.spi.TaskId;
 import com.github.warmuuh.jabet.spi.TaskRequest;
 import com.github.warmuuh.jabet.spi.TaskStatus;
 import com.github.warmuuh.jabet.spi.TaskWorkResolver;
-import com.github.warmuuh.jabet.support.Fixtures.Hypothesis;
+import com.github.warmuuh.jabet.support.AbstractTaskExecutorTest;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -25,7 +26,7 @@ import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
-class PostgresTaskExecutorTest {
+class PostgresTaskExecutorTest extends AbstractTaskExecutorTest {
 
   private static final NodeId NODE = new NodeId("root/1");
 
@@ -36,29 +37,18 @@ class PostgresTaskExecutorTest {
   private final CountDownLatch started = new CountDownLatch(1);
   private final CountDownLatch interrupted = new CountDownLatch(1);
 
+  @Override
+  protected TaskExecutor createExecutor() {
+    return PostgresTaskExecutor.builder(dataSource, codec)
+        .workerName("contract-" + RunId.random())
+        .claimDuration(Duration.ofSeconds(5))
+        .pollInterval(Duration.ofMillis(200))
+        .build();
+  }
+
   @AfterEach
   void close() {
     executors.forEach(PostgresTaskExecutor::close);
-  }
-
-  @Test
-  void runsTaskOnWorkerAndNotifiesListener() throws Exception {
-    // given
-    PostgresTaskExecutor executor = pod("pod-a", input -> new Hypothesis("bad deploy of " + input, 0.9, List.of()));
-    CompletableFuture<TaskId> finished = new CompletableFuture<>();
-    executor.addCompletionListener((run, task) -> {
-      if (run.equals(runId)) {
-        finished.complete(task);
-      }
-    });
-
-    // when
-    TaskId taskId = executor.submit(request("checkout"), input -> null);
-
-    // then
-    assertThat(finished.get(10, TimeUnit.SECONDS)).isEqualTo(taskId);
-    assertThat(executor.poll(taskId))
-        .isEqualTo(new TaskStatus.Succeeded(new Hypothesis("bad deploy of checkout", 0.9, List.of())));
   }
 
   @Test
@@ -103,22 +93,6 @@ class PostgresTaskExecutorTest {
   }
 
   @Test
-  void reportsFailureOfWork() throws Exception {
-    // given
-    PostgresTaskExecutor executor = pod("pod-a", input -> {
-      throw new IllegalStateException("LLM down");
-    });
-
-    // when
-    TaskId taskId = executor.submit(request("query"), input -> null);
-    TaskStatus status = awaitTerminal(executor, taskId);
-
-    // then
-    assertThat(status).isInstanceOfSatisfying(TaskStatus.Failed.class,
-        failed -> assertThat(failed.message()).contains("LLM down"));
-  }
-
-  @Test
   void staysPendingWithoutWorkerThatKnowsTheWork() {
     // given
     PostgresTaskExecutor executor = pod("pod-a", null);
@@ -131,7 +105,7 @@ class PostgresTaskExecutorTest {
   }
 
   @Test
-  void cancelInterruptsRunningTask() throws Exception {
+  void reportsCancelledTaskAsFailed() throws Exception {
     // given
     PostgresTaskExecutor executor = pod("pod-a", this::blockUntilInterrupted);
     TaskId taskId = executor.submit(request("query"), input -> null);
@@ -163,11 +137,6 @@ class PostgresTaskExecutorTest {
     assertThat(new Jdbc(dataSource).queryOne("select attempts, worker from jabet_task where task_id = ?",
         row -> row.getInt("attempts") + " " + row.getString("worker"), taskId.id()))
         .contains("2 pod-b-" + runId);
-  }
-
-  @Test
-  void reportsUnknownTask() {
-    assertThat(pod("pod-a", null).poll(TaskId.random())).isEqualTo(new TaskStatus.Unknown());
   }
 
   private PostgresTaskExecutor pod(String name, Function<Object, ?> work) {

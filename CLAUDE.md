@@ -244,7 +244,9 @@ JUnit Jupiter 6 + AssertJ, in each module's `src/test/java`. Assert on results; 
   started: a task cancelled before it starts is never interrupted.
 - If a work lambda only throws, Java cannot infer its result type: write
   `.<String, String>asyncAction(...)`.
-- SPI contract tests: `AbstractRunStoreTest` and `AbstractCodecTest` in `support/`. Every
+- SPI contract tests: `AbstractRunStoreTest`, `AbstractTaskExecutorTest` and `AbstractCodecTest` in
+  `support/`. The executor contract attaches a resolver for a per-test tree name and also passes
+  the work to `submit`, so local and distributed executors run the same tests. Every
   implementation (in core or in a backend module) gets a test class extending them. Use
   `Fixtures` for blackboards, task values and custom memory that every codec must support.
 - Agentic tests: `HumanTest` uses the real runtime with `InMemoryHumanChannel` (wait for the
