@@ -14,6 +14,7 @@
         <module>jabet-jackson</module>
         <module>jabet-postgres</module>
         <module>jabet-agentic</module>
+        <module>jabet-starter</module>
         <module>jabet-examples</module>
     </modules>
 
@@ -27,6 +28,7 @@
         <postgresql.version>42.7.13</postgresql.version>
         <testcontainers.version>2.0.5</testcontainers.version>
         <spring-ai.version>2.0.1</spring-ai.version>
+        <spring-boot.version>4.1.1</spring-boot.version>
     </properties>
 
     <dependencyManagement>
@@ -83,6 +85,21 @@
                 <groupId>org.springframework.ai</groupId>
                 <artifactId>spring-ai-anthropic</artifactId>
                 <version>${spring-ai.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.springframework.ai</groupId>
+                <artifactId>spring-ai-autoconfigure-model-chat-client</artifactId>
+                <version>${spring-ai.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-autoconfigure</artifactId>
+                <version>${spring-boot.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-test</artifactId>
+                <version>${spring-boot.version}</version>
             </dependency>
             <dependency>
                 <groupId>org.projectlombok</groupId>

@@ -407,6 +407,20 @@ trees under the same names. Async tasks are described by data
 finds the work function in its own copy of the tree. Task inputs, results and the blackboard must
 be encodable by the codec.
 
+### Spring Boot
+
+With [`jabet-starter`](jabet-starter/README.md), all of the above is auto-configured: declare
+trees as `JabetTreeDefinition` beans and inject `JabetRuntime`. Postgres, Jackson and the Spring AI
+`LlmClient` are picked up from the classpath, the runtime settings are `jabet.*` properties.
+
+```java
+@Bean
+JabetTreeDefinition<Incident> incidentInvestigation(LlmClient llm) {
+  return JabetTreeDefinition.of("incident-investigation", Incident.class, root -> root
+      .subtree(Llm.call(llm, Prompts::proposeHypothesis, Hypothesis.class, Incident::setHypothesis)));
+}
+```
+
 To tick a tree by hand (e.g. in tests), give each run its own `TreeState`:
 
 ```java
@@ -509,11 +523,12 @@ fields have setters, since Jackson can't restore final fields (registering such 
 | `jabet-jackson` | `JacksonCodec` (JSON) | Jackson 3 |
 | `jabet-postgres` | `PostgresRunStore`, `PostgresTaskExecutor`, schema | PostgreSQL JDBC driver |
 | `jabet-agentic` | LLM and human-in-the-loop fragments, `InMemoryHumanChannel`, `SpringAiLlmClient` | Spring AI (optional) |
+| [`jabet-starter`](jabet-starter/README.md) | Spring Boot auto-configuration: runtime, backends and LLM client by classpath, `jabet.*` properties | Spring Boot 4; the other modules and Spring AI optional |
 | `jabet-examples` | example agents (not published) | `jabet-agentic`, `jabet-postgres`, `jabet-jackson`, Testcontainers |
 
 ## Build
 
-Requires Java 25 and Maven; the `jabet-postgres` and `jabet-examples` tests need Docker
+Requires Java 25 and Maven; the `jabet-postgres`, `jabet-starter` and `jabet-examples` tests need Docker
 (Testcontainers).
 
 ```bash
