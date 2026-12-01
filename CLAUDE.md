@@ -37,16 +37,19 @@ source ~/.sdkman/bin/sdkman-init.sh && sdk use java 25-tem && mvn test
 
 `src/main/java/com/github/warmuuh/jabet/`
 
-- `Jabet` – entry point: `Jabet.tree(root -> root.sequence(seq -> seq.action(...)))`.
+- `Jabet` – entry point: `Jabet.tree(root -> ...)` or `Jabet.tree(services, root -> ...)`.
+- `JabetServices` – infrastructure the nodes need (`TaskExecutor`, `Clock`), wired in at build time.
 - `builder/` – fluent lambda builder. `NodeBuilder` (sealed) holds one factory method per node type;
   `SingleNodeBuilder` takes exactly one node (tree root or decorator child), `CompositeBuilder`
   collects children. The builder assigns path-based `NodeId`s (`root`, `root/0`, `root/1/0`) and
   validates the definition (missing or extra nodes, empty composites, invalid counts).
 - `core/` – engine: `JabetNode` (contract), `JabetAbstractNode` (holds `NodeId` + initial memory and
   `getMemory`/`setMemory`/`resetMemory` helpers), `TreeState`, `NodeMemory`, `TickResult`, and the
-  node implementations: leaves `JabetAction`, `JabetCondition`; composites `JabetSequence`,
-  `JabetSelector`; decorators (sealed base `JabetDecorator`) `JabetInverter`, `JabetForceSuccess`,
-  `JabetForceFailure`, `JabetOnce`, `JabetRetry`, `JabetRepeat`.
+  node implementations: leaves `JabetAction`, `JabetCondition`, `JabetAsyncAction`; composites
+  `JabetSequence`, `JabetSelector`, `JabetParallel`; decorators (sealed base `JabetDecorator`) `JabetInverter`, `JabetForceSuccess`,
+  `JabetForceFailure`, `JabetOnce`, `JabetRetry`, `JabetRepeat`, `JabetTimeout`.
+- `spi/` – interfaces for pluggable infrastructure: `TaskExecutor`, `TaskId`, `TaskStatus`.
+- `runtime/` – in-memory implementations of the SPIs (`InMemoryTaskExecutor`, virtual threads).
 - `agentic/` – `Prompt` is an old experiment; ignore it and don't build on it.
 - `exception/` – `JabetException` (runtime) and subtypes.
 
@@ -79,6 +82,12 @@ source ~/.sdkman/bin/sdkman-init.sh && sdk use java 25-tem && mvn test
 - Memory records must stay serializable (`NodeMemory extends Serializable`): store IDs/handles, not
   live objects like `CompletableFuture`.
 - `NodeMemory` stays an open interface so users can write stateful custom leaves.
+- Services: a node that needs infrastructure gets it from `JabetServices` in its builder method
+  (constructor argument), never from a static or from the blackboard. Time always comes from the
+  services' `Clock`, never `Instant.now()`.
+- Async nodes: user code that touches the blackboard runs on the ticking thread only; the
+  background part gets an explicit input value and returns a value. Memory stores the `TaskId`.
+  Cancelling must call `TaskExecutor.cancel`.
 - Errors: an exception thrown by user code inside a leaf turns into `FAILURE`. `JabetException`
   is for misuse of the library (invalid tree definition, inconsistent state).
 - Code style: 2-space indent, Java 25 features (records, sealed types, `ScopedValue`) welcome.
@@ -113,6 +122,11 @@ JUnit Jupiter 6 + AssertJ, in `src/test/java`. Assert on results; don't just pri
 - The node hierarchy is sealed, so tests cannot write fake nodes. To get `RUNNING`, use
   `actionWithResult(bb -> done.get() ? SUCCESS : RUNNING)`. To set up a specific state, put memory
   records into `TreeState` by hand, e.g. `treeState.put(NodeId.root(), new SequenceMemory(1))`.
+- Test helpers live in `src/test/.../support/`: `ManualTaskExecutor` (tasks run only when the test
+  calls `complete`/`completeAll`; also `lose`, `cancelledTasks`, `pendingTaskOf(nodeId)`) and
+  `MutableClock`. Use them instead of sleeping; only `InMemoryTaskExecutorTest` uses real threads.
+- If a work lambda only throws, Java cannot infer its result type: write
+  `.<String, String>asyncAction(...)`.
 - Assert that `TreeState` is empty after a terminal result, so leaked memory gets caught
   (except for `Once` caches, which stay until reset).
 

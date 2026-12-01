@@ -1,5 +1,6 @@
 package com.github.warmuuh.jabet.builder;
 
+import com.github.warmuuh.jabet.JabetServices;
 import com.github.warmuuh.jabet.core.JabetNode;
 import com.github.warmuuh.jabet.core.NodeId;
 import java.util.ArrayList;
@@ -11,7 +12,8 @@ public final class CompositeBuilder<BB> extends NodeBuilder<BB, CompositeBuilder
   private final NodeId parentId;
   private final List<JabetNode<BB, ?>> children = new ArrayList<>();
 
-  CompositeBuilder(NodeId parentId) {
+  CompositeBuilder(NodeId parentId, JabetServices services) {
+    super(services);
     this.parentId = parentId;
   }
 

@@ -59,10 +59,35 @@ JabetNode<Incident, ?> tree = Jabet.<Incident>tree(root -> root
 | `once(...)` | runs the child once and keeps its result until reset; for side effects in reactive branches |
 | `retry(n, ...)` | runs the child up to `n` times until it succeeds |
 | `repeat(n, ...)` | runs the child `n` times; fails as soon as the child fails |
+| `asyncAction(input, work, apply)` | runs `work` in the background, `RUNNING` until done; `FAILURE` if any step throws |
+| `parallel(policy, ...)` | ticks all children; `REQUIRE_ALL` or `REQUIRE_ONE` decides, the rest are cancelled |
+| `timeout(duration, ...)` | `FAILURE` and cancels the child if it still runs after `duration` |
 
 Sequence and selector remember a `RUNNING` child and resume it on the next tick. Decorators wrap
 exactly one child, e.g. `.retry(3, attempt -> attempt.sequence(...))`. `retry` and `repeat` reset
 their child between iterations, which also clears `once` caches inside it.
+
+### Async work
+
+Slow steps (LLM and tool calls) are split into three functions, so that only the ticking thread
+touches the blackboard:
+
+```java
+.parallel(ParallelPolicy.REQUIRE_ALL, evidence -> evidence
+    .timeout(Duration.ofSeconds(30), t -> t
+        .asyncAction(bb -> bb.hypothesis(),                    // input: read on the ticking thread
+                     h -> honeycomb.queryTraces(h),            // work: runs on a virtual thread
+                     (bb, traces) -> bb.addEvidence(traces)))) // apply: back on the ticking thread
+    .asyncAction(bb -> bb.hypothesis(), h -> kibana.searchLogs(h), Incident::addEvidence))
+```
+
+Background work runs on the `TaskExecutor` of the tree's `JabetServices`. `Jabet.tree(...)` uses an
+in-memory executor on virtual threads and the system clock. Pass your own with
+`Jabet.tree(services, root -> ...)`, e.g. a fake clock in tests or, later, a distributed executor.
+Cancelling an async action (directly, through `timeout`, or because a `parallel` was decided)
+interrupts its thread.
+
+### Tree state
 
 The builder assigns path-based node IDs (`root`, `root/0`, `root/1/0`, ...), so a stored
 `TreeState` still matches the tree after it is rebuilt, as long as the structure is unchanged.
@@ -87,11 +112,13 @@ state of the whole tree so the next tick starts fresh.
 2. ~~**Basic leaves and composites**~~ (done): `condition`, `selector` (fallback); leaves get the
    blackboard passed in (`action(Consumer<BB>)`, `actionWithResult(Function<BB, TickResult>)`)
 3. ~~**Decorators**~~ (done): `inverter`, `forceSuccess`, `forceFailure`, `once`, `retry(n)`, `repeat(n)`
-4. **Async and concurrency**: `AsyncAction` (memory holds a `taskId`), `Parallel` with
-   `ParallelMemory`, `Timeout`. Built against SPIs (`TaskExecutor`, `RunStore`) with in-memory
-   defaults on virtual threads, so distribution can be added later without touching nodes
+4. ~~**Async and concurrency**~~ (done): `asyncAction` (memory holds a `TaskId`), `parallel`,
+   `timeout`; `TaskExecutor` SPI with an in-memory default on virtual threads; services (executor,
+   clock) wired in at build time
 5. **Reactive preemption**: `ReactiveSequence`, `ReactiveSelector`
-6. **Runtime**: event-driven tick loop, JSON serialization of `TreeState` and the blackboard, `Cooldown`
+6. **Runtime**: event-driven tick loop (wakes on task completion, external events and timeout
+   deadlines), `RunStore` SPI with an in-memory default, JSON serialization of `TreeState` and the
+   blackboard, `Cooldown`
 7. **Distributed execution**: runs and async tasks visible across pods
    - `RunStore`: persisted `TreeState` + blackboard with optimistic versioning
    - `TaskExecutor`: submit / poll / cancel by `taskId`, executable on any pod

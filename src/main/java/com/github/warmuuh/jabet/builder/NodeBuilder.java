@@ -1,20 +1,27 @@
 package com.github.warmuuh.jabet.builder;
 
+import com.github.warmuuh.jabet.JabetServices;
 import com.github.warmuuh.jabet.core.JabetAction;
+import com.github.warmuuh.jabet.core.JabetAsyncAction;
 import com.github.warmuuh.jabet.core.JabetCondition;
 import com.github.warmuuh.jabet.core.JabetForceFailure;
 import com.github.warmuuh.jabet.core.JabetForceSuccess;
 import com.github.warmuuh.jabet.core.JabetInverter;
 import com.github.warmuuh.jabet.core.JabetNode;
 import com.github.warmuuh.jabet.core.JabetOnce;
+import com.github.warmuuh.jabet.core.JabetParallel;
 import com.github.warmuuh.jabet.core.JabetRepeat;
 import com.github.warmuuh.jabet.core.JabetRetry;
 import com.github.warmuuh.jabet.core.JabetSelector;
 import com.github.warmuuh.jabet.core.JabetSequence;
+import com.github.warmuuh.jabet.core.JabetTimeout;
 import com.github.warmuuh.jabet.core.NodeId;
+import com.github.warmuuh.jabet.core.ParallelPolicy;
 import com.github.warmuuh.jabet.core.TickResult;
 import com.github.warmuuh.jabet.exception.JabetException;
+import java.time.Duration;
 import java.util.List;
+import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -28,6 +35,12 @@ import java.util.function.Predicate;
  */
 public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
     permits SingleNodeBuilder, CompositeBuilder {
+
+  protected final JabetServices services;
+
+  protected NodeBuilder(JabetServices services) {
+    this.services = services;
+  }
 
   /** Id of the node that the next factory call will create. */
   protected abstract NodeId nextId();
@@ -47,6 +60,19 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
     return add(new JabetAction<>(nextId(), action));
   }
 
+  /**
+   * Runs {@code work} outside the tick (on the {@code TaskExecutor} of the services) and returns
+   * RUNNING until it is done. {@code input} and {@code apply} run on the ticking thread and are the
+   * only parts that touch the blackboard.
+   *
+   * @param input reads what the work needs from the blackboard
+   * @param work the slow part, e.g. an LLM or tool call; must not access the blackboard
+   * @param apply writes the result of the work to the blackboard
+   */
+  public <I, R> SELF asyncAction(Function<BB, I> input, Function<I, R> work, BiConsumer<BB, R> apply) {
+    return add(new JabetAsyncAction<>(nextId(), services.taskExecutor(), input, work, apply));
+  }
+
   public SELF condition(Predicate<BB> condition) {
     return add(new JabetCondition<>(nextId(), condition));
   }
@@ -59,6 +85,14 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
   /** Runs children in order until one succeeds (logical OR, fallback). */
   public SELF selector(Consumer<CompositeBuilder<BB>> children) {
     return composite("selector", children, JabetSelector::new);
+  }
+
+  /**
+   * Ticks all children on every tick until the policy decides; children still running then are
+   * cancelled. Use async children to get real concurrency.
+   */
+  public SELF parallel(ParallelPolicy policy, Consumer<CompositeBuilder<BB>> children) {
+    return composite("parallel", children, (id, nodes) -> new JabetParallel<>(id, policy, nodes));
   }
 
   /** Swaps {@code SUCCESS} and {@code FAILURE} of the child. */
@@ -94,16 +128,22 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
     return decorator("repeat", child, (id, node) -> new JabetRepeat<>(id, times, node));
   }
 
+  /** Fails and cancels the child if it is still running after {@code duration}. */
+  public SELF timeout(Duration duration, Consumer<SingleNodeBuilder<BB>> child) {
+    return decorator("timeout", child,
+        (id, node) -> new JabetTimeout<>(id, duration, services.clock(), node));
+  }
+
   private SELF decorator(String type, Consumer<SingleNodeBuilder<BB>> child,
       BiFunction<NodeId, JabetNode<BB, ?>, JabetNode<BB, ?>> factory) {
     NodeId id = nextId();
-    return add(factory.apply(id, SingleNodeBuilder.buildChild(id, type, child)));
+    return add(factory.apply(id, SingleNodeBuilder.buildChild(id, type, services, child)));
   }
 
   private SELF composite(String type, Consumer<CompositeBuilder<BB>> children,
       BiFunction<NodeId, List<JabetNode<BB, ?>>, JabetNode<BB, ?>> factory) {
     NodeId id = nextId();
-    CompositeBuilder<BB> childBuilder = new CompositeBuilder<>(id);
+    CompositeBuilder<BB> childBuilder = new CompositeBuilder<>(id, services);
     children.accept(childBuilder);
     if (childBuilder.isEmpty()) {
       throw new JabetException(type + " " + id + " has no children");

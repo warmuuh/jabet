@@ -1,5 +1,6 @@
 package com.github.warmuuh.jabet.builder;
 
+import com.github.warmuuh.jabet.JabetServices;
 import com.github.warmuuh.jabet.core.JabetNode;
 import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.exception.JabetException;
@@ -15,23 +16,25 @@ public final class SingleNodeBuilder<BB> extends NodeBuilder<BB, SingleNodeBuild
   private final String owner;
   private JabetNode<BB, ?> node;
 
-  private SingleNodeBuilder(NodeId id, String owner) {
+  private SingleNodeBuilder(NodeId id, String owner, JabetServices services) {
+    super(services);
     this.id = id;
     this.owner = owner;
   }
 
-  public static <BB> JabetNode<BB, ?> buildTree(Consumer<SingleNodeBuilder<BB>> definition) {
-    return build(NodeId.root(), "tree", definition);
+  public static <BB> JabetNode<BB, ?> buildTree(JabetServices services,
+      Consumer<SingleNodeBuilder<BB>> definition) {
+    return build(NodeId.root(), "tree", services, definition);
   }
 
-  static <BB> JabetNode<BB, ?> buildChild(NodeId parentId, String parentType,
+  static <BB> JabetNode<BB, ?> buildChild(NodeId parentId, String parentType, JabetServices services,
       Consumer<SingleNodeBuilder<BB>> definition) {
-    return build(parentId.child(0), parentType + " " + parentId, definition);
+    return build(parentId.child(0), parentType + " " + parentId, services, definition);
   }
 
-  private static <BB> JabetNode<BB, ?> build(NodeId id, String owner,
+  private static <BB> JabetNode<BB, ?> build(NodeId id, String owner, JabetServices services,
       Consumer<SingleNodeBuilder<BB>> definition) {
-    SingleNodeBuilder<BB> builder = new SingleNodeBuilder<>(id, owner);
+    SingleNodeBuilder<BB> builder = new SingleNodeBuilder<>(id, owner, services);
     definition.accept(builder);
     if (builder.node == null) {
       throw new JabetException(owner + " has no node");

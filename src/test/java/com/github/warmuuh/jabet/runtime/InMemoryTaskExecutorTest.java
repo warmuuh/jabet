@@ -1,0 +1,116 @@
+package com.github.warmuuh.jabet.runtime;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.github.warmuuh.jabet.core.NodeId;
+import com.github.warmuuh.jabet.spi.TaskId;
+import com.github.warmuuh.jabet.spi.TaskStatus;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+
+class InMemoryTaskExecutorTest {
+
+  private static final NodeId NODE = NodeId.root();
+
+  private final InMemoryTaskExecutor executor = new InMemoryTaskExecutor();
+
+  @AfterEach
+  void close() {
+    executor.close();
+  }
+
+  @Test
+  void returnsResultOfFinishedTask() throws Exception {
+    // given
+    TaskId taskId = executor.submit(NODE, () -> "result");
+
+    // when
+    TaskStatus status = awaitTerminal(taskId);
+
+    // then
+    assertThat(status).isEqualTo(new TaskStatus.Succeeded("result"));
+  }
+
+  @Test
+  void reportsFailureOfThrowingTask() throws Exception {
+    // given
+    TaskId taskId = executor.submit(NODE, () -> {
+      throw new IllegalStateException("boom");
+    });
+
+    // when
+    TaskStatus status = awaitTerminal(taskId);
+
+    // then
+    assertThat(status).isInstanceOfSatisfying(TaskStatus.Failed.class,
+        failed -> assertThat(failed.message()).contains("boom"));
+  }
+
+  @Test
+  void reportsPendingWhileRunning() throws Exception {
+    // given
+    CountDownLatch release = new CountDownLatch(1);
+    TaskId taskId = executor.submit(NODE, () -> release.await(5, TimeUnit.SECONDS));
+
+    // when
+    TaskStatus status = executor.poll(taskId);
+    release.countDown();
+
+    // then
+    assertThat(status).isEqualTo(new TaskStatus.Pending());
+    assertThat(awaitTerminal(taskId)).isEqualTo(new TaskStatus.Succeeded(true));
+  }
+
+  @Test
+  void cancelInterruptsRunningTask() throws Exception {
+    // given
+    CountDownLatch started = new CountDownLatch(1);
+    CountDownLatch interrupted = new CountDownLatch(1);
+    TaskId taskId = executor.submit(NODE, () -> {
+      started.countDown();
+      try {
+        Thread.sleep(Duration.ofSeconds(10));
+      } catch (InterruptedException e) {
+        interrupted.countDown();
+      }
+      return null;
+    });
+    started.await(5, TimeUnit.SECONDS);
+
+    // when
+    executor.cancel(taskId);
+
+    // then
+    assertThat(interrupted.await(5, TimeUnit.SECONDS)).isTrue();
+    assertThat(executor.poll(taskId)).isEqualTo(new TaskStatus.Unknown());
+  }
+
+  @Test
+  void forgetsTaskAfterTerminalPoll() throws Exception {
+    // given
+    TaskId taskId = executor.submit(NODE, () -> "result");
+    awaitTerminal(taskId);
+
+    // when
+    TaskStatus status = executor.poll(taskId);
+
+    // then
+    assertThat(status).isEqualTo(new TaskStatus.Unknown());
+  }
+
+  private TaskStatus awaitTerminal(TaskId taskId) throws InterruptedException {
+    Instant deadline = Instant.now().plusSeconds(5);
+    while (Instant.now().isBefore(deadline)) {
+      TaskStatus status = executor.poll(taskId);
+      if (!(status instanceof TaskStatus.Pending)) {
+        return status;
+      }
+      Thread.sleep(1);
+    }
+    throw new AssertionError("task " + taskId + " did not finish");
+  }
+}
