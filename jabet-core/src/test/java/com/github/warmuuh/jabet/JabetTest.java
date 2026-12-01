@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.github.warmuuh.jabet.core.JabetNode;
 import com.github.warmuuh.jabet.core.NodeId;
+import com.github.warmuuh.jabet.core.NodeMetadata;
 import com.github.warmuuh.jabet.exception.JabetException;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -88,6 +89,32 @@ class JabetTest {
     assertThatThrownBy(() -> Jabet.tree(root -> root.retry(0, child -> child.action(bb -> {}))))
         .isInstanceOf(JabetException.class)
         .hasMessage("retry root needs at least 1 attempt, got 0");
+  }
+
+  @Test
+  void describesNodesWithLabelAndKind() {
+    // when
+    JabetNode<Object, ?> tree = Jabet.tree(root -> root
+        .sequence(seq -> seq
+            .action(bb -> {}).label("load incident")
+            .subtree(fragment -> fragment.action(bb -> {}).kind("human-approval").label("ask"))
+            .label("approve fix")
+            .action(bb -> {}))
+        .label("investigation"));
+
+    // then
+    assertThat(tree.getMetadata()).isEqualTo(new NodeMetadata(null, "investigation"));
+    assertThat(tree.getChildren()).extracting(JabetNode::getMetadata).containsExactly(
+        new NodeMetadata(null, "load incident"),
+        new NodeMetadata("human-approval", "approve fix"),
+        NodeMetadata.NONE);
+  }
+
+  @Test
+  void rejectsLabelBeforeAnyNode() {
+    assertThatThrownBy(() -> Jabet.tree(root -> root.label("too early").action(bb -> {})))
+        .isInstanceOf(JabetException.class)
+        .hasMessage("label must follow the node it describes");
   }
 
   @Test

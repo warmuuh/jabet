@@ -66,11 +66,13 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 - `core/` – engine: `JabetNode` (contract), `JabetAbstractNode` (holds `NodeId` + initial memory and
   `getMemory`/`setMemory`/`resetMemory` helpers), `TreeState`, `NodeMemory`, `TickResult`, and the
   node implementations: leaves `JabetAction`, `JabetCondition`, `JabetAsyncAction`; composites
-  `JabetSequence`, `JabetSelector`, `JabetParallel`, `JabetReactiveSequence`, `JabetReactiveSelector`; decorators (sealed base `JabetDecorator`) `JabetInverter`, `JabetForceSuccess`,
+  `JabetSequence`, `JabetSelector`, `JabetParallel`, `JabetReactiveSequence`, `JabetReactiveSelector`,
+  `JabetChoose` (decision as a task, input `Choice`); decorators (sealed base `JabetDecorator`) `JabetInverter`, `JabetForceSuccess`,
   `JabetForceFailure`, `JabetOnce`, `JabetRetry`, `JabetRepeat`, `JabetTimeout`, `JabetCooldown`.
   `TreeState` carries the run's `RunId`, the tree name and a transient wake-up request for the tick
   loop, plus the run's event inbox (`addEvent`, `takeEvent`). `JabetAsyncAction.execute(input)` is
   what workers call, also on other pods. `JabetAwaitEvent` consumes events from the inbox.
+  `NodeMetadata` (kind, label) describes nodes; `TaskNode` marks nodes whose work runs as a task.
 - `spi/` – interfaces for pluggable infrastructure: `TaskExecutor` (+ `TaskRequest`, `TaskId`,
   `TaskStatus`, `TaskCompletionListener`, `TaskWorkResolver`, `TaskContext`), `RunStore` (+
   `StoredRun`, `RunStatus`, `StoredEvent`, `RunEventListener`), `JabetCodec`.
@@ -126,6 +128,12 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   after every idle wake-up, so a lost notification only delays an event.
 - Reusable fragments (e.g. from `jabet-agentic`) are `Consumer<SingleNodeBuilder<BB>>`s that users
   add with `.subtree(fragment)`; fragments get the tree's services via `builder.services()`.
+- Nodes that submit tasks implement `TaskNode` (`execute(input)`); the runtime's resolver finds
+  them by node id, so their work also runs on other pods. Task inputs must be codec-friendly
+  (records of simple types, like `Choice`).
+- Metadata is set by the builder through `JabetAbstractNode.describe(...)` (`.label` / `.kind` apply
+  to the node added last). It is the only thing on a node that changes after construction, and
+  only while the tree is being built.
 - Async nodes: user code that touches the blackboard runs on the ticking thread only; the
   background part gets an explicit input value and returns a value. Memory stores the `TaskId`.
   Cancelling must call `TaskExecutor.cancel`.
@@ -216,6 +224,8 @@ JUnit Jupiter 6 + AssertJ, in each module's `src/test/java`. Assert on results; 
 - Agentic tests: `HumanTest` uses the real runtime with `InMemoryHumanChannel` (wait for the
   request before answering); `LlmTest` uses `ScriptedLlmClient` with `ManualTaskExecutor`;
   `SpringAiLlmClientTest` uses a fake `ChatModel` behind `ChatClient.create(...)` (no network).
+- Never rely on the order in which `CompletableFuture` callbacks run: the runtime unregisters a run
+  (`detach()`) *before* completing its result, so `find` never returns a finished run.
 - Multi-pod tests: two `JabetRuntime`s with `recoverAutomatically(false)` sharing one store and one
   `ManualTaskExecutor` (see `JabetRuntimePersistenceTest`). Look runs up with `find` before their
   tasks complete, as finished runs are no longer active.

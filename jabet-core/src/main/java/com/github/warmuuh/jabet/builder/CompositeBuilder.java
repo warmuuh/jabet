@@ -23,7 +23,7 @@ public final class CompositeBuilder<BB> extends NodeBuilder<BB, CompositeBuilder
   }
 
   @Override
-  protected CompositeBuilder<BB> add(JabetNode<BB, ?> node) {
+  protected CompositeBuilder<BB> append(JabetNode<BB, ?> node) {
     children.add(node);
     return this;
   }

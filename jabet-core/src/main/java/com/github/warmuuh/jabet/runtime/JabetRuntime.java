@@ -1,10 +1,10 @@
 package com.github.warmuuh.jabet.runtime;
 
 import com.github.warmuuh.jabet.JabetServices;
-import com.github.warmuuh.jabet.core.JabetAsyncAction;
 import com.github.warmuuh.jabet.core.JabetNode;
 import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.RunId;
+import com.github.warmuuh.jabet.core.TaskNode;
 import com.github.warmuuh.jabet.core.TickResult;
 import com.github.warmuuh.jabet.core.TreeState;
 import com.github.warmuuh.jabet.exception.JabetException;
@@ -229,7 +229,6 @@ public final class JabetRuntime implements AutoCloseable {
     if (runs.putIfAbsent(run.id(), run) != null) {
       throw new JabetException("run " + run.id() + " is already running");
     }
-    run.result().whenComplete((result, error) -> runs.remove(run.id()));
     Thread.ofVirtual().name("jabet-run-" + run.id()).start(run::loop);
     return run;
   }
@@ -279,9 +278,8 @@ public final class JabetRuntime implements AutoCloseable {
 
   private Optional<Function<Object, ?>> resolveWork(String treeName, NodeId nodeId) {
     Registration<?> registration = registry.get(treeName);
-    if (registration != null
-        && registration.nodes().get(nodeId) instanceof JabetAsyncAction<?, ?, ?> asyncAction) {
-      return Optional.of(asyncAction::execute);
+    if (registration != null && registration.nodes().get(nodeId) instanceof TaskNode taskNode) {
+      return Optional.of(taskNode::execute);
     }
     return Optional.empty();
   }
@@ -429,12 +427,14 @@ public final class JabetRuntime implements AutoCloseable {
           if (cancelRequested) {
             tree.cancel(treeState);
             persist(RunStatus.CANCELLED);
+            detach();
             result.cancel(false);
             return;
           }
           if (handOverRequested) {
             persist(RunStatus.ACTIVE);
             persistence.store().release(id(), persistence.owner());
+            detach();
             result.completeExceptionally(new JabetException("run " + id() + " was handed over"));
             return;
           }
@@ -442,6 +442,7 @@ public final class JabetRuntime implements AutoCloseable {
           TickResult tickResult = tree.onTick(blackboard, treeState);
           if (tickResult != TickResult.RUNNING) {
             persist(tickResult == TickResult.SUCCESS ? RunStatus.SUCCEEDED : RunStatus.FAILED);
+            detach();
             result.complete(tickResult);
             return;
           }
@@ -450,18 +451,26 @@ public final class JabetRuntime implements AutoCloseable {
         }
       } catch (RunConflictException e) {
         // another runtime owns the run now; leave its tasks running for the new owner
+        detach();
         result.completeExceptionally(e);
       } catch (InterruptedException e) {
         tree.cancel(treeState);
+        detach();
         result.cancel(false);
         Thread.currentThread().interrupt();
       } catch (RuntimeException e) {
         tree.cancel(treeState);
         persistQuietly(RunStatus.FAILED);
+        detach();
         result.completeExceptionally(e);
       } finally {
         rejectPendingUpdates();
       }
+    }
+
+    /** Unregisters the run before its result completes, so callers never find a finished run. */
+    private void detach() {
+      runs.remove(id(), this);
     }
 
     /** Moves events from the store into the inbox; they are deleted from the store on the next save. */

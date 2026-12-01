@@ -20,7 +20,8 @@ import java.util.function.Function;
  * The work function never sees the blackboard, as it runs on another thread (or later another pod).
  * If input, work or apply throws, or the task is lost, the node fails. Cancelling interrupts the task.
  */
-public final class JabetAsyncAction<BB, I, R> extends JabetAbstractNode<BB, AsyncMemory> {
+public final class JabetAsyncAction<BB, I, R> extends JabetAbstractNode<BB, AsyncMemory>
+    implements TaskNode {
 
   public record AsyncMemory(TaskId taskId) implements NodeMemory {}
 
@@ -77,6 +78,7 @@ public final class JabetAsyncAction<BB, I, R> extends JabetAbstractNode<BB, Asyn
    * Runs the work function on an input produced by this node's input function. Used by executors,
    * also on pods that did not submit the task.
    */
+  @Override
   @SuppressWarnings("unchecked")
   public Object execute(Object taskInput) {
     return work.apply((I) taskInput);

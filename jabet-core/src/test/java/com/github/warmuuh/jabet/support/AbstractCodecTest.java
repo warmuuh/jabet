@@ -3,6 +3,7 @@ package com.github.warmuuh.jabet.support;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.github.warmuuh.jabet.core.JabetAsyncAction.AsyncMemory;
+import com.github.warmuuh.jabet.core.JabetChoose.ChooseMemory;
 import com.github.warmuuh.jabet.core.JabetCooldown.CooldownMemory;
 import com.github.warmuuh.jabet.core.JabetOnce.OnceMemory;
 import com.github.warmuuh.jabet.core.JabetParallel.ParallelMemory;
@@ -13,6 +14,7 @@ import com.github.warmuuh.jabet.core.JabetRetry.RetryMemory;
 import com.github.warmuuh.jabet.core.JabetSelector.SelectorMemory;
 import com.github.warmuuh.jabet.core.JabetSequence.SequenceMemory;
 import com.github.warmuuh.jabet.core.JabetTimeout.TimeoutMemory;
+import com.github.warmuuh.jabet.core.Choice;
 import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.NodeMemory;
 import com.github.warmuuh.jabet.core.RunId;
@@ -50,7 +52,9 @@ public abstract class AbstractCodecTest {
         Map.entry(new NodeId("root/7"), new TimeoutMemory(instant)),
         Map.entry(new NodeId("root/8"), new CooldownMemory(instant)),
         Map.entry(new NodeId("root/9"), new AsyncMemory(new TaskId("task-1"))),
-        Map.entry(new NodeId("root/10"), new CustomMemory("cursor-42", 3)));
+        Map.entry(new NodeId("root/10"), new CustomMemory("cursor-42", 3)),
+        Map.entry(new NodeId("root/11"), new ChooseMemory(new TaskId("task-2"), null)),
+        Map.entry(new NodeId("root/12"), new ChooseMemory(null, 1)));
     TreeState state = TreeState.restore(RunId.random(), "investigation", memory);
 
     // when
@@ -119,5 +123,7 @@ public abstract class AbstractCodecTest {
     assertThat(codec.decodeValue(codec.encodeValue("traces"))).isEqualTo("traces");
     assertThat(codec.decodeValue(codec.encodeValue(42))).isEqualTo(42);
     assertThat(codec.decodeValue(codec.encodeValue(null))).isNull();
+    Choice choice = new Choice("error spike", List.of("check deploys", "check database"));
+    assertThat(codec.decodeValue(codec.encodeValue(choice))).isEqualTo(choice);
   }
 }

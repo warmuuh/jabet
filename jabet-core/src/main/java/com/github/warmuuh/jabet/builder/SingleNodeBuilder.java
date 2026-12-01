@@ -53,7 +53,7 @@ public final class SingleNodeBuilder<BB> extends NodeBuilder<BB, SingleNodeBuild
   }
 
   @Override
-  protected SingleNodeBuilder<BB> add(JabetNode<BB, ?> node) {
+  protected SingleNodeBuilder<BB> append(JabetNode<BB, ?> node) {
     if (this.node != null) {
       throw new JabetException(owner + " can only have one node; wrap them in a sequence");
     }

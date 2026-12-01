@@ -12,6 +12,9 @@ public sealed interface JabetNode<BB, MEM extends NodeMemory> permits JabetAbstr
 
   NodeId getNodeId();
 
+  /** Label and kind for humans, tooling and LLMs; {@link NodeMetadata#NONE} if not described. */
+  NodeMetadata getMetadata();
+
   List<JabetNode<BB, ?>> getChildren();
 
   TickResult onTick(BB blackboard, TreeState treeState) throws JabetException;

@@ -61,6 +61,7 @@ JabetNode<Incident, ?> tree = Jabet.<Incident>tree(root -> root
 | `repeat(n, ...)` | runs the child `n` times; fails as soon as the child fails |
 | `asyncActionWithResult(input, work, apply)` | like `asyncAction`, but `apply` returns `SUCCESS` or `FAILURE` |
 | `awaitEvent(type, [match,] apply)` | `RUNNING` until a matching event is signalled to the run; then applies it and succeeds |
+| `choose(situation, decide, ...)` | decides as a task which one child to run (e.g. by an LLM), then runs only that child |
 | `subtree(fragment)` | adds a reusable fragment (e.g. from `jabet-agentic`) at this position |
 | `reactiveSequence(...)` | like `sequence`, but re-checks all children every tick; a failing earlier child cancels the running one |
 | `reactiveSelector(...)` | like `selector`, but re-checks all children every tick; an earlier child that succeeds or runs cancels the running one |
@@ -68,6 +69,10 @@ JabetNode<Incident, ?> tree = Jabet.<Incident>tree(root -> root
 | `parallel(policy, ...)` | ticks all children; `REQUIRE_ALL` or `REQUIRE_ONE` decides, the rest are cancelled |
 | `timeout(duration, ...)` | `FAILURE` and cancels the child if it still runs after `duration` |
 | `cooldown(duration, ...)` | after the child finishes, `FAILURE` without ticking it until `duration` has passed |
+
+Any node can be described with `.label("...")` (and fragments set a `.kind(...)`) right after it is
+added, e.g. `.action(bb -> bb.load()).label("load incident")`. Labels are what `choose` offers as
+options and what tooling shows.
 
 Sequence and selector remember a `RUNNING` child and resume it on the next tick. Decorators wrap
 exactly one child, e.g. `.retry(3, attempt -> attempt.sequence(...))`. `retry` and `repeat` reset
@@ -286,7 +291,8 @@ state of the whole tree so the next tick starts fresh.
    - ~~Core prerequisites~~ (done): events as data (`runtime.signal(runId, event)`, stored with the
      run so it works from any pod), `awaitEvent`, `asyncActionWithResult`, `subtree(fragment)` for
      fragments from other modules, `TaskContext` for work functions
-   - Node metadata (`kind`, `label`) for tooling
+   - ~~Node metadata~~ (done): `.label(...)` / `.kind(...)` on the node added last; `choose`
+     composite that decides as a task which child to run
    - ~~HITL~~ (done): `Human.approval` / `Human.input` through a pluggable `HumanChannel`, waiting
      durably for the answer event; `InMemoryHumanChannel`. Slack and web UI adapters later
    - ~~LLM calls~~ (done): `Llm.call` / `Llm.text` behind the `LlmClient` SPI; `SpringAiLlmClient`

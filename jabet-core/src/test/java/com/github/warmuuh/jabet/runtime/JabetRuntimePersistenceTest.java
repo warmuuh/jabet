@@ -197,6 +197,22 @@ class JabetRuntimePersistenceTest {
         .containsExactly("first", "second");
   }
 
+  @Test
+  void resolvesDecisionsOfChooseNodes() {
+    // given
+    JabetRuntime pod = pod("pod-a");
+    pod.register("choose", Jabet.tree(services, root -> root
+        .choose(bb -> "?", choice -> choice.options().size() - 1, options -> options
+            .action(bb -> {}).label("a")
+            .action(bb -> {}).label("b"))), Investigation.class);
+    TaskWorkResolver resolver = executor.attachedResolvers().getFirst();
+
+    // when / then
+    assertThat(resolver.resolve("choose", NodeId.root()))
+        .hasValueSatisfying(decide -> assertThat(decide.apply(
+            new com.github.warmuuh.jabet.core.Choice("?", List.of("a", "b")))).isEqualTo(1));
+  }
+
   private JabetNode<Investigation, ?> approvalTree() {
     return Jabet.tree(services, root -> root
         .awaitEvent(String.class, (bb, answer) -> bb.getLog().add(answer)));
@@ -212,7 +228,7 @@ class JabetRuntimePersistenceTest {
     assertThat(resolver.treeNames()).containsExactly(TREE);
     assertThat(resolver.resolve(TREE, new NodeId("root/1")))
         .hasValueSatisfying(work -> assertThat(work.apply("INC-3")).isEqualTo("hypothesis for INC-3"));
-    assertThat(resolver.resolve(TREE, new NodeId("root/0"))).isEmpty();   // not async
+    assertThat(resolver.resolve(TREE, new NodeId("root/0"))).isEmpty();   // not a task node
     assertThat(resolver.resolve("unknown", new NodeId("root/1"))).isEmpty();
   }
 

@@ -3,7 +3,10 @@ package com.github.warmuuh.jabet.builder;
 import com.github.warmuuh.jabet.JabetServices;
 import com.github.warmuuh.jabet.core.JabetAction;
 import com.github.warmuuh.jabet.core.JabetAsyncAction;
+import com.github.warmuuh.jabet.core.Choice;
+import com.github.warmuuh.jabet.core.JabetAbstractNode;
 import com.github.warmuuh.jabet.core.JabetAwaitEvent;
+import com.github.warmuuh.jabet.core.JabetChoose;
 import com.github.warmuuh.jabet.core.JabetCondition;
 import com.github.warmuuh.jabet.core.JabetCooldown;
 import com.github.warmuuh.jabet.core.JabetForceFailure;
@@ -20,6 +23,7 @@ import com.github.warmuuh.jabet.core.JabetSelector;
 import com.github.warmuuh.jabet.core.JabetSequence;
 import com.github.warmuuh.jabet.core.JabetTimeout;
 import com.github.warmuuh.jabet.core.NodeId;
+import com.github.warmuuh.jabet.core.NodeMetadata;
 import com.github.warmuuh.jabet.core.ParallelPolicy;
 import com.github.warmuuh.jabet.core.TickResult;
 import com.github.warmuuh.jabet.exception.JabetException;
@@ -47,10 +51,41 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
     this.services = services;
   }
 
+  private JabetNode<BB, ?> lastAdded;
+
   /** Id of the node that the next factory call will create. */
   protected abstract NodeId nextId();
 
-  protected abstract SELF add(JabetNode<BB, ?> node);
+  /** Stores the node in the concrete builder. */
+  protected abstract SELF append(JabetNode<BB, ?> node);
+
+  private SELF add(JabetNode<BB, ?> node) {
+    lastAdded = node;
+    return append(node);
+  }
+
+  /** Describes the node added last, e.g. {@code .action(...).label("load incident")}. */
+  public SELF label(String label) {
+    return describeLast(lastNode("label").getMetadata().withLabel(label));
+  }
+
+  /** Sets the kind of the node added last; meant for fragments, e.g. {@code "human-approval"}. */
+  public SELF kind(String kind) {
+    return describeLast(lastNode("kind").getMetadata().withKind(kind));
+  }
+
+  private JabetNode<BB, ?> lastNode(String what) {
+    if (lastAdded == null) {
+      throw new JabetException(what + " must follow the node it describes");
+    }
+    return lastAdded;
+  }
+
+  @SuppressWarnings("unchecked")
+  private SELF describeLast(NodeMetadata metadata) {
+    ((JabetAbstractNode<BB, ?>) lastAdded).describe(metadata);
+    return (SELF) this;
+  }
 
   /** Action that succeeds unless it throws. */
   public SELF action(Consumer<BB> action) {
@@ -132,6 +167,17 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
 
   public SELF condition(Predicate<BB> condition) {
     return add(new JabetCondition<>(nextId(), condition));
+  }
+
+  /**
+   * Decides as a task which single child to run, then runs it. {@code decide} gets the
+   * {@code situation} and the children's labels as options and returns the index to run; it may run
+   * on another pod. See {@code Llm.selector} for an LLM making the choice.
+   */
+  public SELF choose(Function<BB, String> situation, Function<Choice, Integer> decide,
+      Consumer<CompositeBuilder<BB>> children) {
+    return composite("choose", children,
+        (id, nodes) -> new JabetChoose<>(id, services.taskExecutor(), situation, decide, nodes));
   }
 
   /** Runs children in order until one fails (logical AND). */
