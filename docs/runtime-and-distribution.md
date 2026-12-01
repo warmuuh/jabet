@@ -262,7 +262,7 @@ stateDiagram-v2
   doesn't notify completion listeners, because the node that cancelled has already forgotten the
   task.
 - **Rows are kept** after completion, so a new owner can still read the result of a task that
-  finished during the handover (retention is an open point).
+  finished during the handover (retention: [#2](https://github.com/warmuuh/jabet/issues/2)).
 - **Idle workers** wait on a semaphore that `jabet_task_new` notifications release. They also poll
   every `pollInterval` (1 s) in case a notification was missed. After a reconnect of the listener,
   and when a resolver attaches, all workers wake once to catch up.
@@ -332,7 +332,7 @@ dies, its runs are gone. Use this mode for tests, demos and single-process apps.
 
 - **Same trees on all pods.** Node ids derive from structure. A pod that builds a different tree
   under the same name resolves the wrong node for tasks and decodes state that doesn't match its
-  tree. Tree versioning is an open point.
+  tree. Tree versioning is tracked in [#6](https://github.com/warmuuh/jabet/issues/6).
 - **Pod clock skew** affects leases (runtime `Clock`), not task claims (database `now()`).
 - **Lost ticks are repeated.** Side effects outside tasks can run twice, and tasks can run more
   than once (orphaned resubmits, expired claims). Make task work idempotent.

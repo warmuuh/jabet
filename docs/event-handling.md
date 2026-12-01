@@ -257,7 +257,7 @@ These follow directly from the design. Keep them in mind when you build trees wi
   drains is gone, even if `apply` returned `FAILURE`. Don't wait with `awaitEvent` for an event
   type that a guard polls at the same time. The guard runs first and drains the events.
 - **Unconsumed events never expire.** Events that no node takes stay in the inbox (and so in every
-  saved state) until the run ends. Expiry is an open point in the roadmap.
+  saved state) until the run ends. Expiry is tracked in [#9](https://github.com/warmuuh/jabet/issues/9).
 - **Events are code-loading data.** The Jackson codec stores events like task values, with a class
   name envelope, and loads that class on decode. Only trusted parties may write to the store.
 - **Same trees everywhere.** The pod that decodes an event must have the event class on its

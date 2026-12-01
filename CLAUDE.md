@@ -17,8 +17,9 @@ It is early-stage and design-driven. The goals that shape every change:
 
 ## Working on this project
 
-- The roadmap in `README.md` is the plan. Work through it step by step; when a step is done, cross
-  it off there and update the usage docs and this file to match the code.
+- Planned work and known gaps are tracked as GitHub issues (`gh issue list`). When an issue is
+  done, close it (reference it in the commit, e.g. `fixes #12`) and update the usage docs and this
+  file to match the code. New gaps go into new issues, not into the README.
 - Follow standard behavior tree semantics (as in BehaviorTree.CPP / py_trees) unless a decision
   here says otherwise.
 
@@ -220,8 +221,8 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 - Task values lose generic type arguments in the JSON codec: use records or simple types as task
   inputs and results, not `List<MyRecord>`.
 - Changing a tree's structure breaks resuming runs that are in progress (no tree versioning yet).
-- Finished runs and tasks are never deleted (retention is on the roadmap).
-- Further gaps are tracked as "Open points" in the README roadmap; add new ones there.
+- Finished runs and tasks are never deleted (retention: issue #2).
+- Further gaps are tracked as GitHub issues; add new ones there.
 
 ## Tests
 

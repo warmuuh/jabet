@@ -398,82 +398,6 @@ do {
 `tree.cancel(state)` stops whatever is running and clears its state; `tree.reset(state)` clears the
 state of the whole tree so the next tick starts fresh.
 
-## Roadmap
-
-1. ~~**Lifecycle and construction**~~ (done): sealed node hierarchy, `cancel` / `reset` passed
-   down through subtrees, fluent lambda builder with path-based `NodeId`s
-2. ~~**Basic leaves and composites**~~ (done): `condition`, `selector` (fallback); leaves get the
-   blackboard passed in (`action(Consumer<BB>)`, `actionWithResult(Function<BB, TickResult>)`)
-3. ~~**Decorators**~~ (done): `inverter`, `forceSuccess`, `forceFailure`, `once`, `retry(n)`, `repeat(n)`
-4. ~~**Async and concurrency**~~ (done): `asyncAction` (memory holds a `TaskId`), `parallel`,
-   `timeout`; `TaskExecutor` SPI with an in-memory default on virtual threads; services (executor,
-   clock) wired in at build time
-5. ~~**Reactive preemption**~~ (done): `reactiveSequence`, `reactiveSelector`
-6. ~~**Runtime**~~ (done): `JabetRuntime`, an event-driven tick loop per run (wakes on task
-   completion, external updates and node deadlines), `cooldown`
-7. **Distributed execution**: runs and async tasks visible across pods
-   - ~~Multi-module build~~ (done: `jabet-core`)
-   - ~~`RunStore` and `JabetCodec` SPIs~~ (done): versioned runs with leases, saved after every tick;
-     takeover of runs with expired leases, hand-over on shutdown; in-memory store and
-     Java-serialization codec in the core; contract tests every backend must pass
-   - ~~Tasks described by data~~ (done): `TaskRequest` + `TaskWorkResolver`, so any pod can run them
-   - ~~`jabet-jackson`~~ (done): `JacksonCodec` (Jackson 3) for `TreeState` (node memory with class
-     names, so custom memory types work), blackboard and task values
-   - ~~`jabet-postgres`~~ (done): `PostgresRunStore`, `PostgresTaskExecutor` (task queue with
-     `SKIP LOCKED` claims, heartbeats, `LISTEN/NOTIFY` for new, finished and cancelled tasks),
-     schema in `schema.sql`; tested with Testcontainers, including two pods sharing a database
-8. **Agentic primitives** (module `jabet-agentic`, built only from core nodes)
-   - ~~Core prerequisites~~ (done): events as data (`runtime.signal(runId, event)`, stored with the
-     run so it works from any pod), `awaitEvent`, `asyncActionWithResult`, `subtree(fragment)` for
-     fragments from other modules, `TaskContext` for work functions
-   - ~~Node metadata~~ (done): `.label(...)` / `.kind(...)` on the node added last; `choose`
-     composite that decides as a task which child to run
-   - ~~HITL~~ (done): `Human.approval` / `Human.input` through a pluggable `HumanChannel`, waiting
-     durably for the answer event; `InMemoryHumanChannel`. Slack and web UI adapters later
-   - ~~LLM calls~~ (done): `Llm.call` / `Llm.text` behind the `LlmClient` SPI; `SpringAiLlmClient`
-     (optional dependency, `springai` package)
-   - ~~LLM as judge~~ (done): `Llm.condition` maps a `Verdict` to `SUCCESS` / `FAILURE`
-   - ~~`llmSelector`~~ (done): `Llm.selector` on top of the `choose` composite
-   - ~~`subAgent`~~ (done): `Llm.agent`, tool-calling loop inside the client (`LlmClient.withTools`)
-9. ~~**Example**~~ (done): the incident-investigation agent end to end, in `jabet-examples`, with a
-   runnable demo; `Work` allows checked exceptions in task work; `JabetTrees.render` prints trees
-
-### Open points
-
-- **Token / cost budget:** needs usage reporting from `LlmClient` into the run; until then a
-  reactive guard on the blackboard (and `timeout` for time budgets)
-- **Retention:** delete finished runs, their tasks and leftover events after a configurable time
-- **`TaskExecutor` contract test** that every executor implementation must pass, like the existing
-  ones for `RunStore` and `JabetCodec`
-- **LLM-generated subtrees:** an LLM assembles a subtree from a catalog of allowed nodes, checked
-  before it runs
-- **`HumanChannel` adapters:** Slack, web UI
-- **Tree versioning:** resume runs after a tree's structure changed (today node ids shift)
-- **More backends** (e.g. Redis) passing the same contract tests
-- **Codec:** keep generic type arguments of task values (today use records or simple types)
-- **Unconsumed events** stay in the run's inbox until the run ends; consider expiry
-- **Observability:** trace ticks and node results, live view of a run's tree (building on
-  `JabetTrees.render`)
-- **Codec:** fail (or warn) when a blackboard property can't be restored, instead of silently
-  dropping it (today: Jackson skips final fields without setter)
-- **Real-model demo:** run the example against Spring AI with a configured provider
-- **HITL correlation:** answers match questions by name only, so a late answer (after a timeout)
-  or a duplicate click can answer the next same-named question, e.g. the next attempt in a
-  `retry`; consider a per-attempt request id
-- **`pollEvent` consumes all events of its type,** also those `apply` rejects; consider a match
-  predicate so a guard and an `awaitEvent` can share an event type
-- **Idle cost of waiting runs:** every waiting run ticks each idle interval (about one query per
-  second with Postgres) and stays loaded on its owner; consider unloading long waits and resuming
-  them only on a notification or deadline
-- **Orphaned tasks:** a tick lost before its save (crash, stalled owner) is repeated and submits
-  its tasks again under new ids; the old tasks still run but are never polled
-- **Handover latency:** released leases are only found by the recovery poll (up to half a lease);
-  consider a notification on release
-- **Pod clock skew:** leases use the pods' clocks (task claims use database time); consider
-  database time for leases as well
-- **Cross-pod run results:** `run.result()` is pod-local and nothing is notified when a run
-  finishes; consider an API to await a run's result from any pod
-
 ## Example: incident investigation
 
 `jabet-examples` contains the agent this project started from
@@ -548,7 +472,7 @@ and the blackboard's fields are not final, since Jackson silently skips final fi
 
 - The JSON codec loses generic type arguments of task values; use records or simple types.
 - Changing a tree's structure breaks resuming runs that are in progress (no tree versioning yet).
-- See the open points of the roadmap for what is missing.
+- Open work and known gaps are tracked in [GitHub issues](https://github.com/warmuuh/jabet/issues).
 - `run.update(...)` only reaches runs owned by the same pod; use `runtime.signal(...)` across pods.
 - Events nobody waits for stay in the run's inbox until the run ends.
 
