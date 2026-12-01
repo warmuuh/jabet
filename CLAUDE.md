@@ -13,6 +13,13 @@ It is early-stage and design-driven. The goals that shape every change:
 - **Async leaves and preemption (planned).** Slow leaves (LLM / tool calls) run on virtual threads
   and return `RUNNING`; reactive composites re-evaluate guards each tick and `cancel` running subtrees.
 
+## Working on this project
+
+- The roadmap in `README.md` is the plan. Work through it step by step; when a step is done, cross
+  it off there and update the usage docs and this file to match the code.
+- Follow standard behavior tree semantics (as in BehaviorTree.CPP / py_trees) unless a decision
+  here says otherwise.
+
 ## Build
 
 Java 25 via SDKMAN, Maven. SDKMAN must be initialized in every shell command:
@@ -60,18 +67,41 @@ source ~/.sdkman/bin/sdkman-init.sh && sdk use java 25-tem && mvn test
 - Memory records must stay serializable (`NodeMemory extends Serializable`): store IDs/handles, not
   live objects like `CompletableFuture`.
 - `NodeMemory` stays an open interface so users can write stateful custom leaves.
-- Distribution goes through SPIs in the core (`RunStore`, `TaskExecutor`, `RunLease`, `EventBus`),
-  with in-memory defaults. Nodes must only use these interfaces, never a concrete backend.
-  Backends (Postgres first, more later) are separate Maven modules.
-- Agentic primitives (HITL, LLM calls, ...) are not new node classes: they are builder methods that
-  compose generic core nodes (`AsyncAction`, `AwaitEvent`, decorators) and attach a node `kind`
-  so tooling can still tell them apart. This keeps the sealed hierarchy closed and lets the agentic
-  layer live in its own module.
+- Errors: an exception thrown by user code inside a leaf turns into `FAILURE`. `JabetException`
+  is for misuse of the library (invalid tree definition, inconsistent state).
 - Code style: 2-space indent, Java 25 features (records, sealed types, `ScopedValue`) welcome.
+
+## Architecture decisions
+
+- **Core has no runtime dependencies** (Lombok is `provided` only). LLM clients, databases,
+  Slack etc. live in separate modules.
+- **Concurrency:** nodes are immutable and safe to share between threads. A `TreeState` is not
+  thread-safe: exactly one thread ticks a given run at a time (later enforced across pods by `RunLease`).
+- **Node IDs depend on structure.** Inserting, removing or reordering a node shifts the IDs of its
+  later siblings and their subtrees, so a persisted `TreeState` no longer matches. Changing a tree's
+  structure means runs that are still in progress cannot be resumed (versioning of trees is open).
+- **Distribution** goes through SPIs in the core (`RunStore`, `TaskExecutor`, `RunLease`,
+  `EventBus`) with in-memory defaults. Nodes must only use these interfaces, never a concrete
+  backend. Backends (Postgres first, more later) are separate Maven modules and must pass a shared
+  SPI test suite.
+- **Async results** are serializable values applied to the blackboard by the ticking thread, never
+  blackboard mutations from inside the task (the task may run on another pod). Tasks run at least
+  once, so they must be idempotent.
+- **Agentic primitives** (HITL, LLM calls, ...) are not new node classes: they are builder methods
+  that compose generic core nodes (`AsyncAction`, `AwaitEvent`, decorators) and attach a node
+  `kind` so tooling can still tell them apart. This keeps the sealed hierarchy closed and lets the
+  agentic layer live in its own module.
 
 ## Tests
 
-JUnit Jupiter 6 + AssertJ, in `src/test/java`. Assert on results; don't just print.
+JUnit Jupiter 6 + AssertJ, in `src/test/java`. Assert on results; don't just print. Use
+`// given` / `// when` / `// then` sections.
+
+- Build trees through `Jabet.tree(...)` in tests, not node constructors, so IDs match real usage.
+- The node hierarchy is sealed, so tests cannot write fake nodes. To test `RUNNING`-dependent
+  behaviour (resume, cancel), put the memory records into `TreeState` by hand, e.g.
+  `treeState.put(NodeId.root(), new SequenceMemory(1))`.
+- Assert that `TreeState` is empty after a terminal result, so leaked memory gets caught.
 
 ## Commits
 
