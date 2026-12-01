@@ -1,6 +1,8 @@
 package com.github.warmuuh.jabet.examples.incident;
 
 import com.github.warmuuh.jabet.agentic.HumanResponse;
+import com.github.warmuuh.jabet.agentic.LlmUsage;
+import com.github.warmuuh.jabet.agentic.LlmUsageTracking;
 import com.github.warmuuh.jabet.agentic.Verdict;
 import java.util.ArrayList;
 import java.util.List;
@@ -10,7 +12,7 @@ import java.util.List;
  * is stored as JSON, so fields are not final: Jackson fills them on decoding (it silently skips final
  * fields without setter).
  */
-public class Investigation {
+public class Investigation implements LlmUsageTracking {
 
   private String incidentId;
   private Incident incident;
@@ -21,6 +23,17 @@ public class Investigation {
   private Hypothesis rootCause;
   private String confirmedBy;
   private boolean aborted;
+  private LlmUsage llmUsage = LlmUsage.NONE;
+
+  @Override
+  public LlmUsage getLlmUsage() {
+    return llmUsage;
+  }
+
+  @Override
+  public void setLlmUsage(LlmUsage llmUsage) {
+    this.llmUsage = llmUsage;
+  }
 
   public Investigation() {
   }

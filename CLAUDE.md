@@ -71,7 +71,9 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   project (see README). When an API change affects how agents are written, update it and its test,
   which runs the whole scenario with fakes (real runtime, scripted LLM, `InMemoryHumanChannel`).
   The fakes (`demo/DemoTools`, `demo/ScriptedIncidentLlm`) live in main code so that
-  `demo/IncidentInvestigationDemo` (`mvn -q -pl jabet-examples exec:java`) can use them too.
+  `demo/IncidentInvestigationDemo` (`mvn -q -pl jabet-examples exec:java`) can use them too;
+  with `-Dexec.args=claude` it uses Claude via `demo/ClaudeLlm` (Spring AI Anthropic, needs
+  `ANTHROPIC_API_KEY`) instead of the scripted LLM. The example blackboard tracks `LlmUsage`.
   `multipod/` runs the same agent on two pods sharing a Postgres container: `IncidentPod` (runtime +
   `PostgresTaskExecutor` + store, short lease), `DemoDatabase` (Testcontainers, main scope),
   `MultiPodDemo` (`-Dexec.mainClass=...multipod.MultiPodDemo`) and `MultiPodIncidentTest` (pod A

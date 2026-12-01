@@ -443,11 +443,16 @@ what the agent does:
 mvn -q install -DskipTests
 mvn -q -pl jabet-examples exec:java                          # finds the root cause
 mvn -q -pl jabet-examples exec:java -Dexec.args=false-alarm  # aborted by a chat message
+ANTHROPIC_API_KEY=... mvn -q -pl jabet-examples exec:java -Dexec.args=claude  # with Claude
 ```
 
-`IncidentInvestigationAgentTest` runs the same scenarios as tests. For a real model, pass
-`new SpringAiLlmClient(chatClient)` instead of the `ScriptedIncidentLlm`, and signal new chat
-messages with `runtime.signal(runId, new ChatMessage(author, text))`.
+`IncidentInvestigationAgentTest` runs the same scenarios as tests. With `claude`, the agent's LLM
+calls go to Claude (`claude-opus-5-5`, override with `JABET_DEMO_MODEL`) through
+`SpringAiLlmClient` and Spring AI's Anthropic module (`demo/ClaudeLlm`). The tools stay fake, so
+the model investigates the same staged incident, possibly taking other turns than the script; the
+demo prints each proposal and verdict with its token usage. In your own setup, pass any
+`SpringAiLlmClient` instead of the `ScriptedIncidentLlm`, and signal new chat messages with
+`runtime.signal(runId, new ChatMessage(author, text))`.
 
 ### On two pods
 
