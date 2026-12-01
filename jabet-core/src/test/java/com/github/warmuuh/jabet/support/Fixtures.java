@@ -14,6 +14,9 @@ public final class Fixtures {
   /** A value object as used for task inputs and results. */
   public record Hypothesis(String summary, double confidence, List<String> evidence) implements Serializable {}
 
+  /** A generic value, e.g. a result wrapper whose payload type the codec only sees at runtime. */
+  public record Tagged<T>(String tag, T value) implements Serializable {}
+
   /** A custom node memory, as users may write for their own stateful leaves. */
   public record CustomMemory(String cursor, int page) implements NodeMemory {}
 

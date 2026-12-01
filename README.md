@@ -376,8 +376,9 @@ another pod.
 See [docs/runtime-and-distribution.md](docs/runtime-and-distribution.md) for ownership, leases,
 wake-ups, takeover and how pods communicate.
 
-Task values are encoded with their class name; generic type arguments are lost, so use records or
-simple types as task inputs and results (not `List<MyRecord>`).
+Task values are encoded with their class name, and so are properties declared as `Object` or as a
+type variable (e.g. `T value` of a generic result record), so `List<MyRecord>` or `Result<T>` task
+values decode to the right types.
 The blackboard is stored as plain JSON: give its fields setters or make them non-final, as Jackson
 does not fill final fields and does not complain about it. Every pod must register the same
 trees under the same names. Async tasks are described by data
@@ -470,7 +471,6 @@ and the blackboard's fields are not final, since Jackson silently skips final fi
 
 ## Limitations
 
-- The JSON codec loses generic type arguments of task values; use records or simple types.
 - Changing a tree's structure breaks resuming runs that are in progress (no tree versioning yet).
 - Open work and known gaps are tracked in [GitHub issues](https://github.com/warmuuh/jabet/issues).
 - `run.update(...)` only reaches runs owned by the same pod; use `runtime.signal(...)` across pods.

@@ -7,14 +7,20 @@ import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.core.TreeState;
 import com.github.warmuuh.jabet.exception.JabetException;
 import com.github.warmuuh.jabet.spi.JabetCodec;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.function.Predicate;
+import java.util.Set;
+import tools.jackson.databind.DatabindContext;
+import tools.jackson.databind.DefaultTyping;
+import tools.jackson.databind.JavaType;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
-import tools.jackson.databind.jsontype.BasicPolymorphicTypeValidator;
+import tools.jackson.databind.jsontype.PolymorphicTypeValidator;
 
 /**
  * JSON codec on Jackson 3.
@@ -23,11 +29,16 @@ import tools.jackson.databind.jsontype.BasicPolymorphicTypeValidator;
  *       "events": [...]}}; node memory records are written with their class name, so custom
  *       {@link NodeMemory} types work without registration; inbox events like task values.</li>
  *   <li>Blackboard: plain JSON of the registered blackboard type.</li>
- *   <li>Task values: {@code {"type": <class name>, "value": ...}}. Generic type arguments are lost,
- *       so use records or simple types as inputs and results, not e.g. {@code List<MyRecord>}.</li>
+ *   <li>Task values: {@code {"type": <class name>, "value": ...}}; lists, sets and maps are
+ *       decoded as {@link ArrayList}, {@link LinkedHashSet} and {@link LinkedHashMap}.</li>
+ *   <li>Everywhere: properties declared as {@code Object} or as an unbound type variable (e.g.
+ *       {@code T value} of a generic record, or the elements of a {@code List<MyRecord>} task
+ *       value) are written with their class name, so they decode to the right type. Strings,
+ *       booleans, ints and doubles stay plain.</li>
  * </ul>
  * Encoded data names classes that are loaded when decoding, so it must come from a trusted store.
- * Restrict the value types with {@link #JacksonCodec(JsonMapper, Predicate)} if needed.
+ * Restrict the value types (task values and {@code Object} properties) with
+ * {@link #JacksonCodec(JsonMapper, Predicate)} if needed.
  */
 public final class JacksonCodec implements JabetCodec {
 
@@ -49,14 +60,15 @@ public final class JacksonCodec implements JabetCodec {
 
   /**
    * @param baseMapper mapper with the application's modules and settings, e.g. the one of Spring
-   * @param allowedValueTypes decides which classes may be decoded as task values
+   * @param allowedValueTypes decides which classes may be decoded as task values and as values of
+   *     {@code Object} properties
    */
   public JacksonCodec(JsonMapper baseMapper, Predicate<Class<?>> allowedValueTypes) {
+    PolymorphicTypeValidator validator = new TypeValidator(allowedValueTypes);
     this.mapper = baseMapper.rebuild()
         .addMixIn(NodeMemory.class, NodeMemoryMixin.class)
-        .polymorphicTypeValidator(BasicPolymorphicTypeValidator.builder()
-            .allowIfSubType(NodeMemory.class)
-            .build())
+        .polymorphicTypeValidator(validator)
+        .activateDefaultTypingAsProperty(validator, DefaultTyping.JAVA_LANG_OBJECT, "@type")
         .build();
     this.allowedValueTypes = allowedValueTypes;
   }
@@ -102,7 +114,17 @@ public final class JacksonCodec implements JabetCodec {
 
   private EncodedValue toEncodedValue(Object value) {
     return value == null ? new EncodedValue(null, null)
-        : new EncodedValue(value.getClass().getName(), mapper.valueToTree(value));
+        : new EncodedValue(typeName(value), mapper.valueToTree(value));
+  }
+
+  /** Immutable collections like {@code List.of()} can't be instantiated by name. */
+  private static String typeName(Object value) {
+    return switch (value) {
+      case List<?> list -> ArrayList.class.getName();
+      case Set<?> set -> LinkedHashSet.class.getName();
+      case Map<?, ?> map -> LinkedHashMap.class.getName();
+      default -> value.getClass().getName();
+    };
   }
 
   private Object fromEncodedValue(EncodedValue encoded) {
@@ -123,5 +145,22 @@ public final class JacksonCodec implements JabetCodec {
       throw new JabetException("task value type " + name + " is not allowed");
     }
     return type;
+  }
+
+  /** Node memory is always allowed; other polymorphic values only if {@code allowedValueTypes} says so. */
+  private static final class TypeValidator extends PolymorphicTypeValidator.Base {
+
+    private final Predicate<Class<?>> allowedValueTypes;
+
+    TypeValidator(Predicate<Class<?>> allowedValueTypes) {
+      this.allowedValueTypes = allowedValueTypes;
+    }
+
+    @Override
+    public Validity validateSubType(DatabindContext context, JavaType baseType, JavaType subType) {
+      Class<?> type = subType.getRawClass();
+      return NodeMemory.class.isAssignableFrom(type) || allowedValueTypes.test(type)
+          ? Validity.ALLOWED : Validity.DENIED;
+    }
   }
 }

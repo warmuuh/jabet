@@ -53,7 +53,8 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   publishes a test-jar with test helpers and SPI contract tests for backend modules.
 - `jabet-jackson` – `JacksonCodec` (Jackson 3, `tools.jackson`; annotations are still in
   `com.fasterxml.jackson.annotation`). Node memory gets an `@type` class name via a mixin, task
-  values an envelope `{type, value}`; decoding loads named classes, so stored data must be trusted.
+  values an envelope `{type, value}`, properties declared as `Object` / type variables an `@type`
+  (default typing `JAVA_LANG_OBJECT`, checked by `allowedValueTypes`); decoding loads named classes, so stored data must be trusted.
 - `jabet-postgres` – `PostgresRunStore`, `PostgresTaskExecutor`, `JabetPostgresSchema` (DDL in
   `schema.sql`), plain JDBC via the package-private `Jdbc` helper. Tests use Testcontainers
   (`PostgresTestDatabase`, one shared container; needs Docker) and isolate themselves through
@@ -218,8 +219,6 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 
 ## Known limitations
 
-- Task values lose generic type arguments in the JSON codec: use records or simple types as task
-  inputs and results, not `List<MyRecord>`.
 - Changing a tree's structure breaks resuming runs that are in progress (no tree versioning yet).
 - Finished runs and tasks are never deleted (retention: issue #2).
 - Further gaps are tracked as GitHub issues; add new ones there.

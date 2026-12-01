@@ -25,6 +25,7 @@ import com.github.warmuuh.jabet.spi.TaskId;
 import com.github.warmuuh.jabet.support.Fixtures.CustomMemory;
 import com.github.warmuuh.jabet.support.Fixtures.Hypothesis;
 import com.github.warmuuh.jabet.support.Fixtures.Investigation;
+import com.github.warmuuh.jabet.support.Fixtures.Tagged;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -125,5 +126,23 @@ public abstract class AbstractCodecTest {
     assertThat(codec.decodeValue(codec.encodeValue(null))).isNull();
     Choice choice = new Choice("error spike", List.of("check deploys", "check database"));
     assertThat(codec.decodeValue(codec.encodeValue(choice))).isEqualTo(choice);
+  }
+
+  @Test
+  void roundTripsGenericTaskValues() {
+    // given
+    JabetCodec codec = createCodec();
+    Hypothesis hypothesis = new Hypothesis("bad deploy", 0.8, List.of("error spike"));
+    Tagged<Hypothesis> tagged = new Tagged<>("llm", hypothesis);
+    Tagged<List<Hypothesis>> nested = new Tagged<>("all", List.of(hypothesis));
+    List<Hypothesis> list = List.of(hypothesis, hypothesis);
+    Map<String, Hypothesis> map = Map.of("first", hypothesis);
+
+    // when / then
+    assertThat(codec.decodeValue(codec.encodeValue(tagged))).isEqualTo(tagged);
+    assertThat(codec.decodeValue(codec.encodeValue(nested))).isEqualTo(nested);
+    assertThat(codec.decodeValue(codec.encodeValue(list))).isEqualTo(list);
+    assertThat(codec.decodeValue(codec.encodeValue(map))).isEqualTo(map);
+    assertThat(codec.decodeValue(codec.encodeValue(new Tagged<>("count", 3)))).isEqualTo(new Tagged<>("count", 3));
   }
 }
