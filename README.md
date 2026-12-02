@@ -182,6 +182,7 @@ JabetNode<Incident, ?> tree = Jabet.<Incident>tree(root -> root
 | `forceSuccess(...)` / `forceFailure(...)` | always `SUCCESS` / `FAILURE` once the child finishes |
 | `once(...)` | runs the child once and keeps its result until reset; for side effects in reactive branches |
 | `retry(n, ...)` | runs the child up to `n` times until it succeeds |
+| `retry(policy, ...)` | like `retry(n, ...)`, with a `Backoff` between attempts (`RUNNING` while waiting) and `retryOn` to only retry some errors, see [Errors](#errors) |
 | `repeat(n, ...)` | runs the child `n` times; fails as soon as the child fails |
 | `repeatWhile(condition, maxIterations, ...)` | runs the child while `condition` holds (checked before every iteration); `SUCCESS` once it is false, `FAILURE` if the child fails or it still holds after `maxIterations` |
 | `forEach(items, bind, ...)` | runs the child for every element of the list `items(bb)`, one after the other; `bind(bb, element)` writes the current element to the blackboard first; fails as soon as the child fails |
@@ -261,6 +262,19 @@ The `kind` says what went wrong:
 | `CANCELLED` | the task was cancelled by someone else |
 
 Kind and exception type survive a task that ran on another pod (`TaskStatus.Failed` carries them).
+
+`retry` with a `RetryPolicy` uses them: wait between attempts and only retry what may go away.
+
+```java
+.retry(RetryPolicy.attempts(5)
+        .withBackoff(Backoff.exponential(Duration.ofSeconds(1), Duration.ofMinutes(1)).withJitter(0.2))
+        .retryOn(Failure::isTransient),                       // an invalid prompt fails at once
+    attempt -> attempt.subtree(llm.call(...).thenApply(...)))
+```
+
+While waiting, `retry` is `RUNNING` and asks the runtime to wake the run up when the next attempt is
+due; the wait is part of the persisted state, so it survives a move to another pod. `retryOn` only
+filters errors: a plain `FAILURE` of the child (e.g. a judge saying "no") is always retried.
 
 ### Preemption
 

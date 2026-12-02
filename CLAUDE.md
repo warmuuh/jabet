@@ -164,6 +164,9 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   `Once` caches inside it must survive. Subtrees are reset only when a loop (`Retry`, `Repeat`)
   starts a new iteration, or when the whole tree is reset / a fresh `TreeState` is used for a new run.
   `Once` and `Cooldown` are the nodes whose memory outlives their terminal result.
+- `Retry` takes a `RetryPolicy` (attempts, `Backoff`, `retryOn`). With a backoff it is `RUNNING`
+  between attempts and keeps the due time in `RetryMemory`; `retryOn` only filters attempts that
+  recorded a failure (`failureSince`), plain `FAILURE`s are always retried.
 - Loops (`Retry`, `Repeat`, `RepeatWhile`, `ForEach`) iterate within the same tick until the child
   returns `RUNNING`. Every loop needs a bound (a count, `maxIterations`, the list size), otherwise a
   child that finishes synchronously spins forever inside one tick. A running iteration is resumed
@@ -180,7 +183,7 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 - Services: a node that needs infrastructure gets it from `JabetServices` in its builder method
   (constructor argument), never from a static or from the blackboard. Time always comes from the
   services' `Clock`, never `Instant.now()`.
-- Time-based nodes (`Timeout`, later others) must call `treeState.requestWakeUpAt(deadline)` while
+- Time-based nodes (`Timeout`, `Retry` with a `Backoff`) must call `treeState.requestWakeUpAt(deadline)` while
   `RUNNING`, otherwise the runtime only notices the deadline after its idle interval.
 - `TaskExecutor` implementations must call completion listeners only after `poll` returns the
   terminal status (the in-memory one uses `FutureTask.done()`), or a woken run sees `Pending` and

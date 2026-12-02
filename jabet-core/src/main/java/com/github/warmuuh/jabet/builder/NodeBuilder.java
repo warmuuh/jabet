@@ -1,6 +1,7 @@
 package com.github.warmuuh.jabet.builder;
 
 import com.github.warmuuh.jabet.JabetServices;
+import com.github.warmuuh.jabet.core.Backoff;
 import com.github.warmuuh.jabet.core.JabetAction;
 import com.github.warmuuh.jabet.core.JabetAsyncAction;
 import com.github.warmuuh.jabet.core.Choice;
@@ -30,6 +31,7 @@ import com.github.warmuuh.jabet.core.JabetTimeout;
 import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.NodeMetadata;
 import com.github.warmuuh.jabet.core.ParallelPolicy;
+import com.github.warmuuh.jabet.core.RetryPolicy;
 import com.github.warmuuh.jabet.core.TickResult;
 import com.github.warmuuh.jabet.core.Work;
 import com.github.warmuuh.jabet.exception.JabetException;
@@ -288,9 +290,19 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
     return decorator("once", child, JabetOnce::new);
   }
 
-  /** Runs the child up to {@code maxAttempts} times until it succeeds. */
+  /** Runs the child up to {@code maxAttempts} times until it succeeds, retrying right away. */
   public SELF retry(int maxAttempts, Consumer<SingleNodeBuilder<BB>> child) {
-    return decorator("retry", child, (id, node) -> new JabetRetry<>(id, maxAttempts, node));
+    return retry(RetryPolicy.attempts(maxAttempts), child);
+  }
+
+  /**
+   * Runs the child until it succeeds, as the policy says: how often, how long to wait between
+   * attempts ({@link Backoff}, measured with the services' clock) and which errors to retry, e.g.
+   * {@code retry(RetryPolicy.attempts(5).withBackoff(Backoff.exponential(ofSeconds(1), ofMinutes(1)))
+   * .retryOn(Failure::isTransient), ...)} for an LLM call that may hit a rate limit.
+   */
+  public SELF retry(RetryPolicy policy, Consumer<SingleNodeBuilder<BB>> child) {
+    return decorator("retry", child, (id, node) -> new JabetRetry<>(id, policy, services.clock(), node));
   }
 
   /** Runs the child {@code times} times in a row; fails as soon as the child fails. */
@@ -442,6 +454,10 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
 
   public SELF retry(String label, int maxAttempts, Consumer<SingleNodeBuilder<BB>> child) {
     return labeled(label, retry(maxAttempts, child));
+  }
+
+  public SELF retry(String label, RetryPolicy policy, Consumer<SingleNodeBuilder<BB>> child) {
+    return labeled(label, retry(policy, child));
   }
 
   public SELF repeat(String label, int times, Consumer<SingleNodeBuilder<BB>> child) {

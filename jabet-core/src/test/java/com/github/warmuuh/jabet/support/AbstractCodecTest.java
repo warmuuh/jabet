@@ -54,7 +54,7 @@ public abstract class AbstractCodecTest {
         Map.entry(new NodeId("root/2"), new ReactiveSequenceMemory(0)),
         Map.entry(new NodeId("root/3"), new ReactiveSelectorMemory(1)),
         Map.entry(new NodeId("root/4"), new OnceMemory(TickResult.FAILURE)),
-        Map.entry(new NodeId("root/5"), new RetryMemory(2)),
+        Map.entry(new NodeId("root/5"), new RetryMemory(2, instant, 3)),
         Map.entry(new NodeId("root/6"), new RepeatMemory(3)),
         Map.entry(new NodeId("root/7"), new TimeoutMemory(instant)),
         Map.entry(new NodeId("root/8"), new CooldownMemory(instant)),
