@@ -43,6 +43,7 @@ source ~/.sdkman/bin/sdkman-init.sh && sdk use java 25-tem && mvn test
 `docs/` holds deeper architectural documentation (the README is the usage guide):
 `docs/event-handling.md` (signal → store → inbox → `awaitEvent`/`pollEvent`, exactly-once, HITL).
 `docs/runtime-and-distribution.md` (run loop, wake-ups, leases, takeover, task execution, NOTIFY channels).
+`docs/error-handling.md` (`Failure` recording and kinds, `retry` policies, `onFailure`, infrastructure faults).
 Keep these in sync when changing the described mechanisms.
 
 ## Layout

@@ -1,0 +1,247 @@
+# Error handling
+
+How errors in a tree turn into results, what the run remembers about them, and which nodes react
+to them. Infrastructure faults (a store outage, a lost pod, a task that kills its worker) are
+covered at the end. The mechanics behind them are in
+[runtime-and-distribution.md](runtime-and-distribution.md).
+
+## Errors are results
+
+A behavior tree has no exceptions in its control flow. Every node returns `SUCCESS`, `FAILURE` or
+`RUNNING`, and parents decide what a `FAILURE` means: a sequence stops, a selector tries the next
+child, `retry` starts again. jabet keeps this: **an exception thrown by user code fails the node**.
+That includes an action, a condition, the input / work / apply of an async action, an LLM call or
+an event handler. Nothing above the leaf sees the exception.
+
+What jabet adds is that the error isn't lost. The failing node records it as a `Failure` in the
+run's `TreeState`:
+
+```java
+public record Failure(NodeId nodeId, FailureKind kind, String type, String message) { ... }
+```
+
+| Field | Content |
+|---|---|
+| `nodeId` | the node that failed; `null` if the runtime failed the run itself (see below) |
+| `kind` | what went wrong, see [Failure kinds](#failure-kinds) |
+| `type` | class name of the exception, after removing jabet's wrappers (`WorkFailedException`, `CompletionException`) |
+| `message` | the exception's message, may be null |
+
+Two things are *not* errors:
+
+- **A plain `FAILURE`:** a condition that doesn't hold, an action or `apply` returning `FAILURE`,
+  an LLM judge saying "no", a human rejecting. These are answers, and they record nothing.
+- **Misuse of the library:** an invalid tree definition, an action returning `null`. These throw
+  `JabetException` and fail the whole run (see [When the runtime fails a run](#when-the-runtime-fails-a-run)).
+
+## Failure kinds
+
+| Kind | Set when | Typical reaction |
+|---|---|---|
+| `ERROR` | user code threw, or a task failed, and nothing marked it as transient | fallback, or fail |
+| `TRANSIENT` | the exception, or one of its causes, is a `TransientException` | retry with backoff |
+| `LOST` | the executor doesn't know the task anymore (`TaskStatus.Unknown`), e.g. an in-memory executor after a restart | retry, which resubmits the task |
+| `CANCELLED` | the task was cancelled by someone other than the node, e.g. an operator | usually fail |
+
+`TransientException` is the one marker in core. Throw it (or wrap the real exception in it) for
+errors that may go away when tried again later: rate limits, timeouts, an overloaded model.
+
+```java
+try {
+  return client.query(input);
+} catch (HttpTooManyRequestsException e) {
+  throw new TransientException("rate limited", e);
+}
+```
+
+Adapters do this mapping for their library. `SpringAiLlmClient` turns Spring AI's
+`TransientAiException` (thrown once Spring AI's own retries are exhausted) into a
+`TransientException`. It matches the class by name, so `spring-ai-retry` doesn't have to be on the
+classpath. A new `LlmClient` or tool adapter should map its library's transient errors the same way.
+
+## Failures across pods
+
+The work of an async node may run on another pod, so the exception never reaches the node.
+Executors report it as data instead:
+
+```java
+record Failed(FailureKind kind, String type, String message) implements TaskStatus { ... }
+```
+
+`TaskStatus.Failed.of(exception)` computes all three. `InMemoryTaskExecutor` and the test
+executor use it directly, and `PostgresTaskExecutor` stores them in the `error_kind`,
+`error_type` and `error` columns of `jabet_task`. When the owning pod polls the task, the node
+records a `Failure` with the same kind and type as if the work had run locally.
+
+## What the run remembers
+
+`TreeState` keeps **the most recent failure** and a **count** of all failures in the run. Both are
+part of the persisted state (both codecs encode them), so they survive a takeover.
+
+- A newer failure replaces the older one.
+- It is **not** cleared when a selector or `retry` recovers. Standard behavior tree libraries
+  don't model errors at all, so jabet chose the simple rule. The one exception: an `onFailure`
+  handler that succeeds clears it, because it handled the error explicitly.
+- The count only grows. Nodes that need *their child's* failure remember the count before
+  ticking the child and ask `treeState.failureSince(count)`: if the count grew, the most recent
+  failure came from the child, otherwise the child failed plainly. `retry` and `onFailure` work
+  like this, so an older failure elsewhere in the run is never mistaken for theirs.
+
+### On the result
+
+`FinishedRun.failure()` has the most recent failure of a `FAILED` run, and is empty for other
+statuses. `awaitResult` on another pod decodes it from the stored state.
+
+```java
+FinishedRun<Incident> finished = runtime.<Incident>awaitResult(runId).get();
+if (finished.status() == RunStatus.FAILED) {
+  finished.failure().ifPresentOrElse(
+      f -> log.warn("investigation failed at {}: {}", f.nodeId(), f),
+      () -> log.info("investigation gave up without an error"));
+}
+```
+
+Because of the "most recent" rule, the failure is usually, but not always, why the run failed. If a
+fallback recovered from an error and the run later failed plainly, the older error is still shown.
+
+## Reacting in the tree
+
+The usual behavior tree tools work as before, and the newer ones use the failure's details.
+
+### Fallbacks: `selector`, `forceSuccess`
+
+A selector is the plain fallback: try the next child if one fails. `forceSuccess` makes a step
+optional. Neither looks at *why* the child failed.
+
+```java
+.selector("hypothesis", options -> options
+    .subtree(llm.call(Prompts::propose).thenApply(Incident::setHypothesis))
+    .action(bb -> bb.setHypothesis(Hypothesis.unknown())))
+```
+
+### `retry` with a policy
+
+`retry(n, child)` retries any failure right away. A synchronous child is retried within the same
+tick. `retry(RetryPolicy, child)` adds a wait between attempts and decides which errors to retry:
+
+```java
+.retry(RetryPolicy.attempts(5)
+        .withBackoff(Backoff.exponential(Duration.ofSeconds(1), Duration.ofMinutes(1)).withJitter(0.2))
+        .retryOn(Failure::isTransient),
+    attempt -> attempt.subtree(llm.call(...).thenApply(...)))
+```
+
+- **Backoff:** `Backoff.fixed(delay)`, or `Backoff.exponential(initial, max)` (doubling), and
+  optionally `withJitter(fraction)` so that many runs hitting the same rate limit don't retry in
+  lockstep. While it waits, `retry` returns `RUNNING`, keeps the due time in `RetryMemory` and
+  asks the runtime to wake the run then. The wait survives persistence and a move to another pod.
+  Time comes from the services' `Clock`.
+- **`retryOn`:** applies to attempts that failed with an error. A non-matching error fails the
+  retry at once, and that error stays the run's failure. Attempts that failed *plainly* (a judge
+  saying "no") are always retried, as with `retry(n, ...)`.
+- The child's subtree is reset before every attempt, so `once` caches inside it run again.
+
+Typical predicates: `Failure::isTransient`, `f -> f.kind() != FailureKind.ERROR` (transient or
+lost tasks), or matching `f.type()` against a specific exception class name.
+
+### `timeout`
+
+`timeout(duration, child)` cancels the child and fails once the deadline passes. The deadline is
+absolute and persisted. **A timeout records no `Failure`**: it is a plain `FAILURE`, so `retryOn`
+retries it and `onFailure` binds `null` for it. The same holds for `Llm.budget` running out.
+
+### `onFailure`: handling with context
+
+`onFailure(body, bind, handler)` is a fallback that knows what went wrong:
+
+1. It runs `body`. If the body succeeds, so does the node, and the handler doesn't run.
+2. If the body fails, `bind` writes the body's `Failure` to the blackboard. It gets `null` if the
+   body failed without an error.
+3. The handler runs, and **its result is the node's result**, like a selector's fallback.
+   `SUCCESS` means it recovered, which also clears the run's recorded failure. To only react and
+   still fail, wrap the handler in `forceFailure`.
+
+The failure is bound to the blackboard (like `forEach` binds its element) because only the
+ticking thread may touch the blackboard. Leaves, including the handler's async work, never see
+the `TreeState`. The blackboard field must survive the codec; `Failure` is a plain record, which
+both codecs handle.
+
+**Notify and still fail.** Posting is a tool call, so it is an async action:
+
+```java
+.onFailure(
+    body -> body.sequence("investigate", steps -> ...),
+    Incident::setFailure,
+    handler -> handler.forceFailure(notify -> notify
+        .asyncAction(bb -> "Investigation failed: " + describe(bb.getFailure()),
+            tools.chat()::post, (bb, sent) -> { }))))
+
+static String describe(Failure failure) {
+  return failure == null ? "gave up without an error" : failure.message();
+}
+```
+
+**Let a human decide.** If the handler asks with `Human.approval`, the answer decides the
+outcome. Approving recovers and rejecting fails:
+
+```java
+handler -> handler.subtree(Human.approval(humans, "continue-after-failure",
+    bb -> "Investigation failed (" + describe(bb.getFailure()) + "). Mark as handled?",
+    Incident::recordDecision))
+```
+
+**Choose a strategy by error.** The handler is an ordinary subtree, so a selector with conditions
+on the bound failure picks the strategy:
+
+```java
+handler -> handler.selector(strategies -> strategies
+    .sequence(smaller -> smaller
+        .condition(bb -> bb.getFailure() != null
+            && "com.example.ContextTooLongException".equals(bb.getFailure().type()))
+        .subtree(smallModel.call(Prompts::summarize).thenApply(Incident::setSummary)))
+    .forceFailure(giveUp -> giveUp.subtree(notifyTeam())))
+```
+
+**Compensate.** Undo the side effects of the steps that already ran, e.g. delete a draft or
+release a lock, then fail. Put the compensating steps in a `forceFailure` handler. They only see
+the blackboard, so the body has to record there what it did (a draft's id, the lock's name).
+
+`onFailure` is a fallback, not a guard. It reacts once, after the body has failed. To stop a
+running body when something happens (an abort message, a budget), use a reactive composite with a
+condition in front of it.
+
+## When the runtime fails a run
+
+Some errors are not in a node's user code, and they fail the whole run: an invalid tree, an action
+returning `null`, a value the codec can't encode. The runtime then cancels the run's tasks, records
+a `Failure` with `nodeId == null` and saves the run as `FAILED` if the store allows. Local
+`run.result()` futures complete exceptionally, and `awaitResult` on other pods sees `FAILED` with
+that failure.
+
+## Infrastructure faults
+
+These are handled below the tree. The tree only sees their outcome, if anything:
+
+| Fault | What happens | What the tree sees |
+|---|---|---|
+| `RunStore.save` fails (database briefly down) | The run retries the save with a growing delay while its lease lasts. If it can't save in time, it stops locally and leaves its saved tasks running for the next owner. | nothing, or the run continues on another pod from its last saved state |
+| `pendingEvents` fails | The events are fetched on a later tick. | events arrive a little later |
+| Pod dies | Another pod takes the run over after the lease expires; tasks whose worker died are claimed again. | nothing (lost ticks are repeated) |
+| Task's worker dies on every attempt (Postgres) | After `maxAttempts` expired claims (default 5, `jabet.postgres.max-attempts`) the task fails with "gave up after N attempts", kind `ERROR`. | the node fails with that `Failure` |
+| Task lost (in-memory executor after a restart) | `TaskStatus.Unknown` | the node fails with kind `LOST`; `retry` resubmits it |
+| Another pod took the run over | `RunConflictException`: the run stops locally, the new owner continues. | nothing |
+
+Tasks run at least once: after a takeover or an expired claim, work may run again. Keep task work
+idempotent, especially when a retry or a compensating handler calls external systems.
+
+## Writing nodes and adapters
+
+- In a node, never catch an exception and drop it. Use `fail(treeState, e)` for exceptions and
+  `failTask(treeState, status)` for a `Failed` / `Unknown` task status (`JabetAbstractNode`).
+  Both record the failure and return `FAILURE`.
+- A node that needs its child's failure remembers `treeState.failureCount()` before ticking the
+  child (in its memory if the child may return `RUNNING`) and calls `failureSince(count)`.
+- `TaskExecutor` implementations report errors with `TaskStatus.Failed.of(exception)` and
+  cancellations with `TaskStatus.Failed.cancelled()`, so kind and type cross pods.
+- Clients for external services (LLMs, tools) throw `TransientException` for errors worth
+  retrying, or map their library's equivalent to it.

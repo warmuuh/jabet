@@ -292,6 +292,9 @@ then the handler runs and its result is the node's result.
 A handler that succeeds has recovered, which also clears the run's recorded failure. Branch on
 `failure.kind()` in the handler to pick a strategy, e.g. a smaller model on a context-length error.
 
+See [docs/error-handling.md](docs/error-handling.md) for the rules behind failures, more handler
+patterns (human decision, compensation) and how infrastructure faults are handled.
+
 ### Preemption
 
 Reactive composites start from the first child on every tick, so guards keep supervising running
