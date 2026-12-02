@@ -1,5 +1,6 @@
 package com.github.warmuuh.jabet.postgres;
 
+import com.github.warmuuh.jabet.core.FailureKind;
 import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.spi.JabetCodec;
@@ -103,13 +104,19 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
 
   @Override
   public TaskStatus poll(TaskId taskId) {
-    return jdbc.queryOne("select status, result, error from jabet_task where task_id = ?",
+    return jdbc.queryOne(
+        "select status, result, error, error_kind, error_type from jabet_task where task_id = ?",
         row -> switch (row.getString("status")) {
           case "PENDING", "RUNNING" -> new TaskStatus.Pending();
           case "SUCCEEDED" -> new TaskStatus.Succeeded(codec.decodeValue(row.getString("result")));
-          case "FAILED" -> new TaskStatus.Failed(row.getString("error"));
-          default -> new TaskStatus.Failed("cancelled");
+          case "FAILED" -> new TaskStatus.Failed(failureKind(row.getString("error_kind")),
+              row.getString("error_type"), row.getString("error"));
+          default -> TaskStatus.Failed.cancelled();
         }, taskId.id()).orElseGet(TaskStatus.Unknown::new);
+  }
+
+  private static FailureKind failureKind(String stored) {
+    return stored == null ? FailureKind.ERROR : FailureKind.valueOf(stored);
   }
 
   @Override
@@ -228,23 +235,24 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
   private void execute(ClaimedTask task) {
     Optional<Function<Object, ?>> work = resolve(task);
     if (work.isEmpty()) {
-      finish(task, "FAILED", null, "no work function for " + task.treeName() + " " + task.nodeId());
+      finish(task, null, new TaskStatus.Failed(
+          "no work function for " + task.treeName() + " " + task.nodeId()));
       return;
     }
     runningHere.put(task.taskId(), Thread.currentThread());
     String result = null;
-    String error = null;
+    TaskStatus.Failed failed = null;
     try {
       Object input = codec.decodeValue(task.input());
       TaskRequest request = new TaskRequest(task.runId(), task.treeName(), task.nodeId(), input);
       result = codec.encodeValue(TaskContext.callWithin(request, () -> work.get().apply(input)));
     } catch (RuntimeException e) {
-      error = e.toString();
+      failed = TaskStatus.Failed.of(e);
     } finally {
       runningHere.remove(task.taskId());
       Thread.interrupted(); // clear a cancellation interrupt before talking to the database
     }
-    finish(task, error == null ? "SUCCEEDED" : "FAILED", result, error);
+    finish(task, result, failed);
   }
 
   private Optional<Function<Object, ?>> resolve(ClaimedTask task) {
@@ -258,12 +266,17 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
   }
 
   /** Stores the outcome unless the task was cancelled or reclaimed meanwhile, then notifies all pods. */
-  private void finish(ClaimedTask task, String status, String result, String error) {
+  private void finish(ClaimedTask task, String result, TaskStatus.Failed failed) {
     jdbc.inTransaction(connection -> {
       int updated = Jdbc.update(connection, """
-          update jabet_task set status = ?, result = ?, error = ?, finished_at = now()
+          update jabet_task
+             set status = ?, result = ?, error = ?, error_kind = ?, error_type = ?, finished_at = now()
            where task_id = ? and worker = ? and status = 'RUNNING'""",
-          status, result, error, task.taskId().id(), workerName);
+          failed == null ? "SUCCEEDED" : "FAILED", result,
+          failed == null ? null : failed.message(),
+          failed == null ? null : failed.kind().name(),
+          failed == null ? null : failed.type(),
+          task.taskId().id(), workerName);
       if (updated > 0) {
         notify(connection, CHANNEL_DONE, task.runId().id() + " " + task.taskId().id());
       }

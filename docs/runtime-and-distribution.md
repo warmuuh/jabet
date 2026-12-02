@@ -210,7 +210,10 @@ that run in different places:
 The node stores only the `TaskId` in its memory. On each tick it polls the executor: while the
 task is `Pending` it returns `RUNNING`, and once the task has finished it applies the result and
 clears its memory. `Unknown` (e.g. the task of an in-memory executor whose JVM is gone) and
-`Failed` both turn into `FAILURE`.
+`Failed` both turn into `FAILURE` and record a `Failure` in the `TreeState`: `Failed` carries the
+kind (`ERROR`, `TRANSIENT`, `CANCELLED`) and exception type from the worker pod (the Postgres
+executor stores them in `error_kind` / `error_type`), `Unknown` becomes kind `LOST`. The failure is
+saved with the run's state, so `awaitResult` on any pod can report it.
 
 ### Finding the work on another pod
 

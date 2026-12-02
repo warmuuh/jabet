@@ -38,7 +38,7 @@ public final class JabetForEach<BB, T> extends JabetDecorator<BB, ForEachMemory>
     int index = getMemory(treeState).index();
     while (true) {
       if (!resuming) {
-        TickResult bound = bind(blackboard, index);
+        TickResult bound = bind(blackboard, index, treeState);
         if (bound != null) {
           resetMemory(treeState);
           return bound;
@@ -62,7 +62,7 @@ public final class JabetForEach<BB, T> extends JabetDecorator<BB, ForEachMemory>
   }
 
   /** Binds element {@code index}; returns the loop's result if there is none, {@code null} if bound. */
-  private TickResult bind(BB blackboard, int index) {
+  private TickResult bind(BB blackboard, int index, TreeState treeState) {
     try {
       List<? extends T> list = items.apply(blackboard);
       if (list == null || index >= list.size()) {
@@ -71,7 +71,7 @@ public final class JabetForEach<BB, T> extends JabetDecorator<BB, ForEachMemory>
       bind.accept(blackboard, list.get(index));
       return null;
     } catch (Exception e) {
-      return TickResult.FAILURE;
+      return fail(treeState, e);
     }
   }
 }

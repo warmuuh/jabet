@@ -69,7 +69,7 @@ public final class JabetRequestReply<BB, I, E> extends JabetAbstractNode<BB, Req
       }
       if (!(status instanceof TaskStatus.Succeeded)) {
         resetMemory(treeState);
-        return TickResult.FAILURE;
+        return failTask(treeState, status);
       }
       setMemory(treeState, new RequestReplyMemory(null, memory.correlationId()));
     }
@@ -84,7 +84,7 @@ public final class JabetRequestReply<BB, I, E> extends JabetAbstractNode<BB, Req
       TickResult result = apply.apply(blackboard, reply.get());
       return result == TickResult.RUNNING || result == null ? TickResult.FAILURE : result;
     } catch (Exception e) {
-      return TickResult.FAILURE;
+      return fail(treeState, e);
     }
   }
 
@@ -93,7 +93,7 @@ public final class JabetRequestReply<BB, I, E> extends JabetAbstractNode<BB, Req
     try {
       payload = input.apply(blackboard);
     } catch (Exception e) {
-      return TickResult.FAILURE;
+      return fail(treeState, e);
     }
     String correlationId = getNodeId().id() + "#" + UUID.randomUUID();
     discardStaleReplies(correlationId, treeState);

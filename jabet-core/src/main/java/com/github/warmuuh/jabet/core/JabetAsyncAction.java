@@ -19,7 +19,8 @@ import java.util.function.Function;
  *   <li>when it is done: returns {@code apply(blackboard, result)}.</li>
  * </ol>
  * The work function never sees the blackboard, as it runs on another thread (or later another pod).
- * If input, work or apply throws, or the task is lost, the node fails. Cancelling interrupts the task.
+ * If input, work or apply throws, or the task is lost, the node fails and records a {@link Failure}
+ * (kind {@link FailureKind#LOST} for a lost task). Cancelling interrupts the task.
  */
 public final class JabetAsyncAction<BB, I, R> extends JabetAbstractNode<BB, AsyncMemory>
     implements TaskNode {
@@ -57,9 +58,9 @@ public final class JabetAsyncAction<BB, I, R> extends JabetAbstractNode<BB, Asyn
     }
     resetMemory(treeState);
     if (status instanceof TaskStatus.Succeeded(Object value)) {
-      return applyResult(blackboard, value);
+      return applyResult(blackboard, value, treeState);
     }
-    return TickResult.FAILURE;
+    return failTask(treeState, status);
   }
 
   private TickResult start(BB blackboard, TreeState treeState) {
@@ -67,7 +68,7 @@ public final class JabetAsyncAction<BB, I, R> extends JabetAbstractNode<BB, Asyn
     try {
       taskInput = input.apply(blackboard);
     } catch (Exception e) {
-      return TickResult.FAILURE;
+      return fail(treeState, e);
     }
     TaskRequest request = new TaskRequest(treeState.runId(), treeState.treeName(), getNodeId(), taskInput);
     TaskId taskId = taskExecutor.submit(request, this::execute);
@@ -86,12 +87,12 @@ public final class JabetAsyncAction<BB, I, R> extends JabetAbstractNode<BB, Asyn
   }
 
   @SuppressWarnings("unchecked")
-  private TickResult applyResult(BB blackboard, Object value) {
+  private TickResult applyResult(BB blackboard, Object value, TreeState treeState) {
     try {
       TickResult result = apply.apply(blackboard, (R) value);
       return result == TickResult.RUNNING || result == null ? TickResult.FAILURE : result;
     } catch (Exception e) {
-      return TickResult.FAILURE;
+      return fail(treeState, e);
     }
   }
 

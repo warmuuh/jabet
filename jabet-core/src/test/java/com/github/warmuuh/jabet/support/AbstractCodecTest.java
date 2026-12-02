@@ -19,6 +19,8 @@ import com.github.warmuuh.jabet.core.JabetSelector.SelectorMemory;
 import com.github.warmuuh.jabet.core.JabetSequence.SequenceMemory;
 import com.github.warmuuh.jabet.core.JabetTimeout.TimeoutMemory;
 import com.github.warmuuh.jabet.core.Choice;
+import com.github.warmuuh.jabet.core.Failure;
+import com.github.warmuuh.jabet.core.FailureKind;
 import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.NodeMemory;
 import com.github.warmuuh.jabet.core.RunId;
@@ -73,6 +75,30 @@ public abstract class AbstractCodecTest {
     assertThat(decoded.runId()).isEqualTo(state.runId());
     assertThat(decoded.treeName()).isEqualTo("investigation");
     assertThat(decoded.memorySnapshot()).isEqualTo(memory);
+  }
+
+  @Test
+  void roundTripsFailures() {
+    // given
+    JabetCodec codec = createCodec();
+    TreeState state = new TreeState(RunId.random(), "investigation");
+    state.recordFailure(new Failure(new NodeId("root/0"), FailureKind.ERROR, "java.lang.IllegalStateException", "first"));
+    state.recordFailure(new Failure(new NodeId("root/1"), FailureKind.TRANSIENT, "com.example.RateLimited", "429"));
+    TreeState runFailure = new TreeState(RunId.random(), "investigation");
+    runFailure.recordFailure(new Failure(null, FailureKind.ERROR, null, null));
+
+    // when
+    TreeState decoded = codec.decodeState(codec.encodeState(state));
+    TreeState decodedRunFailure = codec.decodeState(codec.encodeState(runFailure));
+    TreeState decodedEmpty = codec.decodeState(codec.encodeState(new TreeState(RunId.random(), "investigation")));
+
+    // then
+    assertThat(decoded.lastFailure()).contains(
+        new Failure(new NodeId("root/1"), FailureKind.TRANSIENT, "com.example.RateLimited", "429"));
+    assertThat(decoded.failureCount()).isEqualTo(2);
+    assertThat(decodedRunFailure.lastFailure()).contains(new Failure(null, FailureKind.ERROR, null, null));
+    assertThat(decodedEmpty.lastFailure()).isEmpty();
+    assertThat(decodedEmpty.failureCount()).isZero();
   }
 
   @Test

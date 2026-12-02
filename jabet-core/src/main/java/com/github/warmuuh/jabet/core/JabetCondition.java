@@ -29,7 +29,7 @@ public final class JabetCondition<BB> extends JabetAbstractNode<BB, EmptyNodeMem
     try {
       return condition.test(blackboard) ? TickResult.SUCCESS : TickResult.FAILURE;
     } catch (Exception e) {
-      return TickResult.FAILURE;
+      return fail(treeState, e);
     }
   }
 

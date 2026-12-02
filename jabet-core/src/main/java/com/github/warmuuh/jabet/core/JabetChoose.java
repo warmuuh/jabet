@@ -68,11 +68,21 @@ public final class JabetChoose<BB> extends JabetAbstractNode<BB, ChooseMemory> i
       if (status instanceof TaskStatus.Pending) {
         return TickResult.RUNNING;
       }
-      Integer index = status instanceof TaskStatus.Succeeded(Object value)
-          ? applyDecision(blackboard, value) : null;
+      if (!(status instanceof TaskStatus.Succeeded(Object value))) {
+        resetMemory(treeState);
+        return failTask(treeState, status);
+      }
+      Integer index;
+      try {
+        index = apply.apply(blackboard, value);
+      } catch (Exception e) {
+        resetMemory(treeState);
+        return fail(treeState, e);
+      }
       if (index == null || index < 0 || index >= nodes.size()) {
         resetMemory(treeState);
-        return TickResult.FAILURE;
+        return fail(treeState, new Failure(getNodeId(), FailureKind.ERROR, null,
+            "decision " + index + " is not one of the " + nodes.size() + " options"));
       }
       chosen = index;
       setMemory(treeState, new ChooseMemory(null, chosen));
@@ -84,20 +94,12 @@ public final class JabetChoose<BB> extends JabetAbstractNode<BB, ChooseMemory> i
     return result;
   }
 
-  private Integer applyDecision(BB blackboard, Object value) {
-    try {
-      return apply.apply(blackboard, value);
-    } catch (Exception e) {
-      return null;
-    }
-  }
-
   private TickResult startDecision(BB blackboard, TreeState treeState) {
     String text;
     try {
       text = situation.apply(blackboard);
     } catch (Exception e) {
-      return TickResult.FAILURE;
+      return fail(treeState, e);
     }
     Choice choice = new Choice(text, options);
     TaskId task = taskExecutor.submit(

@@ -19,6 +19,9 @@ import java.util.function.Predicate;
  * here until an {@code awaitEvent} node consumes them, or until they expire (see
  * {@link #expireEvents}). Events are persisted with the state.
  *
+ * <p>It also keeps the run's most recent {@link Failure} (an error a node failed with), see
+ * {@link #recordFailure}.
+ *
  * <p>Besides that, nodes can leave a wake-up request for the tick loop (e.g. a timeout deadline).
  * It is only a hint for the current tick and is not part of the persisted state.
  */
@@ -34,6 +37,8 @@ public class TreeState implements Serializable {
   private final String treeName;
   private final Map<NodeId, NodeMemory> memory = new HashMap<>();
   private final List<InboxEvent> events = new ArrayList<>();
+  private Failure lastFailure;
+  private long failureCount;
   private transient Instant wakeUpAt;
 
   /** State for a new run of an unnamed tree with a random {@link RunId}, e.g. for manual ticking. */
@@ -136,6 +141,45 @@ public class TreeState implements Serializable {
   /** Copy of the inbox with receive times, oldest first, e.g. for encoding. */
   public List<InboxEvent> inboxSnapshot() {
     return List.copyOf(events);
+  }
+
+  /**
+   * Records that a node failed with an error. It replaces the previous failure: the state keeps the
+   * most recent one, which is usually (but not necessarily, e.g. after a selector recovered) the
+   * reason why the run fails. It is only cleared when an {@code onFailure} handler recovers.
+   */
+  public void recordFailure(Failure failure) {
+    lastFailure = failure;
+    failureCount++;
+  }
+
+  /** The most recent failure, see {@link #recordFailure}. */
+  public Optional<Failure> lastFailure() {
+    return Optional.ofNullable(lastFailure);
+  }
+
+  /**
+   * Number of failures recorded in this run so far. A node compares it before and after ticking a
+   * child to know whether {@link #lastFailure} came from that child.
+   */
+  public long failureCount() {
+    return failureCount;
+  }
+
+  /** The most recent failure if it was recorded after the count was {@code since}. */
+  public Optional<Failure> failureSince(long since) {
+    return failureCount > since ? lastFailure() : Optional.empty();
+  }
+
+  /** Forgets the most recent failure, e.g. because a handler recovered from it; keeps the count. */
+  public void clearFailure() {
+    lastFailure = null;
+  }
+
+  /** Restores the failure bookkeeping, e.g. when decoding a persisted run. */
+  public void restoreFailures(Failure lastFailure, long failureCount) {
+    this.lastFailure = lastFailure;
+    this.failureCount = failureCount;
   }
 
   public void put(NodeId nodeId, NodeMemory nodeMemory) {

@@ -1,6 +1,7 @@
 package com.github.warmuuh.jabet.runtime;
 
 import com.github.warmuuh.jabet.JabetServices;
+import com.github.warmuuh.jabet.core.Failure;
 import com.github.warmuuh.jabet.core.JabetNode;
 import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.RunId;
@@ -221,7 +222,7 @@ public final class JabetRuntime implements AutoCloseable {
         }
         RunStatus status = error != null ? RunStatus.CANCELLED
             : result == TickResult.SUCCESS ? RunStatus.SUCCEEDED : RunStatus.FAILED;
-        return new FinishedRun<>(runId, status, run.blackboard);
+        return new FinishedRun<>(runId, status, run.blackboard, failureOf(status, run.treeState));
       });
     }
     CompletableFuture<FinishedRun<?>> future = new CompletableFuture<>();
@@ -266,8 +267,12 @@ public final class JabetRuntime implements AutoCloseable {
         throw new JabetException("run " + runId + " is unknown");
       }
       Registration<?> registration = registration(stored.get().treeName());
-      finished = new FinishedRun<>(runId, stored.get().status(),
-          persistence.codec().decodeBlackboard(stored.get().blackboard(), registration.blackboardType()));
+      RunStatus status = stored.get().status();
+      finished = new FinishedRun<>(runId, status,
+          persistence.codec().decodeBlackboard(stored.get().blackboard(), registration.blackboardType()),
+          status == RunStatus.FAILED
+              ? failureOf(status, persistence.codec().decodeState(stored.get().state()))
+              : Optional.empty());
     } catch (RuntimeException e) {
       Set<CompletableFuture<FinishedRun<?>>> waiters = resultWaiters.remove(runId);
       if (waiters != null) {
@@ -279,6 +284,10 @@ public final class JabetRuntime implements AutoCloseable {
     if (waiters != null) {
       waiters.forEach(waiter -> waiter.complete(finished));
     }
+  }
+
+  private static Optional<Failure> failureOf(RunStatus status, TreeState treeState) {
+    return status == RunStatus.FAILED ? treeState.lastFailure() : Optional.empty();
   }
 
   /** Looks up a run that is active in this runtime, e.g. to deliver a webhook event to it. */
@@ -672,6 +681,7 @@ public final class JabetRuntime implements AutoCloseable {
         Thread.currentThread().interrupt();
       } catch (RuntimeException e) {
         tree.cancel(treeState);
+        treeState.recordFailure(Failure.of(null, e)); // so that waiters on other pods see why
         persistQuietly(RunStatus.FAILED);
         detach();
         result.completeExceptionally(e);

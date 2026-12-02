@@ -1,11 +1,13 @@
 package com.github.warmuuh.jabet.agentic.springai;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.github.warmuuh.jabet.agentic.LlmClient;
 import com.github.warmuuh.jabet.agentic.LlmPrompt;
 import com.github.warmuuh.jabet.agentic.LlmResult;
 import com.github.warmuuh.jabet.agentic.LlmUsage;
+import com.github.warmuuh.jabet.core.TransientException;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.Test;
@@ -21,6 +23,7 @@ import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
+import org.springframework.ai.retry.TransientAiException;
 import org.springframework.ai.tool.annotation.Tool;
 
 class SpringAiLlmClientTest {
@@ -28,11 +31,11 @@ class SpringAiLlmClientTest {
   record Hypothesis(String cause, double confidence) {}
 
   /** Chat model that answers with a fixed text and records the prompts it got. */
-  private static final class FakeChatModel implements ChatModel {
+  private static class FakeChatModel implements ChatModel {
     private final String answer;
     private final List<Prompt> prompts = new CopyOnWriteArrayList<>();
 
-    private FakeChatModel(String answer) {
+    FakeChatModel(String answer) {
       this.answer = answer;
     }
 
@@ -66,6 +69,24 @@ class SpringAiLlmClientTest {
         .containsExactly(MessageType.SYSTEM, MessageType.USER);
     assertThat(messages).extracting(Message::getText)
         .containsExactly("You investigate incidents.", "What happened?");
+  }
+
+  @Test
+  void reportsTransientSpringAiErrorAsTransient() {
+    // given: a model that is rate limited
+    ChatModel model = new FakeChatModel("unused") {
+      @Override
+      public ChatResponse call(Prompt prompt) {
+        throw new TransientAiException("429 Too Many Requests");
+      }
+    };
+    SpringAiLlmClient client = new SpringAiLlmClient(ChatClient.create(model));
+
+    // when / then
+    assertThatThrownBy(() -> client.complete(LlmPrompt.user("hi")))
+        .isInstanceOf(TransientException.class)
+        .hasMessageContaining("429")
+        .hasCauseInstanceOf(TransientAiException.class);
   }
 
   @Test

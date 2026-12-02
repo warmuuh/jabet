@@ -47,8 +47,15 @@ class JabetRuntimePersistenceTest {
   private final JabetNode<Investigation, ?> tree = Jabet.tree(services, root -> root
       .sequence(seq -> seq
           .action(bb -> bb.getLog().add("loaded " + bb.getIncidentId()))
-          .asyncAction(Investigation::getIncidentId, id -> "hypothesis for " + id,
+          .asyncAction(Investigation::getIncidentId, JabetRuntimePersistenceTest::hypothesis,
               (bb, hypothesis) -> bb.getLog().add(hypothesis))));
+
+  private static String hypothesis(String incidentId) {
+    if (incidentId == null) {
+      throw new IllegalArgumentException("no incident");
+    }
+    return "hypothesis for " + incidentId;
+  }
 
   @AfterEach
   void close() {
@@ -229,6 +236,28 @@ class JabetRuntimePersistenceTest {
     assertThat(finished.blackboard().getLog()).containsExactly("loaded INC-1", "hypothesis for INC-1");
     assertThat(podB.awaitResult(run.id()).get(5, TimeUnit.SECONDS).status())
         .isEqualTo(RunStatus.SUCCEEDED); // already finished
+  }
+
+  @Test
+  void reportsFailureOfRunOnAnotherPod() throws Exception {
+    // given: the hypothesis task fails on pod A
+    JabetRuntime podA = pod("pod-a");
+    JabetRuntime podB = pod("pod-b");
+    JabetRun<Investigation> run = podA.start(TREE, new Investigation(null));
+    await(() -> executor.pendingTasks().size() == 1);
+
+    // when
+    CompletableFuture<FinishedRun<Investigation>> result = podB.awaitResult(run.id());
+    executor.completeAll();
+
+    // then
+    FinishedRun<Investigation> finished = result.get(5, TimeUnit.SECONDS);
+    assertThat(finished.status()).isEqualTo(RunStatus.FAILED);
+    assertThat(finished.failure()).hasValueSatisfying(failure -> {
+      assertThat(failure.nodeId()).isEqualTo(new NodeId("root/1"));
+      assertThat(failure.type()).isEqualTo(IllegalArgumentException.class.getName());
+      assertThat(failure.message()).isEqualTo("no incident");
+    });
   }
 
   @Test

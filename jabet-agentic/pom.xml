@@ -31,6 +31,12 @@
             <type>test-jar</type>
             <scope>test</scope>
         </dependency>
+        <!-- its TransientAiException is mapped by name, so main code doesn't need it -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-retry</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
 </project>

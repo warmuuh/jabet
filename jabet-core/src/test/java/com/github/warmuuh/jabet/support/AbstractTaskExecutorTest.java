@@ -2,8 +2,11 @@ package com.github.warmuuh.jabet.support;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.github.warmuuh.jabet.core.FailureKind;
 import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.RunId;
+import com.github.warmuuh.jabet.core.TransientException;
+import com.github.warmuuh.jabet.core.Work;
 import com.github.warmuuh.jabet.spi.TaskContext;
 import com.github.warmuuh.jabet.spi.TaskExecutor;
 import com.github.warmuuh.jabet.spi.TaskId;
@@ -106,8 +109,23 @@ public abstract class AbstractTaskExecutorTest {
     TaskStatus status = awaitTerminal(taskId);
 
     // then
-    assertThat(status).isInstanceOfSatisfying(TaskStatus.Failed.class,
-        failed -> assertThat(failed.message()).contains("LLM down"));
+    assertThat(status).isEqualTo(
+        new TaskStatus.Failed(FailureKind.ERROR, IllegalStateException.class.getName(), "LLM down"));
+  }
+
+  @Test
+  void keepsTransientKindAndTypeOfWrappedException() throws Exception {
+    // given: work that fails with a checked exception caused by a transient error
+    TaskId taskId = submit("input", input -> Work.run(in -> {
+      throw new java.io.IOException("rate limited", new TransientException("429"));
+    }, input));
+
+    // when
+    TaskStatus status = awaitTerminal(taskId);
+
+    // then
+    assertThat(status).isEqualTo(new TaskStatus.Failed(FailureKind.TRANSIENT,
+        java.io.IOException.class.getName(), "rate limited"));
   }
 
   @Test

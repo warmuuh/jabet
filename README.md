@@ -233,6 +233,35 @@ in-memory executor on virtual threads and the system clock. Pass your own with
 Cancelling an async action (directly, through `timeout`, or because a `parallel` was decided)
 interrupts its thread.
 
+### Errors
+
+An exception in user code (an action, a condition, the input / work / apply of an async action)
+fails the node, like in any behavior tree: handle it with a selector as fallback, `retry` or
+`forceSuccess`. The error is not swallowed, though: the node records it as a `Failure` in the run's
+`TreeState`, so it is persisted with the run and shows up on `FinishedRun.failure()`, also on other
+pods.
+
+```java
+FinishedRun<Incident> finished = runtime.<Incident>awaitResult(runId).get();
+finished.failure().ifPresent(f -> log.warn("investigation failed at {}: {}", f.nodeId(), f));
+// Failure(nodeId=root/1/0, kind=TRANSIENT, type=com.example.RateLimitedException, message=429 ...)
+```
+
+A plain `FAILURE` (a condition that doesn't hold, a judge saying "no") is not an error and records
+nothing. The state keeps the *most recent* failure; if a fallback recovered from it and the run
+fails later without an error, that older failure is still reported.
+
+The `kind` says what went wrong:
+
+| kind | when |
+|---|---|
+| `ERROR` | user code threw (or a task failed) |
+| `TRANSIENT` | user code threw a `TransientException`, or an exception caused by one (rate limits, timeouts). `SpringAiLlmClient` turns Spring AI's `TransientAiException` into one |
+| `LOST` | the executor doesn't know the task anymore, e.g. after a restart; retrying resubmits it |
+| `CANCELLED` | the task was cancelled by someone else |
+
+Kind and exception type survive a task that ran on another pod (`TaskStatus.Failed` carries them).
+
 ### Preemption
 
 Reactive composites start from the first child on every tick, so guards keep supervising running
@@ -282,6 +311,7 @@ TickResult result = run.result().get();   // SUCCESS or FAILURE; cancelled by ru
 // from any pod (with persistence), e.g. an API that started the run elsewhere
 FinishedRun<Incident> finished = runtime.<Incident>awaitResult(runId).get();
 // finished.status(): SUCCEEDED, FAILED or CANCELLED; finished.blackboard(): the final blackboard
+// finished.failure(): for FAILED runs, the error that made a node fail (see "Errors")
 ```
 
 Only the run's thread touches the blackboard: change it from outside through `run.update(...)`.

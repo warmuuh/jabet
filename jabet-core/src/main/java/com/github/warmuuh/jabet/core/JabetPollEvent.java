@@ -40,7 +40,7 @@ public final class JabetPollEvent<BB, E> extends JabetAbstractNode<BB, EmptyNode
       try {
         succeeded |= apply.apply(blackboard, event.get()) == TickResult.SUCCESS;
       } catch (Exception e) {
-        // a failing event counts as FAILURE; the others are still applied
+        fail(treeState, e); // a failing event counts as FAILURE; the others are still applied
       }
       event = take(blackboard, treeState);
     }
@@ -52,6 +52,7 @@ public final class JabetPollEvent<BB, E> extends JabetAbstractNode<BB, EmptyNode
     try {
       return treeState.takeEvent(type, candidate -> matches.test(blackboard, candidate));
     } catch (Exception e) {
+      fail(treeState, e);
       return Optional.empty();
     }
   }

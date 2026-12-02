@@ -5,7 +5,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.github.warmuuh.jabet.Jabet;
 import com.github.warmuuh.jabet.JabetServices;
+import com.github.warmuuh.jabet.core.Failure;
+import com.github.warmuuh.jabet.core.FailureKind;
 import com.github.warmuuh.jabet.core.JabetNode;
+import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.TickResult;
 import com.github.warmuuh.jabet.exception.JabetException;
 import com.github.warmuuh.jabet.exception.JabetExecutionException;
@@ -74,6 +77,24 @@ class JabetRuntimeTest {
     // then
     assertThat(finished.status()).isEqualTo(RunStatus.SUCCEEDED);
     assertThat(finished.blackboard().log).containsExactly("hypothesis for incident");
+  }
+
+  @Test
+  void reportsFailureOfFailedRun() throws Exception {
+    // given
+    JabetNode<Investigation, ?> tree = Jabet.tree(services, root -> root
+        .<String, String>asyncAction(bb -> "incident", i -> {
+          throw new IllegalStateException("LLM down");
+        }, (bb, h) -> bb.log.add(h)));
+    JabetRun<Investigation> run = start(tree);
+
+    // when
+    FinishedRun<Investigation> finished = runtime.<Investigation>awaitResult(run.id()).get(5, TimeUnit.SECONDS);
+
+    // then
+    assertThat(finished.status()).isEqualTo(RunStatus.FAILED);
+    assertThat(finished.failure()).contains(new Failure(NodeId.root(), FailureKind.ERROR,
+        IllegalStateException.class.getName(), "LLM down"));
   }
 
   @Test

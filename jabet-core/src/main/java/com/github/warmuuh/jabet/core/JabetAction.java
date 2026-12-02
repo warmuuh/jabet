@@ -7,7 +7,7 @@ import java.util.function.Function;
 
 /**
  * Stateless leaf: runs the action on every tick and returns its result. An exception thrown by the
- * action results in {@link TickResult#FAILURE}. Wrap it in a {@code Once} decorator if the side
+ * action results in {@link TickResult#FAILURE} and is recorded as {@link Failure}. Wrap it in a {@code Once} decorator if the side
  * effect must not be repeated when a parent (e.g. a reactive composite) re-ticks it.
  */
 public final class JabetAction<BB> extends JabetAbstractNode<BB, EmptyNodeMemory> {
@@ -30,7 +30,7 @@ public final class JabetAction<BB> extends JabetAbstractNode<BB, EmptyNodeMemory
     try {
       result = action.apply(blackboard);
     } catch (Exception e) {
-      return TickResult.FAILURE;
+      return fail(treeState, e);
     }
     if (result == null) {
       throw new JabetExecutionException("action " + getNodeId() + " returned null");

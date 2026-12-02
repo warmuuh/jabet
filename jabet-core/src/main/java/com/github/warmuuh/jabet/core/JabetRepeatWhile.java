@@ -39,7 +39,7 @@ public final class JabetRepeatWhile<BB> extends JabetDecorator<BB, RepeatWhileMe
     int iteration = getMemory(treeState).iteration();
     while (true) {
       if (!resuming) {
-        TickResult check = check(blackboard, iteration);
+        TickResult check = check(blackboard, iteration, treeState);
         if (check != null) {
           resetMemory(treeState);
           return check;
@@ -63,13 +63,13 @@ public final class JabetRepeatWhile<BB> extends JabetDecorator<BB, RepeatWhileMe
   }
 
   /** The loop's result if it ends before {@code iteration}, {@code null} to run it. */
-  private TickResult check(BB blackboard, int iteration) {
+  private TickResult check(BB blackboard, int iteration, TreeState treeState) {
     try {
       if (!condition.test(blackboard)) {
         return TickResult.SUCCESS;
       }
     } catch (Exception e) {
-      return TickResult.FAILURE;
+      return fail(treeState, e);
     }
     return iteration >= maxIterations ? TickResult.FAILURE : null;
   }

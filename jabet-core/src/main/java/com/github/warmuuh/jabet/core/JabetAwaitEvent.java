@@ -38,7 +38,7 @@ public final class JabetAwaitEvent<BB, E> extends JabetAbstractNode<BB, EmptyNod
     try {
       event = treeState.takeEvent(type, candidate -> matches.test(blackboard, candidate));
     } catch (Exception e) {
-      return TickResult.FAILURE;
+      return fail(treeState, e);
     }
     if (event.isEmpty()) {
       return TickResult.RUNNING;
@@ -47,7 +47,7 @@ public final class JabetAwaitEvent<BB, E> extends JabetAbstractNode<BB, EmptyNod
       TickResult result = apply.apply(blackboard, event.get());
       return result == TickResult.RUNNING || result == null ? TickResult.FAILURE : result;
     } catch (Exception e) {
-      return TickResult.FAILURE;
+      return fail(treeState, e);
     }
   }
 

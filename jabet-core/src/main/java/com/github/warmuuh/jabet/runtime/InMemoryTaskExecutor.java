@@ -67,8 +67,8 @@ public final class InMemoryTaskExecutor implements TaskExecutor, AutoCloseable {
     tasks.remove(taskId);
     return switch (future.state()) {
       case SUCCESS -> new TaskStatus.Succeeded(future.resultNow());
-      case FAILED -> new TaskStatus.Failed(String.valueOf(future.exceptionNow()));
-      case CANCELLED -> new TaskStatus.Failed("cancelled");
+      case FAILED -> TaskStatus.Failed.of(future.exceptionNow());
+      case CANCELLED -> TaskStatus.Failed.cancelled();
       case RUNNING -> new TaskStatus.Pending(); // not reachable: isDone() was true
     };
   }

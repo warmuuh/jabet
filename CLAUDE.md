@@ -206,8 +206,10 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 - Async nodes: user code that touches the blackboard runs on the ticking thread only; the
   background part gets an explicit input value and returns a value. Memory stores the `TaskId`.
   Cancelling must call `TaskExecutor.cancel`.
-- Errors: an exception thrown by user code inside a leaf turns into `FAILURE`. `JabetException`
-  is for misuse of the library (invalid tree definition, inconsistent state).
+- Errors: an exception thrown by user code inside a leaf turns into `FAILURE` *and* is recorded
+  with `fail(treeState, e)` (`JabetAbstractNode`), failed / lost tasks with `failTask(treeState,
+  status)`. Never catch and drop an exception silently. `JabetException` is for misuse of the
+  library (invalid tree definition, inconsistent state).
 - Code style: 2-space indent, Java 25 features (records, sealed types, `ScopedValue`) welcome.
 
 ## Architecture decisions
@@ -265,6 +267,19 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 - **LLM prompts and results are task values:** `LlmPrompt` is the task input, so everything a call
   needs must be in it (it may run on another pod), including the answer type (a `Class`, stored by
   name by the codec).
+
+- **Failures are recorded, not thrown:** `TreeState` keeps the run's most recent `Failure` (node
+  id, `FailureKind`, exception type, message) plus a `failureCount`, both persisted by the codecs.
+  A newer failure replaces the older one; it is not cleared when a selector recovers (standard BT
+  libraries don't model this; keeping it simple). Nodes that need *their* child's failure compare
+  `failureCount()` from before ticking the child (`failureSince(count)`). `FinishedRun.failure()`
+  shows it for `FAILED` runs (decoded from the stored state on other pods); the runtime records a
+  failure with a null node id when it fails a run itself. Plain `FAILURE` results record nothing.
+- **Failure kinds:** `ERROR`, `TRANSIENT` (a `TransientException` in the cause chain), `LOST`
+  (`TaskStatus.Unknown`, which still fails the node; retrying resubmits) and `CANCELLED`.
+  `TaskStatus.Failed(kind, type, message)` carries them across pods (Postgres columns
+  `error_kind`, `error_type`). Adapters map their library's transient errors to
+  `TransientException` (`SpringAiLlmClient`: `TransientAiException`, matched by class name).
 
 ## Known limitations
 

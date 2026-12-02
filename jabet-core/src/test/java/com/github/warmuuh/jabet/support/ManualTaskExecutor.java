@@ -81,7 +81,7 @@ public final class ManualTaskExecutor implements TaskExecutor {
     try {
       done.put(taskId, new TaskStatus.Succeeded(work.call()));
     } catch (Exception e) {
-      done.put(taskId, new TaskStatus.Failed(e.toString()));
+      done.put(taskId, TaskStatus.Failed.of(e));
     }
     listeners.forEach(listener -> listener.taskFinished(runs.get(taskId), taskId));
   }

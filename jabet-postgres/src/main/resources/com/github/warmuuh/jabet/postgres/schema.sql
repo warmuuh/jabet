@@ -26,12 +26,18 @@ create table if not exists jabet_task (
     status        text        not null,
     result        text,
     error         text,
+    error_kind    text,
+    error_type    text,
     worker        text,
     claimed_until timestamptz,
     attempts      int         not null default 0,
     created_at    timestamptz not null default now(),
     finished_at   timestamptz
 );
+
+-- added after the first release
+alter table jabet_task add column if not exists error_kind text;
+alter table jabet_task add column if not exists error_type text;
 
 create index if not exists jabet_task_open on jabet_task (created_at) where status in ('PENDING', 'RUNNING');
 

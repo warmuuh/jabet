@@ -1,6 +1,9 @@
 package com.github.warmuuh.jabet.jackson;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;
+import com.github.warmuuh.jabet.core.Failure;
+import com.github.warmuuh.jabet.core.FailureKind;
 import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.NodeMemory;
 import com.github.warmuuh.jabet.core.RunId;
@@ -31,7 +34,7 @@ import tools.jackson.databind.jsontype.PolymorphicTypeValidator;
  * JSON codec on Jackson 3.
  * <ul>
  *   <li>Tree state: {@code {"runId": ..., "treeName": ..., "memory": {"root/0": {"@type": ..., ...}},
- *       "events": [...]}}; node memory records are written with their class name, so custom
+ *       "events": [...], "failure": {...}, "failureCount": ...}}; node memory records are written with their class name, so custom
  *       {@link NodeMemory} types work without registration; inbox events like task values.</li>
  *   <li>Blackboard: plain JSON of the registered blackboard type.</li>
  *   <li>Task values: {@code {"type": <class name>, "value": ...}}; lists, sets and maps are
@@ -50,8 +53,22 @@ public final class JacksonCodec implements JabetCodec {
   @JsonTypeInfo(use = JsonTypeInfo.Id.CLASS, property = "@type")
   private interface NodeMemoryMixin {}
 
+  /** {@code failure} and {@code failureCount} are missing in states written before failures were kept. */
+  @JsonInclude(JsonInclude.Include.NON_NULL)
   private record EncodedState(String runId, String treeName, Map<String, NodeMemory> memory,
-                              List<EncodedEvent> events) {}
+                              List<EncodedEvent> events, EncodedFailure failure, Long failureCount) {}
+
+  private record EncodedFailure(String nodeId, FailureKind kind, String type, String message) {
+
+    static EncodedFailure of(Failure failure) {
+      return new EncodedFailure(failure.nodeId() == null ? null : failure.nodeId().id(),
+          failure.kind(), failure.type(), failure.message());
+    }
+
+    Failure decode() {
+      return new Failure(nodeId == null ? null : new NodeId(nodeId), kind, type, message);
+    }
+  }
 
   private record EncodedValue(String type, JsonNode value) {}
 
@@ -90,7 +107,9 @@ public final class JacksonCodec implements JabetCodec {
       return new EncodedEvent(value.type(), value.value(), entry.receivedAt());
     }).toList();
     return mapper.writeValueAsString(
-        new EncodedState(state.runId().id(), state.treeName(), memory, events));
+        new EncodedState(state.runId().id(), state.treeName(), memory, events,
+            state.lastFailure().map(EncodedFailure::of).orElse(null),
+            state.failureCount() == 0 ? null : state.failureCount()));
   }
 
   @Override
@@ -101,7 +120,10 @@ public final class JacksonCodec implements JabetCodec {
     List<InboxEvent> inbox = decoded.events() == null ? List.of()
         : decoded.events().stream().map(event -> new InboxEvent(
             fromEncodedValue(new EncodedValue(event.type(), event.value())), event.receivedAt())).toList();
-    return TreeState.restoreWithInbox(new RunId(decoded.runId()), decoded.treeName(), memory, inbox);
+    TreeState state = TreeState.restoreWithInbox(new RunId(decoded.runId()), decoded.treeName(), memory, inbox);
+    state.restoreFailures(decoded.failure() == null ? null : decoded.failure().decode(),
+        decoded.failureCount() == null ? 0 : decoded.failureCount());
+    return state;
   }
 
   @Override

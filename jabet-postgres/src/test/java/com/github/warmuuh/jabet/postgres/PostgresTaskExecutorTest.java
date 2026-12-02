@@ -116,7 +116,7 @@ class PostgresTaskExecutorTest extends AbstractTaskExecutorTest {
 
     // then
     assertThat(interrupted.await(10, TimeUnit.SECONDS)).isTrue();
-    assertThat(executor.poll(taskId)).isEqualTo(new TaskStatus.Failed("cancelled"));
+    assertThat(executor.poll(taskId)).isEqualTo(TaskStatus.Failed.cancelled());
   }
 
   @Test
