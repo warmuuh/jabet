@@ -2,8 +2,15 @@
 
 jabet runs LLM agents as behavior trees on the JVM. LLM calls, tool queries and human approvals
 are ordinary tree nodes that you combine with `retry`, `timeout`, `parallel` and reactive guards.
-A run's state is plain data, so the agent can wait hours for a human, survive a deployment and
-continue on another pod.
+
+The catch: jabet is not only agentic logic in a behavior tree structure, it is also built to run
+in distributed systems. The tree is an immutable blueprint, and everything a run knows (node
+memory, blackboard, pending tasks, received events) is plain data that is persisted after every
+tick. Slow work like LLM and tool calls runs as tasks that any pod can pick up, external events
+(a chat message, a human's answer) are stored with the run, and each run is owned by one pod
+through a lease. So an agent can wait hours for a human, survive a deployment or a crashed pod,
+and continue on another pod, without you writing any of that plumbing. Backends are pluggable;
+in-memory and Postgres are included.
 
 > Status: early prototype; the API will change.
 
