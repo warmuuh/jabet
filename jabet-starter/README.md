@@ -152,6 +152,7 @@ persistence they are cancelled.
 | `jabet.postgres.concurrency` | `4` | Number of tasks this instance runs at the same time. |
 | `jabet.postgres.claim-duration` | `30s` | How long a task claim lasts without heartbeat before another worker may take the task over. |
 | `jabet.postgres.poll-interval` | `1s` | Fallback polling interval of the workers, in case a notification is lost. |
+| `jabet.postgres.max-attempts` | `5` | How often a task is claimed at most. A task whose claim expired that often (its worker died every time) fails instead of moving from pod to pod forever. |
 
 Lease, recovery and retention only apply with persistence. Durations take Spring Boot's format
 (`500ms`, `30s`, `4h`, `30d`).

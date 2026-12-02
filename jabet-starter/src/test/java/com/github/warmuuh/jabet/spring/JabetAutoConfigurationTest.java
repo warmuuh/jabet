@@ -73,7 +73,7 @@ class JabetAutoConfigurationTest {
   void bindsProperties() {
     runner.withPropertyValues("jabet.owner=pod-1", "jabet.lease-duration=10s",
             "jabet.retention=30d", "jabet.event-expiry=2h", "jabet.recover-automatically=false",
-            "jabet.postgres.concurrency=8")
+            "jabet.postgres.concurrency=8", "jabet.postgres.max-attempts=3")
         .run(context -> {
           // when
           JabetProperties properties = context.getBean(JabetProperties.class);
@@ -87,6 +87,7 @@ class JabetAutoConfigurationTest {
           assertThat(properties.recoverAutomatically()).isFalse();
           assertThat(properties.postgres().concurrency()).isEqualTo(8);
           assertThat(properties.postgres().claimDuration()).isEqualTo(Duration.ofSeconds(30));
+          assertThat(properties.postgres().maxAttempts()).isEqualTo(3);
         });
   }
 

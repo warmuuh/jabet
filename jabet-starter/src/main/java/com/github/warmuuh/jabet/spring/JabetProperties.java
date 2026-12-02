@@ -45,13 +45,16 @@ public record JabetProperties(
    * @param claimDuration how long a task claim lasts without heartbeat before another worker may
    *     take the task over
    * @param pollInterval fallback polling interval of the workers, in case a notification is lost
+   * @param maxAttempts how often a task is claimed at most; a task whose claim expired that often
+   *     (its worker's pod died every time) fails instead of moving from pod to pod forever
    */
   public record Postgres(
       @DefaultValue("true") boolean enabled,
       @DefaultValue("true") boolean initializeSchema,
       @DefaultValue("4") int concurrency,
       @DefaultValue("30s") Duration claimDuration,
-      @DefaultValue("1s") Duration pollInterval) {
+      @DefaultValue("1s") Duration pollInterval,
+      @DefaultValue("5") int maxAttempts) {
   }
 
   private static String defaultOwner() {

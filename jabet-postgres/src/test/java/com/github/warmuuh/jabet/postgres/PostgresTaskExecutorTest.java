@@ -2,6 +2,7 @@ package com.github.warmuuh.jabet.postgres;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.github.warmuuh.jabet.core.FailureKind;
 import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.jackson.JacksonCodec;
@@ -21,6 +22,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
@@ -137,6 +139,64 @@ class PostgresTaskExecutorTest extends AbstractTaskExecutorTest {
     assertThat(new Jdbc(dataSource).queryOne("select attempts, worker from jabet_task where task_id = ?",
         row -> row.getInt("attempts") + " " + row.getString("worker"), taskId.id()))
         .contains("2 pod-b-" + runId);
+  }
+
+  @Test
+  void givesUpTaskWhoseClaimExpiredTooOften() throws Exception {
+    // given: a task whose worker died on its last allowed attempt
+    TaskId taskId = TaskId.random();
+    new Jdbc(dataSource).update("""
+        insert into jabet_task (task_id, run_id, tree_name, node_id, input, status, worker, claimed_until, attempts)
+        values (?, ?, ?, ?, ?, 'RUNNING', 'dead-pod', now() - interval '1 second', 3)""",
+        taskId.id(), runId.id(), treeName(), NODE.id(), codec.encodeValue("query"));
+    AtomicBoolean ran = new AtomicBoolean();
+    CountDownLatch notified = new CountDownLatch(1);
+    PostgresTaskExecutor observer = listeningObserver(taskId, notified);
+
+    // when
+    PostgresTaskExecutor executor = PostgresTaskExecutor.builder(dataSource, codec)
+        .workerName("pod-b-" + runId)
+        .pollInterval(Duration.ofMillis(200))
+        .maxAttempts(3)
+        .build();
+    executors.add(executor);
+    executor.attach(new TestResolver(input -> {
+      ran.set(true);
+      return "never";
+    }));
+    TaskStatus status = awaitTerminal(executor, taskId);
+
+    // then
+    assertThat(status).isInstanceOfSatisfying(TaskStatus.Failed.class, failed -> {
+      assertThat(failed.kind()).isEqualTo(FailureKind.ERROR);
+      assertThat(failed.message()).contains("gave up after 3 attempts");
+    });
+    assertThat(notified.await(10, TimeUnit.SECONDS)).isTrue();
+    assertThat(ran).isFalse();
+  }
+
+  /** An executor without workers whose listener is known to be active, counting down on {@code taskId}. */
+  private PostgresTaskExecutor listeningObserver(TaskId taskId, CountDownLatch finished)
+      throws InterruptedException {
+    PostgresTaskExecutor observer = pod("observer", null);
+    CountDownLatch listening = new CountDownLatch(1);
+    TaskId ping = TaskId.random();
+    observer.addCompletionListener((run, task) -> {
+      if (task.equals(ping)) {
+        listening.countDown();
+      } else if (task.equals(taskId)) {
+        finished.countDown();
+      }
+    });
+    Instant deadline = Instant.now().plusSeconds(10);
+    while (!listening.await(50, TimeUnit.MILLISECONDS)) {
+      if (Instant.now().isAfter(deadline)) {
+        throw new AssertionError("observer is not listening");
+      }
+      new Jdbc(dataSource).queryOne("select pg_notify('jabet_task_done', ?)", row -> true,
+          runId.id() + " " + ping.id());
+    }
+    return observer;
   }
 
   private PostgresTaskExecutor pod(String name, Function<Object, ?> work) {

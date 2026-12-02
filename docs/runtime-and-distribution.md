@@ -263,6 +263,7 @@ stateDiagram-v2
   PENDING --> RUNNING: claim<br />(FOR UPDATE SKIP LOCKED)
   RUNNING --> RUNNING: heartbeat extends claimed_until
   RUNNING --> RUNNING: claim expired → reclaimed<br />by another worker (attempts + 1)
+  RUNNING --> FAILED: claim expired after maxAttempts<br />(given up, NOTIFY jabet_task_done)
   RUNNING --> SUCCEEDED: finish<br />(NOTIFY jabet_task_done)
   RUNNING --> FAILED: work threw / no work function
   PENDING --> CANCELLED: cancel<br />(NOTIFY jabet_task_cancel)
@@ -278,6 +279,11 @@ stateDiagram-v2
 - **Heartbeat:** every `claimDuration / 3` the pod extends the claims of all tasks it is running.
   If the pod dies, the claims expire after `claimDuration` (30 s) and other workers run the tasks
   again.
+- **Poison tasks:** every claim increments `attempts`. A task whose claim expires after
+  `maxAttempts` claims (default 5) is not claimed again: the next worker looking for work sets it
+  to `FAILED` ("gave up after N attempts", kind `ERROR`) and notifies `jabet_task_done`, so the
+  waiting node fails and the tree can handle it. Without this, work that kills its worker (OOM)
+  would go from pod to pod forever.
 - **Finish** writes the result only `where worker = me and status = 'RUNNING'`. A worker whose task
   was reclaimed or cancelled meanwhile can't overwrite the result, and its late result is dropped.
   On success it notifies `jabet_task_done` with `"<runId> <taskId>"`.

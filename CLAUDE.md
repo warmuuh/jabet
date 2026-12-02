@@ -233,7 +233,9 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   (registered tree name + node ID). So all pods must register the same trees under the same names.
 - **Postgres executor:** workers only claim tasks whose `tree_name` is known to an attached
   resolver (`TaskWorkResolver.treeNames()`), so pods with different trees can share the table.
-  Trees using it must therefore be registered in a runtime. Task rows are kept after completion so
+  Trees using it must therefore be registered in a runtime. A task whose claim expired
+  `maxAttempts` times (default 5) is set to `FAILED` by the next claiming worker (poison tasks);
+  the in-memory executors never reclaim, so the SPI contract doesn't cover it. Task rows are kept after completion so
   a new run owner can still read results, until the runtime's `retention` purges them
   (`deleteFinishedTasks` / `RunStore.deleteFinishedRuns`, both measured with the backend's time). Database time (`now()`) is used for task claims and run
   leases (`RunStore` methods take a lease `Duration`, the store measures it); the runtime's `Clock`

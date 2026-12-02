@@ -62,6 +62,7 @@ public class JabetPostgresAutoConfiguration {
         .concurrency(postgres.concurrency())
         .claimDuration(postgres.claimDuration())
         .pollInterval(postgres.pollInterval())
+        .maxAttempts(postgres.maxAttempts())
         .build();
   }
 }

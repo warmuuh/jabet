@@ -39,7 +39,9 @@ import org.postgresql.PGNotification;
  * <ul>
  *   <li>Workers claim tasks with {@code FOR UPDATE SKIP LOCKED} and keep their claim alive with
  *       heartbeats. If a worker's pod dies, the claim expires and another worker runs the task again
- *       (at-least-once; work must be idempotent).</li>
+ *       (at-least-once; work must be idempotent). After {@link Builder#maxAttempts maxAttempts}
+ *       expired claims the task is given up and fails, so that work which kills its worker (a
+ *       poison task) doesn't go from pod to pod forever.</li>
  *   <li>{@code LISTEN/NOTIFY} wakes workers on new tasks, notifies completion listeners on every pod
  *       and interrupts cancelled tasks. Workers also poll periodically in case a notification was
  *       missed.</li>
@@ -60,6 +62,7 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
   private final int concurrency;
   private final Duration claimDuration;
   private final Duration pollInterval;
+  private final int maxAttempts;
 
   private final List<TaskCompletionListener> listeners = new CopyOnWriteArrayList<>();
   private final List<TaskWorkResolver> resolvers = new CopyOnWriteArrayList<>();
@@ -76,6 +79,7 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
     this.concurrency = builder.concurrency;
     this.claimDuration = builder.claimDuration;
     this.pollInterval = builder.pollInterval;
+    this.maxAttempts = builder.maxAttempts;
     threads.add(Thread.ofVirtual().name("jabet-pg-listener-" + workerName).start(this::listen));
     threads.add(Thread.ofVirtual().name("jabet-pg-heartbeat-" + workerName).start(this::heartbeat));
     for (int i = 0; i < concurrency; i++) {
@@ -215,21 +219,47 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
   }
 
   private Optional<ClaimedTask> claim(Set<String> treeNames) {
-    return jdbc.inTransaction(connection -> Jdbc.query(connection, """
+    return jdbc.inTransaction(connection -> {
+      giveUpExhaustedTasks(connection, treeNames);
+      return Jdbc.query(connection, """
+          update jabet_task
+             set status = 'RUNNING', worker = ?, attempts = attempts + 1,
+                 claimed_until = now() + (? * interval '1 millisecond')
+           where task_id = (select task_id from jabet_task
+                             where tree_name = any(?)
+                               and (status = 'PENDING'
+                                    or (status = 'RUNNING' and claimed_until < now() and attempts < ?))
+                             order by created_at
+                             for update skip locked
+                             limit 1)
+          returning task_id, run_id, tree_name, node_id, input""",
+          row -> new ClaimedTask(new TaskId(row.getString("task_id")), new RunId(row.getString("run_id")),
+              row.getString("tree_name"), new NodeId(row.getString("node_id")), row.getString("input")),
+          workerName, claimDuration.toMillis(), connection.createArrayOf("text", treeNames.toArray()),
+          maxAttempts)
+          .stream().findFirst();
+    });
+  }
+
+  /**
+   * Fails tasks whose claim expired after their last allowed attempt, and wakes their runs. The
+   * worker that held the claim can't overwrite this anymore ({@link #finish} needs {@code RUNNING}).
+   */
+  private void giveUpExhaustedTasks(Connection connection, Set<String> treeNames) throws SQLException {
+    List<String> givenUp = Jdbc.query(connection, """
         update jabet_task
-           set status = 'RUNNING', worker = ?, attempts = attempts + 1,
-               claimed_until = now() + (? * interval '1 millisecond')
-         where task_id = (select task_id from jabet_task
-                           where tree_name = any(?)
-                             and (status = 'PENDING' or (status = 'RUNNING' and claimed_until < now()))
-                           order by created_at
-                           for update skip locked
-                           limit 1)
-        returning task_id, run_id, tree_name, node_id, input""",
-        row -> new ClaimedTask(new TaskId(row.getString("task_id")), new RunId(row.getString("run_id")),
-            row.getString("tree_name"), new NodeId(row.getString("node_id")), row.getString("input")),
-        workerName, claimDuration.toMillis(), connection.createArrayOf("text", treeNames.toArray()))
-        .stream().findFirst());
+           set status = 'FAILED', error_kind = 'ERROR', finished_at = now(),
+               error = 'gave up after ' || attempts || ' attempts: the worker died or stopped its heartbeat every time'
+         where task_id in (select task_id from jabet_task
+                            where tree_name = any(?)
+                              and status = 'RUNNING' and claimed_until < now() and attempts >= ?
+                            for update skip locked)
+        returning run_id, task_id""",
+        row -> row.getString("run_id") + " " + row.getString("task_id"),
+        connection.createArrayOf("text", treeNames.toArray()), maxAttempts);
+    for (String payload : givenUp) {
+      notify(connection, CHANNEL_DONE, payload);
+    }
   }
 
   private void execute(ClaimedTask task) {
@@ -367,6 +397,7 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
     private int concurrency = 4;
     private Duration claimDuration = Duration.ofSeconds(30);
     private Duration pollInterval = Duration.ofSeconds(1);
+    private int maxAttempts = 5;
 
     private Builder(DataSource dataSource, JabetCodec codec) {
       this.dataSource = dataSource;
@@ -388,6 +419,19 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
     /** How long a claim lasts without heartbeat before another worker may take the task (default 30s). */
     public Builder claimDuration(Duration claimDuration) {
       this.claimDuration = claimDuration;
+      return this;
+    }
+
+    /**
+     * How often a task is claimed at most (default 5). A claim that expires without a result (the
+     * worker's pod died, or its heartbeat stopped) counts as an attempt; after the last one the
+     * task fails with kind {@code ERROR}, so the waiting node fails instead of waiting forever.
+     */
+    public Builder maxAttempts(int maxAttempts) {
+      if (maxAttempts < 1) {
+        throw new IllegalArgumentException("maxAttempts must be at least 1, was " + maxAttempts);
+      }
+      this.maxAttempts = maxAttempts;
       return this;
     }
 
