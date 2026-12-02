@@ -1,0 +1,105 @@
+package com.github.warmuuh.jabet.support;
+
+import com.github.warmuuh.jabet.core.RunId;
+import com.github.warmuuh.jabet.spi.RunEventListener;
+import com.github.warmuuh.jabet.spi.RunStatus;
+import com.github.warmuuh.jabet.spi.RunStore;
+import com.github.warmuuh.jabet.spi.StoredEvent;
+import com.github.warmuuh.jabet.spi.StoredRun;
+import java.time.Duration;
+import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/** Delegates to another store, but lets tests make saves and event reads fail, like a database outage. */
+public final class FlakyRunStore implements RunStore {
+
+  private final RunStore delegate;
+  private final AtomicInteger failingSaves = new AtomicInteger();
+  private final AtomicInteger failedSaves = new AtomicInteger();
+  private final AtomicBoolean down = new AtomicBoolean();
+
+  public FlakyRunStore(RunStore delegate) {
+    this.delegate = delegate;
+  }
+
+  /** The next {@code count} saves fail. */
+  public void failNextSaves(int count) {
+    failingSaves.set(count);
+  }
+
+  /** Saves and event reads fail until {@code down(false)}. */
+  public void down(boolean down) {
+    this.down.set(down);
+  }
+
+  /** Number of saves that failed so far. */
+  public int failedSaves() {
+    return failedSaves.get();
+  }
+
+  @Override
+  public long save(RunId runId, long expectedVersion, String owner, String state, String blackboard,
+      RunStatus status, Duration lease, Collection<Long> consumedEvents) {
+    if (down.get() || failingSaves.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+      failedSaves.incrementAndGet();
+      throw new IllegalStateException("store unavailable");
+    }
+    return delegate.save(runId, expectedVersion, owner, state, blackboard, status, lease, consumedEvents);
+  }
+
+  @Override
+  public List<StoredEvent> pendingEvents(RunId runId) {
+    if (down.get()) {
+      throw new IllegalStateException("store unavailable");
+    }
+    return delegate.pendingEvents(runId);
+  }
+
+  @Override
+  public void create(StoredRun run, String owner, Duration lease) {
+    delegate.create(run, owner, lease);
+  }
+
+  @Override
+  public Optional<StoredRun> load(RunId runId) {
+    return delegate.load(runId);
+  }
+
+  @Override
+  public boolean tryAcquire(RunId runId, String owner, Duration lease) {
+    return delegate.tryAcquire(runId, owner, lease);
+  }
+
+  @Override
+  public void release(RunId runId, String owner) {
+    delegate.release(runId, owner);
+  }
+
+  @Override
+  public List<RunId> findTakeoverCandidates(int limit) {
+    return delegate.findTakeoverCandidates(limit);
+  }
+
+  @Override
+  public boolean appendEvent(RunId runId, String encodedEvent) {
+    return delegate.appendEvent(runId, encodedEvent);
+  }
+
+  @Override
+  public int deleteFinishedRuns(Duration retention) {
+    return delegate.deleteFinishedRuns(retention);
+  }
+
+  @Override
+  public void addEventListener(RunEventListener listener) {
+    delegate.addEventListener(listener);
+  }
+
+  @Override
+  public void removeEventListener(RunEventListener listener) {
+    delegate.removeEventListener(listener);
+  }
+}

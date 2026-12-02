@@ -244,6 +244,10 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   tick submitted. Taking a run over cancels the run's other open tasks
   (`TaskExecutor.cancelOrphanedTasks`, keeping `TaskNode.pendingTask` of the loaded state). `close()` with persistence hands runs over
   (save + release) instead of cancelling.
+- **Store errors are transient:** any non-conflict exception of `RunStore.save` is retried with
+  backoff while the lease lasts (local clock from the last successful save); then the run stops
+  like on a conflict. A failing `pendingEvents` only delays events. Only tree and codec errors
+  fail a run.
 - **Async results** are serializable values applied to the blackboard by the ticking thread, never
   blackboard mutations from inside the task (the task may run on another pod). Tasks run at least
   once, so they must be idempotent.

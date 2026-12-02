@@ -25,6 +25,7 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -62,6 +63,7 @@ public final class JabetRuntime implements AutoCloseable {
   private static final Duration CLOSE_TIMEOUT = Duration.ofSeconds(10);
   private static final int RECOVERY_BATCH = 100;
   private static final Duration PURGE_INTERVAL = Duration.ofMinutes(1);
+  private static final Duration FIRST_SAVE_RETRY = Duration.ofMillis(50);
 
   private record Registration<BB>(String name, JabetNode<BB, ?> tree, Class<BB> blackboardType,
                                   Map<NodeId, JabetNode<BB, ?>> nodes) {}
@@ -647,7 +649,7 @@ public final class JabetRuntime implements AutoCloseable {
           }
           if (handOverRequested) {
             persist(RunStatus.ACTIVE);
-            persistence.store().release(id(), persistence.owner());
+            releaseQuietly();
             detach();
             result.completeExceptionally(new JabetException("run " + id() + " was handed over"));
             return;
@@ -701,7 +703,14 @@ public final class JabetRuntime implements AutoCloseable {
         return;
       }
       eventsPending = false; // set before reading, so events appended meanwhile trigger another fetch
-      for (StoredEvent event : persistence.store().pendingEvents(id())) {
+      List<StoredEvent> pending;
+      try {
+        pending = persistence.store().pendingEvents(id());
+      } catch (RuntimeException e) {
+        eventsPending = true; // store unavailable: tick without them and try again next tick
+        return;
+      }
+      for (StoredEvent event : pending) {
         if (unsavedEventIds.add(event.id())) {
           treeState.addEvent(persistence.codec().decodeValue(event.event()), services.clock().instant());
         }
@@ -709,7 +718,7 @@ public final class JabetRuntime implements AutoCloseable {
     }
 
     /** Saves state and blackboard if they changed, the run ended, or the lease needs renewal. */
-    private void persist(RunStatus status) {
+    private void persist(RunStatus status) throws InterruptedException {
       if (persistence == null) {
         return;
       }
@@ -721,13 +730,47 @@ public final class JabetRuntime implements AutoCloseable {
           && state.equals(savedState) && encodedBlackboard.equals(savedBlackboard)) {
         return;
       }
-      version = persistence.store().save(id(), version, persistence.owner(), state, encodedBlackboard,
-          status, persistence.leaseDuration(), Set.copyOf(unsavedEventIds));
+      version = save(state, encodedBlackboard, status);
       unsavedEventIds.clear();
       savedTasks = pendingTasks(nodes, treeState);
       savedState = state;
       savedBlackboard = encodedBlackboard;
       leaseRenewedAt = now;
+    }
+
+    /**
+     * Saves, retrying with a growing delay while the store is unavailable (e.g. a database
+     * failover). Gives up once the lease would expire before the next try: then another pod may
+     * take the run over, so the run stops like on a conflict and leaves its saved tasks running.
+     */
+    private long save(String state, String encodedBlackboard, RunStatus status)
+        throws InterruptedException {
+      Duration delay = FIRST_SAVE_RETRY;
+      Duration maxDelay = persistence.leaseDuration().dividedBy(6);
+      while (true) {
+        try {
+          return persistence.store().save(id(), version, persistence.owner(), state, encodedBlackboard,
+              status, persistence.leaseDuration(), Set.copyOf(unsavedEventIds));
+        } catch (RunConflictException e) {
+          throw e;
+        } catch (RuntimeException e) {
+          Instant leaseEnd = leaseRenewedAt.plus(persistence.leaseDuration());
+          if (!services.clock().instant().plus(delay).isBefore(leaseEnd)) {
+            throw new RunConflictException(
+                "run " + id() + ": store unavailable until the lease expired", e);
+          }
+          Thread.sleep(delay);
+          delay = min(delay.multipliedBy(2), maxDelay);
+        }
+      }
+    }
+
+    private void releaseQuietly() {
+      try {
+        persistence.store().release(id(), persistence.owner());
+      } catch (RuntimeException ignored) {
+        // the lease expires anyway; another pod takes the run over then
+      }
     }
 
     private void cancelQuietly(TaskId taskId) {
@@ -743,6 +786,8 @@ public final class JabetRuntime implements AutoCloseable {
         persist(status);
       } catch (RuntimeException ignored) {
         // already failing; the lease will expire
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
       }
     }
 

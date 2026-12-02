@@ -139,6 +139,21 @@ local run stops **without cancelling the tasks of its last saved state**: they b
 the pod, and the new owner polls them. Tasks that the failed tick submitted are cancelled, as the new
 owner doesn't know them. The local `result()` future completes exceptionally.
 
+### Store outages
+
+Any other exception from `RunStore.save` (e.g. the database is briefly unreachable during a
+failover) is treated as transient. The run keeps its state in memory and retries the save with a
+growing delay (50 ms, doubling, at most `leaseDuration / 6`), without cancelling anything. If the
+store comes back in time, the run goes on as if nothing happened. If the next try would come after
+the lease has expired, another pod may already own the run: the run then stops like on a conflict
+(`RunConflictException`), keeps the tasks of its saved state running and cancels only those of the
+unsaved tick. The next owner continues from the last saved state once the store is back.
+
+A failing `pendingEvents` read only delays the events to a later tick. Errors of the tree itself and
+of the codec (which won't go away by retrying) still fail the run: its tasks are cancelled, the
+error is recorded as the run's `Failure` (node id null) and the run is saved as `FAILED` if the
+store allows.
+
 ### Clocks
 
 Leases are measured by the store: the runtime only passes the lease *duration*, and the store
@@ -174,6 +189,7 @@ The resumed run continues from the **last saved state**:
 | Graceful shutdown (`runtime.close()`) | Each run saves, **releases** its lease and stops; tasks keep running. The release is announced (`jabet_run_released`), and other pods with automatic recovery take the run over right away; the recovery round is the fallback. | about a notification round trip; ≤ `leaseDuration / 2` (15 s) if it is lost |
 | Pod crash / network partition | The lease expires, then the next recovery round of another pod takes the run over. | ≤ `leaseDuration` + `leaseDuration / 2` (45 s) |
 | Owner stalls (long GC pause) but comes back | Another pod may take the run over. The stalled owner's next save fails with a conflict and it stops. | n/a |
+| Store unavailable longer than the lease | The owner retries its save until the lease would expire, then stops locally without cancelling the saved tasks; another pod takes over once the store is back. | ≤ `leaseDuration` + `leaseDuration / 2` after the store is back |
 
 A released lease is announced to all pods (`RunEventListener.leaseReleased`). Every pod with
 automatic recovery tries to acquire the run, and one wins. A crashed pod releases nothing, so its

@@ -19,6 +19,7 @@ import com.github.warmuuh.jabet.spi.StoredRun;
 import com.github.warmuuh.jabet.spi.TaskId;
 import com.github.warmuuh.jabet.spi.TaskRequest;
 import com.github.warmuuh.jabet.spi.TaskWorkResolver;
+import com.github.warmuuh.jabet.support.FlakyRunStore;
 import com.github.warmuuh.jabet.support.Fixtures.Investigation;
 import com.github.warmuuh.jabet.support.ManualTaskExecutor;
 import com.github.warmuuh.jabet.support.MutableClock;
@@ -185,6 +186,66 @@ class JabetRuntimePersistenceTest {
         .hasCauseInstanceOf(RunConflictException.class);
     assertThat(executor.cancelledTasks()).hasSize(1);
     assertThat(executor.pendingTasks()).isEmpty();
+  }
+
+  @Test
+  void retriesSaveWhileStoreIsBrieflyUnavailable() throws Exception {
+    // given: a run waiting for its task, whose next two saves fail
+    FlakyRunStore flaky = new FlakyRunStore(store);
+    JabetRuntime pod = flakyPod("pod-a", flaky, Duration.ofSeconds(30));
+    JabetRun<Investigation> run = pod.start(TREE, new Investigation("INC-1"));
+    await(() -> store.load(run.id()).orElseThrow().version() > 0); // saved with the task
+    flaky.failNextSaves(2);
+
+    // when
+    run.update(bb -> bb.getLog().add("note"));
+    await(() -> flaky.failedSaves() == 2);
+    executor.completeAll();
+
+    // then: the run goes on as if nothing happened
+    assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(executor.cancelledTasks()).isEmpty();
+    StoredRun finished = store.load(run.id()).orElseThrow();
+    assertThat(finished.status()).isEqualTo(RunStatus.SUCCEEDED);
+    assertThat(blackboard(finished).getLog()).containsExactly("loaded INC-1", "note", "hypothesis for INC-1");
+  }
+
+  @Test
+  void leavesRunToAnotherPodWhenStoreIsUnavailableUntilLeaseExpires() throws Exception {
+    // given: a run with a short lease waiting for its task, then the store goes down
+    FlakyRunStore flaky = new FlakyRunStore(store);
+    JabetRuntime podA = flakyPod("pod-a", flaky, Duration.ofMillis(600));
+    JabetRun<Investigation> run = podA.start(TREE, new Investigation("INC-1"));
+    await(() -> store.load(run.id()).orElseThrow().version() > 0); // saved with the task
+    flaky.down(true);
+
+    // when: pod A stops, the store comes back and pod B takes over
+    run.update(bb -> bb.getLog().add("note"));
+    assertThatThrownBy(() -> run.result().get(5, TimeUnit.SECONDS))
+        .hasCauseInstanceOf(RunConflictException.class);
+    flaky.down(false);
+    JabetRuntime podB = pod("pod-b");
+    await(() -> podB.recoverRuns() == 1); // pod A gave up shortly before its lease expired
+    executor.completeAll();
+
+    // then: the task pod A was waiting for was left running for pod B
+    assertThat(executor.cancelledTasks()).isEmpty();
+    await(() -> store.load(run.id()).orElseThrow().status() == RunStatus.SUCCEEDED);
+    assertThat(blackboard(store.load(run.id()).orElseThrow()).getLog())
+        .containsExactly("loaded INC-1", "hypothesis for INC-1"); // the unsaved note is lost
+  }
+
+  private JabetRuntime flakyPod(String name, FlakyRunStore flaky, Duration lease) {
+    JabetRuntime runtime = JabetRuntime.builder(services)
+        .persistence(flaky, codec)
+        .owner(name)
+        .idleInterval(Duration.ofMinutes(1))
+        .leaseDuration(lease)
+        .recoverAutomatically(false)
+        .build()
+        .register(TREE, tree, Investigation.class);
+    runtimes.add(runtime);
+    return runtime;
   }
 
   @Test
