@@ -7,7 +7,7 @@ import lombok.RequiredArgsConstructor;
 @RequiredArgsConstructor
 public abstract sealed class JabetAbstractNode<BB, MEM extends NodeMemory> implements JabetNode<BB, MEM>
     permits JabetAction, JabetCondition, JabetAsyncAction, JabetRequestReply, JabetAwaitEvent, JabetPollEvent, JabetSequence, JabetSelector,
-    JabetParallel, JabetReactiveSequence, JabetReactiveSelector, JabetChoose, JabetDecorator {
+    JabetParallel, JabetReactiveSequence, JabetReactiveSelector, JabetChoose, JabetOnFailure, JabetDecorator {
 
   @Getter
   private final NodeId nodeId;

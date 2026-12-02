@@ -2,6 +2,7 @@ package com.github.warmuuh.jabet.builder;
 
 import com.github.warmuuh.jabet.JabetServices;
 import com.github.warmuuh.jabet.core.Backoff;
+import com.github.warmuuh.jabet.core.Failure;
 import com.github.warmuuh.jabet.core.JabetAction;
 import com.github.warmuuh.jabet.core.JabetAsyncAction;
 import com.github.warmuuh.jabet.core.Choice;
@@ -16,6 +17,7 @@ import com.github.warmuuh.jabet.core.JabetForceFailure;
 import com.github.warmuuh.jabet.core.JabetForceSuccess;
 import com.github.warmuuh.jabet.core.JabetInverter;
 import com.github.warmuuh.jabet.core.JabetNode;
+import com.github.warmuuh.jabet.core.JabetOnFailure;
 import com.github.warmuuh.jabet.core.JabetOnce;
 import com.github.warmuuh.jabet.core.JabetParallel;
 import com.github.warmuuh.jabet.core.JabetPollEvent;
@@ -305,6 +307,20 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
     return decorator("retry", child, (id, node) -> new JabetRetry<>(id, policy, services.clock(), node));
   }
 
+  /**
+   * Runs {@code body}; if it fails, {@code bind} writes its {@link Failure} to the blackboard (null
+   * if it failed without an error) and {@code handler} runs, e.g. to tell a human why, roll back
+   * or choose another strategy by {@code failure.kind()}. The handler's result is the result: it
+   * recovers with {@code SUCCESS}; wrap it in {@code forceFailure} to only react.
+   */
+  public SELF onFailure(Consumer<SingleNodeBuilder<BB>> body, BiConsumer<BB, ? super Failure> bind,
+      Consumer<SingleNodeBuilder<BB>> handler) {
+    NodeId id = nextId();
+    JabetNode<BB, ?> bodyNode = SingleNodeBuilder.buildChild(id, "onFailure", services, body);
+    JabetNode<BB, ?> handlerNode = SingleNodeBuilder.buildAt(id.child(1), "onFailure handler", services, handler);
+    return add(new JabetOnFailure<>(id, bodyNode, bind, handlerNode));
+  }
+
   /** Runs the child {@code times} times in a row; fails as soon as the child fails. */
   public SELF repeat(int times, Consumer<SingleNodeBuilder<BB>> child) {
     return decorator("repeat", child, (id, node) -> new JabetRepeat<>(id, times, node));
@@ -458,6 +474,11 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
 
   public SELF retry(String label, RetryPolicy policy, Consumer<SingleNodeBuilder<BB>> child) {
     return labeled(label, retry(policy, child));
+  }
+
+  public SELF onFailure(String label, Consumer<SingleNodeBuilder<BB>> body,
+      BiConsumer<BB, ? super Failure> bind, Consumer<SingleNodeBuilder<BB>> handler) {
+    return labeled(label, onFailure(body, bind, handler));
   }
 
   public SELF repeat(String label, int times, Consumer<SingleNodeBuilder<BB>> child) {

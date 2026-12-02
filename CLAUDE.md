@@ -121,7 +121,8 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   `getMemory`/`setMemory`/`resetMemory` helpers), `TreeState`, `NodeMemory`, `TickResult`, and the
   node implementations: leaves `JabetAction`, `JabetCondition`, `JabetAsyncAction`, `JabetRequestReply`; composites
   `JabetSequence`, `JabetSelector`, `JabetParallel`, `JabetReactiveSequence`, `JabetReactiveSelector`,
-  `JabetChoose` (decision as a task, input `Choice`, result mapped to the index by `apply`); decorators (sealed base `JabetDecorator`) `JabetInverter`, `JabetForceSuccess`,
+  `JabetChoose` (decision as a task, input `Choice`, result mapped to the index by `apply`),
+  `JabetOnFailure` (body + handler, binds the body's `Failure` into the blackboard); decorators (sealed base `JabetDecorator`) `JabetInverter`, `JabetForceSuccess`,
   `JabetForceFailure`, `JabetOnce`, `JabetRetry`, `JabetRepeat`, `JabetRepeatWhile`, `JabetForEach`,
   `JabetTimeout`, `JabetCooldown`.
   `TreeState` carries the run's `RunId`, the tree name and a transient wake-up request for the tick
@@ -284,6 +285,9 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   `failureCount()` from before ticking the child (`failureSince(count)`). `FinishedRun.failure()`
   shows it for `FAILED` runs (decoded from the stored state on other pods); the runtime records a
   failure with a null node id when it fails a run itself. Plain `FAILURE` results record nothing.
+- **`onFailure`** is a core node (`JabetOnFailure`, two children: body `…/0`, handler `…/1`), not
+  composed from others, because a handler needs the `TreeState`'s failure, which leaves can't read.
+  The handler's result is the result (selector semantics); a recovering handler clears the failure.
 - **Failure kinds:** `ERROR`, `TRANSIENT` (a `TransientException` in the cause chain), `LOST`
   (`TaskStatus.Unknown`, which still fails the node; retrying resubmits) and `CANCELLED`.
   `TaskStatus.Failed(kind, type, message)` carries them across pods (Postgres columns

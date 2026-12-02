@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.github.warmuuh.jabet.core.JabetSequence.SequenceMemory;
+import com.github.warmuuh.jabet.core.Failure;
+import com.github.warmuuh.jabet.core.FailureKind;
 import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.core.TreeState;
@@ -38,6 +40,34 @@ class JacksonCodecTest extends AbstractCodecTest {
     assertThat(json).isEqualTo("{\"runId\":\"run-1\",\"treeName\":\"investigation\",\"memory\":"
         + "{\"root\":{\"@type\":\"com.github.warmuuh.jabet.core.JabetSequence$SequenceMemory\",\"index\":2}},"
         + "\"events\":[]}");
+  }
+
+  /** Blackboard of an {@code onFailure} handler. */
+  public static final class FailedInvestigation {
+    private Failure failure;
+
+    public Failure getFailure() {
+      return failure;
+    }
+
+    public void setFailure(Failure failure) {
+      this.failure = failure;
+    }
+  }
+
+  @Test
+  void roundTripsFailureBoundToBlackboard() {
+    // given
+    JacksonCodec codec = new JacksonCodec();
+    codec.checkBlackboardType(FailedInvestigation.class);
+    FailedInvestigation blackboard = new FailedInvestigation();
+    blackboard.setFailure(new Failure(new NodeId("root/1"), FailureKind.TRANSIENT, "com.example.RateLimited", "429"));
+
+    // when
+    FailedInvestigation decoded = codec.decodeBlackboard(codec.encodeBlackboard(blackboard), FailedInvestigation.class);
+
+    // then
+    assertThat(decoded.getFailure()).isEqualTo(blackboard.getFailure());
   }
 
   @Test
