@@ -44,6 +44,8 @@ source ~/.sdkman/bin/sdkman-init.sh && sdk use java 25-tem && mvn test
 `docs/event-handling.md` (signal → store → inbox → `awaitEvent`/`pollEvent`, exactly-once, HITL).
 `docs/runtime-and-distribution.md` (run loop, wake-ups, leases, takeover, task execution, NOTIFY channels).
 `docs/error-handling.md` (`Failure` recording and kinds, `retry` policies, `onFailure`, infrastructure faults).
+`docs/comparison.md` (jabet vs. LangGraph and Embabel, strengths, weaknesses, when to use jabet;
+update its gaps when the referenced issues are closed).
 Keep these in sync when changing the described mechanisms.
 
 ## Layout

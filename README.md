@@ -152,6 +152,9 @@ tree is evaluated from the root on every tick, and every node returns just
 - **Trees as data.** A tree can be rendered live, inspected, or put together at runtime (by an LLM,
   for example).
 
+See [docs/comparison.md](docs/comparison.md) for a comparison with LangGraph and Embabel, and for
+when jabet is (and isn't) the better choice.
+
 ## Design
 
 | Concept      | Description                                                                 |
