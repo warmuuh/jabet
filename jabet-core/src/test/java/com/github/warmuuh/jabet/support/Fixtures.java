@@ -17,6 +17,14 @@ public final class Fixtures {
   /** A generic value, e.g. a result wrapper whose payload type the codec only sees at runtime. */
   public record Tagged<T>(String tag, T value) implements Serializable {}
 
+  /** A property type that is an interface, e.g. where a run talks to humans. */
+  public interface Channel extends Serializable {}
+
+  public record ChatChannel(String id) implements Channel {}
+
+  /** A value with an interface-typed property and a list of them. */
+  public record Routed(String text, Channel channel, List<Channel> copies) implements Serializable {}
+
   /** A custom node memory, as users may write for their own stateful leaves. */
   public record CustomMemory(String cursor, int page) implements NodeMemory {}
 
@@ -25,6 +33,7 @@ public final class Fixtures {
     private String incidentId;
     private boolean abortRequested;
     private List<String> log = new ArrayList<>();
+    private Channel channel;
 
     public Investigation() {
     }
@@ -55,6 +64,14 @@ public final class Fixtures {
 
     public void setLog(List<String> log) {
       this.log = log;
+    }
+
+    public Channel getChannel() {
+      return channel;
+    }
+
+    public void setChannel(Channel channel) {
+      this.channel = channel;
     }
   }
 }

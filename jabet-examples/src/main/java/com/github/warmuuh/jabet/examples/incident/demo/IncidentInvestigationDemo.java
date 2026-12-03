@@ -57,12 +57,12 @@ public final class IncidentInvestigationDemo {
     try (InMemoryTaskExecutor executor = new InMemoryTaskExecutor()) {
       JabetServices services = JabetServices.defaults().withTaskExecutor(executor);
       JabetNode<Investigation, ?> tree = IncidentInvestigationAgent.tree(services, llm,
-          demoTools.tools(), humans);
+          demoTools.tools(), new LoggingHumanChannel(humans, log));
       System.out.println(JabetTrees.render(tree));
 
       try (JabetRuntime runtime = new JabetRuntime(services)) {
         runtime.register(IncidentInvestigationAgent.TREE_NAME, tree, Investigation.class);
-        Investigation investigation = new Investigation("INC-7");
+        Investigation investigation = new Investigation("INC-7", DemoTools.CONVERSATION);
         JabetRun<Investigation> run = runtime.start(IncidentInvestigationAgent.TREE_NAME, investigation);
 
         if (falseAlarm) {

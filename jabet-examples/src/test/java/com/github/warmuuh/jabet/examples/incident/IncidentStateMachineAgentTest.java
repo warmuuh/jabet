@@ -3,6 +3,7 @@ package com.github.warmuuh.jabet.examples.incident;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.github.warmuuh.jabet.JabetServices;
+import com.github.warmuuh.jabet.agentic.HumanNotification;
 import com.github.warmuuh.jabet.agentic.HumanRequest;
 import com.github.warmuuh.jabet.agentic.InMemoryHumanChannel;
 import com.github.warmuuh.jabet.core.TickResult;
@@ -14,6 +15,7 @@ import com.github.warmuuh.jabet.runtime.JabetRun;
 import com.github.warmuuh.jabet.runtime.JabetRuntime;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -37,7 +39,7 @@ class IncidentStateMachineAgentTest {
   void findsRootCauseAfterDisprovingFirstHypothesis() throws Exception {
     // given
     DemoTools demo = new DemoTools(false, line -> { });
-    PhasedInvestigation investigation = new PhasedInvestigation("INC-7");
+    PhasedInvestigation investigation = new PhasedInvestigation("INC-7", DemoTools.CONVERSATION);
     JabetRun<PhasedInvestigation> run = start(demo, investigation);
 
     // when
@@ -48,15 +50,15 @@ class IncidentStateMachineAgentTest {
     assertThat(investigation.getPhase()).isEqualTo(Phase.RESOLVED);
     assertThat(investigation.getDisproven())
         .containsExactly("checkout-db is overloaded (database metrics are normal)");
-    assertThat(demo.posts()).containsExactly(new ChatPost("#inc-7",
-        "Root cause: deploy abc123 introduced a NullPointerException in checkout (confirmed by alice)"));
+    assertThat(postedMessages()).containsExactly(
+        "Root cause: deploy abc123 introduced a NullPointerException in checkout (confirmed by alice)");
   }
 
   @Test
   void escalatesWhenHumanRejectsRootCause() throws Exception {
     // given
     DemoTools demo = new DemoTools(false, line -> { });
-    PhasedInvestigation investigation = new PhasedInvestigation("INC-7");
+    PhasedInvestigation investigation = new PhasedInvestigation("INC-7", DemoTools.CONVERSATION);
     JabetRun<PhasedInvestigation> run = start(demo, investigation);
 
     // when
@@ -65,16 +67,16 @@ class IncidentStateMachineAgentTest {
     // then
     assertThat(run.result().get(10, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
     assertThat(investigation.getPhase()).isEqualTo(Phase.ESCALATED);
-    assertThat(demo.posts()).containsExactly(new ChatPost("#inc-7",
+    assertThat(postedMessages()).containsExactly(
         "No confirmed root cause, paging the on-call engineer. Disproven: "
-            + "checkout-db is overloaded (database metrics are normal)"));
+            + "checkout-db is overloaded (database metrics are normal)");
   }
 
   @Test
   void stopsOnFalseAlarmAndCancelsRunningQueries() throws Exception {
     // given
     DemoTools demo = new DemoTools(true, line -> { });
-    PhasedInvestigation investigation = new PhasedInvestigation("INC-7");
+    PhasedInvestigation investigation = new PhasedInvestigation("INC-7", DemoTools.CONVERSATION);
     JabetRun<PhasedInvestigation> run = start(demo, investigation);
     assertThat(demo.slowQueryStarted().await(10, TimeUnit.SECONDS)).isTrue();
 
@@ -86,8 +88,8 @@ class IncidentStateMachineAgentTest {
     assertThat(investigation.getPhase()).isEqualTo(Phase.STOPPED);
     assertThat(investigation.isAborted()).isTrue();
     assertThat(demo.slowQueryInterrupted().await(10, TimeUnit.SECONDS)).isTrue();
-    assertThat(demo.posts()).containsExactly(
-        new ChatPost("#inc-7", "Stopping the investigation: false alarm."));
+    assertThat(postedMessages()).containsExactly(
+        "Stopping the investigation: false alarm.");
     assertThat(humans.requests()).isEmpty();
   }
 
@@ -125,5 +127,12 @@ class IncidentStateMachineAgentTest {
       Thread.sleep(5);
     }
     return humans.requests().getFirst();
+  }
+
+  /** What the agent posted to its conversation (all of it went to the incident's channel). */
+  private List<String> postedMessages() {
+    assertThat(humans.notifications()).allSatisfy(notification ->
+        assertThat(notification.conversation()).isEqualTo(DemoTools.CONVERSATION));
+    return humans.notifications().stream().map(HumanNotification::message).toList();
   }
 }

@@ -1,5 +1,7 @@
 package com.github.warmuuh.jabet.examples.incident;
 
+import com.github.warmuuh.jabet.agentic.HumanConversation;
+
 /**
  * Blackboard of {@link IncidentStateMachineAgent}: an investigation plus the phase the state
  * machine is in.
@@ -17,8 +19,8 @@ public class PhasedInvestigation extends Investigation {
   public PhasedInvestigation() {
   }
 
-  public PhasedInvestigation(String incidentId) {
-    super(incidentId);
+  public PhasedInvestigation(String incidentId, HumanConversation humanConversation) {
+    super(incidentId, humanConversation);
   }
 
   public Phase getPhase() {

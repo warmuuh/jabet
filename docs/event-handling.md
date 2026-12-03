@@ -157,8 +157,10 @@ request as a task and waits for the reply to exactly that request:
 
 ```java
 requestReply(name,                                       // label: the question's name
-    question,                                            // input: question text from the blackboard
+    bb -> new Question(question.apply(bb),               // input: question text and the
+        bb.getHumanConversation()),                      //   blackboard's conversation
     request -> send(channel, name, kind, request),       // task: HumanChannel.send(HumanRequest)
+    (bb, conversation) -> bb.setHumanConversation(...),  // sent: the conversation the channel returned
     HumanResponse.class, HumanResponse::requestId,       // reply type and its correlation id
     onResponse)
   .kind("human-approval")
@@ -176,12 +178,12 @@ sequenceDiagram
   participant B as Pod B<br />(webhook handler)
   participant S as RunStore
 
-  T->>T: tick: requestReply computes question text<br />and a new request id
-  T->>X: submit TaskRequest(runId, tree, nodeId, CorrelatedRequest(id, text))
+  T->>T: tick: requestReply computes question text, conversation<br />and a new request id
+  T->>X: submit TaskRequest(runId, tree, nodeId, CorrelatedRequest(id, Question))
   T->>S: save state (task, request id), RUNNING
-  X->>C: send(HumanRequest(runId, id, name, APPROVAL, text))<br />runId from TaskContext
+  X->>C: send(HumanRequest(runId, id, name, APPROVAL, text, conversation))<br />runId from TaskContext
   X-->>T: completion listener → wakeUp
-  T->>T: tick: task done, waiting for the reply → RUNNING
+  T->>T: tick: task done, conversation written back,<br />waiting for the reply → RUNNING
   T->>S: save, sleep (renew lease every lease/3)
   C->>H: "Roll back deploy 42?"
   H->>C: clicks Approve
@@ -195,14 +197,17 @@ sequenceDiagram
 
 Step by step:
 
-1. **Asking.** On the first tick, `requestReply` builds the question text from the blackboard
-   (ticking thread), creates a request id (`<nodeId>#<uuid>`) and submits a task with both
+1. **Asking.** On the first tick, `requestReply` reads the question text and the
+   `HumanConversation` from the blackboard (ticking thread), creates a request id (`<nodeId>#<uuid>`) and submits a task with both
    (`CorrelatedRequest`). The id is in the node's memory and the task input, so the task can run on
    any pod, and running it twice sends the same id.
 2. **Sending.** The task's work calls `HumanChannel.send` with a `HumanRequest` that contains the
-   run id. The work has no blackboard; it reads the run id from `TaskContext.current()`, which the
-   executor binds with `TaskContext.callWithin` (a `ScopedValue`). Tasks run at least once, so
-   channels must tolerate duplicate requests.
+   run id and the conversation (e.g. a Slack thread; `HumanChannels` routes by its type). The work
+   has no blackboard; it reads the run id from `TaskContext.current()`, which the executor binds
+   with `TaskContext.callWithin` (a `ScopedValue`). Tasks run at least once, so channels must
+   tolerate duplicate requests. The channel returns the conversation to use from now on; once the
+   task succeeded, the ticking thread writes it back to the blackboard (`sent` of `requestReply`),
+   e.g. the thread that the first question opened.
 3. **Not asking twice.** While the node is active, its memory holds the request id, so later ticks,
    including reactive re-ticks from the guard above, don't send again. The memory is part of
    `TreeState`, so a restarted or moved run doesn't ask again either.

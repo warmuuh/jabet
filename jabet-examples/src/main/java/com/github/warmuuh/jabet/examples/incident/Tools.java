@@ -34,7 +34,5 @@ public record Tools(Grafana grafana, Honeycomb honeycomb, Kibana kibana, GitHub 
 
   public interface IncidentChat {
     List<ChatMessage> history(String channelId) throws IOException;
-
-    void post(ChatPost post) throws IOException;
   }
 }

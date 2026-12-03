@@ -5,6 +5,7 @@ import com.github.warmuuh.jabet.agentic.InMemoryHumanChannel;
 import com.github.warmuuh.jabet.core.TickResult;
 import com.github.warmuuh.jabet.examples.incident.IncidentInvestigationAgent;
 import com.github.warmuuh.jabet.examples.incident.Investigation;
+import com.github.warmuuh.jabet.examples.incident.demo.DemoTools;
 import com.github.warmuuh.jabet.jackson.JacksonCodec;
 import com.github.warmuuh.jabet.runtime.JabetRun;
 import com.github.warmuuh.jabet.spi.JabetCodec;
@@ -48,7 +49,7 @@ public final class MultiPodDemo {
          IncidentPod podB = new IncidentPod("pod-b", database.dataSource(), codec, humans, log)) {
 
       JabetRun<Investigation> run = podA.runtime()
-          .start(IncidentInvestigationAgent.TREE_NAME, new Investigation("INC-7"));
+          .start(IncidentInvestigationAgent.TREE_NAME, new Investigation("INC-7", DemoTools.CONVERSATION));
       log.accept("pod-a started run " + run.id().id());
 
       HumanRequest confirmation = awaitConfirmation(humans);

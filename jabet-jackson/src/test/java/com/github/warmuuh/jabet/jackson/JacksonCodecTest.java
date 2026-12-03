@@ -13,6 +13,7 @@ import com.github.warmuuh.jabet.core.TreeState;
 import com.github.warmuuh.jabet.exception.JabetException;
 import com.github.warmuuh.jabet.spi.JabetCodec;
 import com.github.warmuuh.jabet.support.AbstractCodecTest;
+import com.github.warmuuh.jabet.support.Fixtures.ChatChannel;
 import com.github.warmuuh.jabet.support.Fixtures.Hypothesis;
 import com.github.warmuuh.jabet.support.Fixtures.Investigation;
 import java.util.ArrayList;
@@ -41,6 +42,21 @@ class JacksonCodecTest extends AbstractCodecTest {
     assertThat(json).isEqualTo("{\"runId\":\"run-1\",\"treeName\":\"investigation\",\"treeVersion\":1,\"treeFingerprint\":\"0123456789abcdef\",\"memory\":"
         + "{\"root\":{\"@type\":\"com.github.warmuuh.jabet.core.JabetSequence$SequenceMemory\",\"index\":2}},"
         + "\"events\":[]}");
+  }
+
+  @Test
+  void writesClassNameOnlyForInterfaceTypedPropertiesNotForCollections() {
+    // given
+    Investigation investigation = new Investigation("INC-1");
+    investigation.setLog(List.of("hypothesis"));
+    investigation.setChannel(new ChatChannel("#incidents"));
+
+    // when
+    String json = new JacksonCodec().encodeBlackboard(investigation);
+
+    // then
+    assertThat(json).contains("\"log\":[\"hypothesis\"]")
+        .contains("\"channel\":{\"@type\":\"" + ChatChannel.class.getName() + "\",\"id\":\"#incidents\"}");
   }
 
   @Test

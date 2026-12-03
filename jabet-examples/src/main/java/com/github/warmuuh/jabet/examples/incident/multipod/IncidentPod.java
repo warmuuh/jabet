@@ -6,6 +6,7 @@ import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.examples.incident.IncidentInvestigationAgent;
 import com.github.warmuuh.jabet.examples.incident.Investigation;
 import com.github.warmuuh.jabet.examples.incident.demo.DemoTools;
+import com.github.warmuuh.jabet.examples.incident.demo.LoggingHumanChannel;
 import com.github.warmuuh.jabet.examples.incident.demo.ScriptedIncidentLlm;
 import com.github.warmuuh.jabet.postgres.PostgresRunStore;
 import com.github.warmuuh.jabet.postgres.PostgresTaskExecutor;
@@ -53,7 +54,8 @@ public final class IncidentPod implements AutoCloseable {
         .leaseDuration(LEASE_DURATION)
         .build()
         .register(IncidentInvestigationAgent.TREE_NAME, IncidentInvestigationAgent.tree(services,
-            new ScriptedIncidentLlm(podLog), tools.tools(), humans), Investigation.class);
+            new ScriptedIncidentLlm(podLog), tools.tools(),
+            new LoggingHumanChannel(humans, podLog)), Investigation.class);
   }
 
   public String name() {

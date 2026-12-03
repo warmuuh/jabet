@@ -3,12 +3,13 @@ package com.github.warmuuh.jabet.examples.incident.multipod;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.github.warmuuh.jabet.agentic.HumanNotification;
 import com.github.warmuuh.jabet.agentic.HumanRequest;
 import com.github.warmuuh.jabet.agentic.InMemoryHumanChannel;
 import com.github.warmuuh.jabet.core.TickResult;
-import com.github.warmuuh.jabet.examples.incident.ChatPost;
 import com.github.warmuuh.jabet.examples.incident.IncidentInvestigationAgent;
 import com.github.warmuuh.jabet.examples.incident.Investigation;
+import com.github.warmuuh.jabet.examples.incident.demo.DemoTools;
 import com.github.warmuuh.jabet.jackson.JacksonCodec;
 import com.github.warmuuh.jabet.runtime.JabetRun;
 import com.github.warmuuh.jabet.spi.JabetCodec;
@@ -46,7 +47,7 @@ class MultiPodIncidentTest {
   void anotherPodFinishesRunAfterRollingDeployment() throws Exception {
     // given: pod A started the run, which now waits for the human
     JabetRun<Investigation> runOnA = podA.runtime()
-        .start(IncidentInvestigationAgent.TREE_NAME, new Investigation("INC-7"));
+        .start(IncidentInvestigationAgent.TREE_NAME, new Investigation("INC-7", DemoTools.CONVERSATION));
     HumanRequest confirmation = awaitConfirmationRequest();
 
     // when: pod A shuts down, pod B takes over and receives the answer
@@ -68,11 +69,11 @@ class MultiPodIncidentTest {
         .isEqualTo("deploy abc123 introduced a NullPointerException in checkout");
     assertThat(investigation.getConfirmedBy()).isEqualTo("alice");
     assertThat(investigation.getChat()).isNotEmpty(); // chat history survived the codec
-    // the question was asked once, and only pod B was left to post the result
+    assertThat(investigation.getHumanConversation()).isEqualTo(DemoTools.CONVERSATION); // survived the codec
+    // the question was asked once, and the result posted once (by pod B, the only one left)
     assertThat(humans.requests()).hasSize(1);
-    assertThat(podA.tools().posts()).isEmpty();
-    assertThat(podB.tools().posts()).containsExactly(new ChatPost("#inc-7",
-        "Root cause: deploy abc123 introduced a NullPointerException in checkout (confirmed by alice)"));
+    assertThat(humans.notifications()).extracting(HumanNotification::message).containsExactly(
+        "Root cause: deploy abc123 introduced a NullPointerException in checkout (confirmed by alice)");
   }
 
   private HumanRequest awaitConfirmationRequest() throws InterruptedException {

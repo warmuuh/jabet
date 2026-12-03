@@ -15,15 +15,49 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 class HumanTest {
 
-  static final class Incident {
+  static final class Incident implements HumanConversing {
     final List<String> log = new ArrayList<>();
     String fix = "roll back deploy 42";
+    HumanConversation conversation = new InMemoryConversation("incident-42");
+
+    @Override
+    public HumanConversation getHumanConversation() {
+      return conversation;
+    }
+
+    @Override
+    public void setHumanConversation(HumanConversation conversation) {
+      this.conversation = conversation;
+    }
+  }
+
+  /** Opens a thread with the first message and keeps posting into it. */
+  record ChatThread(String channel, String ts) implements HumanConversation {}
+
+  static final class ThreadingChannel implements TypedHumanChannel<ChatThread> {
+    final List<ChatThread> postedTo = new CopyOnWriteArrayList<>();
+
+    @Override
+    public ChatThread send(HumanRequest request, ChatThread conversation) {
+      return post(conversation);
+    }
+
+    @Override
+    public ChatThread notify(HumanNotification notification, ChatThread conversation) {
+      return post(conversation);
+    }
+
+    private ChatThread post(ChatThread conversation) {
+      postedTo.add(conversation);
+      return conversation.ts() == null ? new ChatThread(conversation.channel(), "ts-1") : conversation;
+    }
   }
 
   private final InMemoryTaskExecutor executor = new InMemoryTaskExecutor();
@@ -51,7 +85,7 @@ class HumanTest {
 
     // then
     assertThat(request).isEqualTo(new HumanRequest(run.id(), request.requestId(), "apply-fix",
-        Kind.APPROVAL, "Apply fix: roll back deploy 42?"));
+        Kind.APPROVAL, "Apply fix: roll back deploy 42?", new InMemoryConversation("incident-42")));
     assertThat(request.requestId()).isNotBlank();
     assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
     assertThat(incident.log).containsExactly("decided by alice");
@@ -148,6 +182,59 @@ class HumanTest {
   }
 
   @Test
+  void notifySendsMessageToConversation() throws Exception {
+    // given
+    JabetRun<Incident> run = start(Jabet.tree(services, root -> root
+        .subtree(Human.notify(channel, "fix-applied", bb -> "Applied: " + bb.fix))));
+
+    // when
+    TickResult result = run.result().get(5, TimeUnit.SECONDS);
+
+    // then
+    assertThat(result).isEqualTo(TickResult.SUCCESS);
+    assertThat(channel.notifications()).containsExactly(new HumanNotification(run.id(), "fix-applied",
+        "Applied: roll back deploy 42", new InMemoryConversation("incident-42")));
+  }
+
+  @Test
+  void continuesInConversationTheChannelMovedOn() throws Exception {
+    // given: the first message opens a thread, the question goes into it
+    ThreadingChannel threads = new ThreadingChannel();
+    HumanChannel routed = HumanChannels.routing().on(ChatThread.class, threads).build();
+    incident.conversation = new ChatThread("#incidents", null);
+    JabetRun<Incident> run = start(Jabet.tree(services, root -> root
+        .sequence(steps -> steps
+            .subtree(Human.notify(routed, "investigating", bb -> "Looking into it"))
+            .subtree(Human.notify(routed, "fix-applied", bb -> "Applied: " + bb.fix)))));
+
+    // when
+    TickResult result = run.result().get(5, TimeUnit.SECONDS);
+
+    // then
+    assertThat(result).isEqualTo(TickResult.SUCCESS);
+    assertThat(threads.postedTo).containsExactly(new ChatThread("#incidents", null),
+        new ChatThread("#incidents", "ts-1"));
+    assertThat(incident.conversation).isEqualTo(new ChatThread("#incidents", "ts-1"));
+  }
+
+  @Test
+  void failsWithoutConversation() throws Exception {
+    // given
+    incident.conversation = null;
+    JabetRun<Incident> run = start(Jabet.tree(services, root -> root
+        .subtree(Human.approval(channel, "apply-fix", bb -> "Apply?", (bb, response) -> { }))));
+
+    // when
+    TickResult result = run.result().get(5, TimeUnit.SECONDS);
+
+    // then
+    assertThat(result).isEqualTo(TickResult.FAILURE);
+    assertThat(run.awaitResult().get(5, TimeUnit.SECONDS).failure())
+        .hasValueSatisfying(failure -> assertThat(failure.message()).contains("no human conversation"));
+    assertThat(channel.requests()).isEmpty();
+  }
+
+  @Test
   void describesFragmentNode() {
     // when
     JabetNode<Incident, ?> tree = Jabet.tree(services, root -> root
@@ -155,6 +242,16 @@ class HumanTest {
 
     // then
     assertThat(tree.getMetadata()).isEqualTo(new NodeMetadata("human-approval", "apply-fix"));
+  }
+
+  @Test
+  void describesNotificationNode() {
+    // when
+    JabetNode<Incident, ?> tree = Jabet.tree(services, root -> root
+        .subtree(Human.notify(channel, "fix-applied", bb -> "Applied")));
+
+    // then
+    assertThat(tree.getMetadata()).isEqualTo(new NodeMetadata("human-notification", "fix-applied"));
   }
 
   @Test

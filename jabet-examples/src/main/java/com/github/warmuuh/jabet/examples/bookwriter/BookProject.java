@@ -1,5 +1,7 @@
 package com.github.warmuuh.jabet.examples.bookwriter;
 
+import com.github.warmuuh.jabet.agentic.HumanConversation;
+import com.github.warmuuh.jabet.agentic.HumanConversing;
 import com.github.warmuuh.jabet.agentic.LlmUsage;
 import com.github.warmuuh.jabet.agentic.LlmUsageTracking;
 import java.util.ArrayList;
@@ -12,7 +14,7 @@ import java.util.stream.IntStream;
  * codec can fill them. Research and chapters are indexed like the outline's chapters;
  * {@code currentChapter} is the index of the chapter being researched and written.
  */
-public class BookProject implements LlmUsageTracking {
+public class BookProject implements LlmUsageTracking, HumanConversing {
 
   private String requestText;
   private BookRequest request;
@@ -23,12 +25,28 @@ public class BookProject implements LlmUsageTracking {
   private int currentChapter;
   private String publishedTo;
   private LlmUsage llmUsage = LlmUsage.NONE;
+  private HumanConversation humanConversation;
 
   public BookProject() {
   }
 
   public BookProject(BookRequest request) {
     this.request = request;
+  }
+
+  /** Without a request: the agent asks for it in {@code humanConversation}. */
+  public BookProject(HumanConversation humanConversation) {
+    this.humanConversation = humanConversation;
+  }
+
+  @Override
+  public HumanConversation getHumanConversation() {
+    return humanConversation;
+  }
+
+  @Override
+  public void setHumanConversation(HumanConversation humanConversation) {
+    this.humanConversation = humanConversation;
   }
 
   public boolean hasRequest() {

@@ -1,5 +1,7 @@
 package com.github.warmuuh.jabet.examples.incident;
 
+import com.github.warmuuh.jabet.agentic.HumanConversation;
+import com.github.warmuuh.jabet.agentic.HumanConversing;
 import com.github.warmuuh.jabet.agentic.HumanResponse;
 import com.github.warmuuh.jabet.agentic.LlmUsage;
 import com.github.warmuuh.jabet.agentic.LlmUsageTracking;
@@ -10,9 +12,10 @@ import java.util.List;
 /**
  * Blackboard of one incident investigation. Only the run's thread touches it. With persistence it
  * is stored as JSON, so fields are not final: Jackson fills them on decoding (it silently skips final
- * fields without setter).
+ * fields without setter). The {@link HumanConversation} is where the agent asks and posts; whoever
+ * starts the run chooses it (e.g. the incident's Slack channel), the tree doesn't know the transport.
  */
-public class Investigation implements LlmUsageTracking {
+public class Investigation implements LlmUsageTracking, HumanConversing {
 
   private String incidentId;
   private Incident incident;
@@ -24,6 +27,7 @@ public class Investigation implements LlmUsageTracking {
   private String confirmedBy;
   private boolean aborted;
   private LlmUsage llmUsage = LlmUsage.NONE;
+  private HumanConversation humanConversation;
 
   @Override
   public LlmUsage getLlmUsage() {
@@ -38,8 +42,19 @@ public class Investigation implements LlmUsageTracking {
   public Investigation() {
   }
 
-  public Investigation(String incidentId) {
+  public Investigation(String incidentId, HumanConversation humanConversation) {
     this.incidentId = incidentId;
+    this.humanConversation = humanConversation;
+  }
+
+  @Override
+  public HumanConversation getHumanConversation() {
+    return humanConversation;
+  }
+
+  @Override
+  public void setHumanConversation(HumanConversation humanConversation) {
+    this.humanConversation = humanConversation;
   }
 
   public String getIncidentId() {

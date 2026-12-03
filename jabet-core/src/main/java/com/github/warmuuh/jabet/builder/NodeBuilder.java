@@ -148,8 +148,19 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
   public <I, E> SELF requestReply(Function<BB, I> input, Work<CorrelatedRequest<I>, ?> send,
       Class<E> replyType, Function<? super E, String> correlationOf,
       BiFunction<BB, ? super E, TickResult> apply) {
-    return add(new JabetRequestReply<>(nextId(), services.taskExecutor(), input, send, replyType,
-        correlationOf, apply));
+    return requestReply(input, send, (blackboard, result) -> { }, replyType, correlationOf, apply);
+  }
+
+  /**
+   * Like {@link #requestReply(Function, Work, Class, Function, BiFunction)}, but {@code sent}
+   * applies the result of {@code send} to the blackboard once the request was sent (e.g. the id of
+   * the message that asked the question), before the reply is awaited.
+   */
+  public <I, S, E> SELF requestReply(Function<BB, I> input, Work<CorrelatedRequest<I>, S> send,
+      BiConsumer<BB, ? super S> sent, Class<E> replyType, Function<? super E, String> correlationOf,
+      BiFunction<BB, ? super E, TickResult> apply) {
+    return add(new JabetRequestReply<>(nextId(), services.taskExecutor(), input, send, sent,
+        replyType, correlationOf, apply));
   }
 
   /**
@@ -396,6 +407,12 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
       Work<CorrelatedRequest<I>, ?> send, Class<E> replyType,
       Function<? super E, String> correlationOf, BiFunction<BB, ? super E, TickResult> apply) {
     return labeled(label, requestReply(input, send, replyType, correlationOf, apply));
+  }
+
+  public <I, S, E> SELF requestReply(String label, Function<BB, I> input,
+      Work<CorrelatedRequest<I>, S> send, BiConsumer<BB, ? super S> sent, Class<E> replyType,
+      Function<? super E, String> correlationOf, BiFunction<BB, ? super E, TickResult> apply) {
+    return labeled(label, requestReply(input, send, sent, replyType, correlationOf, apply));
   }
 
   public <E> SELF awaitEvent(String label, Class<E> type, BiConsumer<BB, ? super E> apply) {

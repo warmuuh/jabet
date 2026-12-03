@@ -10,8 +10,10 @@ import com.github.warmuuh.jabet.core.RunId;
  *     {@link HumanResponse#approve} etc.). Asking the same question again (e.g. in the next
  *     {@code retry} attempt) creates a new id, so a late answer to the old one is ignored.
  * @param name the question's name in the tree, e.g. for display or logs
+ * @param conversation where to ask, from the blackboard's {@link HumanConversing}
  */
-public record HumanRequest(RunId runId, String requestId, String name, Kind kind, String question) {
+public record HumanRequest(RunId runId, String requestId, String name, Kind kind, String question,
+                           HumanConversation conversation) {
 
   public enum Kind {
     /** Yes or no; see {@link HumanResponse#approved()}. */

@@ -3,6 +3,9 @@ package com.github.warmuuh.jabet.spring;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.github.warmuuh.jabet.agentic.HumanChannel;
+import com.github.warmuuh.jabet.agentic.HumanConversation;
+import com.github.warmuuh.jabet.agentic.HumanNotification;
+import com.github.warmuuh.jabet.agentic.HumanRequest;
 import com.github.warmuuh.jabet.agentic.InMemoryHumanChannel;
 import com.github.warmuuh.jabet.agentic.LlmClient;
 import com.github.warmuuh.jabet.agentic.LlmPrompt;
@@ -106,7 +109,17 @@ class JabetAgenticAutoConfigurationTest {
   @Test
   void backsOffIfApplicationDefinesHumanChannel() {
     // given
-    HumanChannel slack = request -> { };
+    HumanChannel slack = new HumanChannel() {
+      @Override
+      public HumanConversation send(HumanRequest request) {
+        return request.conversation();
+      }
+
+      @Override
+      public HumanConversation notify(HumanNotification notification) {
+        return notification.conversation();
+      }
+    };
 
     runner.withBean(HumanChannel.class, () -> slack)
         .run(context -> assertThat(context.getBean(HumanChannel.class)).isSameAs(slack));

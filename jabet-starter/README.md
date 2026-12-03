@@ -179,15 +179,18 @@ Lease and recovery only apply with persistence. Durations take Spring Boot's for
 | `HumanChannel` | `InMemoryHumanChannel` | send questions to Slack, a web UI, ... |
 | `jabetHealthIndicator` | `JabetHealthIndicator` (with `spring-boot-health`, e.g. through actuator): `DOWN` if the runtime is closed or the store is unreachable; active and stuck runs, trees as details | switch it off with `management.health.jabet.enabled=false` |
 
-The `InMemoryHumanChannel` only collects the questions, nobody is notified. It lets the
-application start and is useful in tests (inject it and answer with
-`channel.approve(runtime, request, "alice")`). For real use, define your own channel; its
-integration answers with `runtime.signal(request.runId(), HumanResponse.approve(request, user))`:
+The `InMemoryHumanChannel` only collects the questions and notifications, nobody is notified. It
+lets the application start and is useful in tests (inject it and answer with
+`channel.approve(runtime, request, "alice")`). For real use, define your own channel; it gets the
+run's `HumanConversation` with every request, and its integration answers with
+`runtime.signal(request.runId(), HumanResponse.approve(request, user))`:
 
 ```java
 @Bean
-HumanChannel slackChannel(SlackClient slack) {
-  return request -> slack.askWithButtons(request.question(), request.requestId());
+HumanChannel humanChannel(SlackClient slack) {
+  return HumanChannels.routing()
+      .on(SlackConversation.class, new SlackHumanChannel(slack)) // your TypedHumanChannel
+      .build();
 }
 ```
 
