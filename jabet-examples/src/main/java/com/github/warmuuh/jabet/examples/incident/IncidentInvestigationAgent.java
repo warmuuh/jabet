@@ -81,14 +81,14 @@ public final class IncidentInvestigationAgent {
   }
 
   /** One evidence source: optional (the investigation goes on without it) and time-boxed. */
-  private static Fragment<Investigation> evidence(Work<Hypothesis, Evidence> query) {
+  static <BB extends Investigation> Fragment<BB> evidence(Work<Hypothesis, Evidence> query) {
     return source -> source
         .forceSuccess(optional -> optional
             .timeout(TOOL_TIMEOUT, bounded -> bounded
                 .asyncAction(Investigation::getHypothesis, query, Investigation::addEvidence)));
   }
 
-  private static Fragment<Investigation> post(Tools tools, Function<Investigation, String> text) {
+  static <BB extends Investigation> Fragment<BB> post(Tools tools, Function<? super BB, String> text) {
     return message -> message.asyncAction(bb -> new ChatPost(bb.channelId(), text.apply(bb)),
         post -> {
           tools.chat().post(post);

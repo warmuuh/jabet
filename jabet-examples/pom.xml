@@ -26,6 +26,10 @@
             <groupId>com.github.warmuuh</groupId>
             <artifactId>jabet-agentic</artifactId>
         </dependency>
+        <dependency>
+            <groupId>com.github.warmuuh</groupId>
+            <artifactId>jabet-fsm</artifactId>
+        </dependency>
         <!-- multi-pod example: pods share a Postgres database, started with Testcontainers -->
         <dependency>
             <groupId>com.github.warmuuh</groupId>

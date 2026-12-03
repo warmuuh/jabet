@@ -136,6 +136,9 @@ are nodes (`retry`, `selector`, `timeout`, `parallel`) that wrap any subtree, th
 wraps a statement. Nodes don't know their neighbours, so a subtree is reusable anywhere (a
 `Fragment<BB>`). There is no planner: jabet doesn't find new paths to a goal by itself. An LLM can
 pick a branch (`llm.selector`, `choose`), and LLM-generated subtrees are an open idea (#4).
+For processes that are naturally phases with transitions, `jabet-fsm` declares a state machine
+as data (checked when the tree is built, renderable as Mermaid) and compiles it into a fragment,
+so LangGraph-style edges and behavior tree nodes can be mixed in one agent.
 
 ### State
 
