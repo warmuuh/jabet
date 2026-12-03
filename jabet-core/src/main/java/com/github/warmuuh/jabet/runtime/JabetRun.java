@@ -20,6 +20,15 @@ public interface JabetRun<BB> {
   CompletableFuture<TickResult> result();
 
   /**
+   * Waits for the run to finish, like {@link JabetRuntime#awaitResult(RunId)}: with persistence also
+   * if the run moves to another pod and finishes there.
+   *
+   * @return completes with the outcome; fails if the library detects a misuse while ticking or the
+   *     runtime closes first
+   */
+  CompletableFuture<FinishedRun<BB>> awaitResult();
+
+  /**
    * Applies {@code change} to the blackboard on the run's thread before the next tick, e.g. for a
    * new Slack message or a human's answer. The returned future completes once the change is applied.
    */

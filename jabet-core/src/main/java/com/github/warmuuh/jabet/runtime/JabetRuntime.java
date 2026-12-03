@@ -76,17 +76,22 @@ public final class JabetRuntime implements AutoCloseable {
   private record Registration<BB>(TreeRef ref, JabetNode<BB, ?> tree, Class<BB> blackboardType,
                                   Map<NodeId, JabetNode<BB, ?>> nodes) {}
 
-  private record Persistence(RunStore store, JabetCodec codec, String owner, Duration leaseDuration,
-                             Duration retention) {}
+  private record Persistence(RunStore store, JabetCodec codec, String owner, Duration leaseDuration) {}
+
+  /** Without persistence: outcome of a run that finished in this runtime. */
+  private record LocalOutcome(CompletableFuture<FinishedRun<?>> outcome, Instant finishedAt) {}
 
   private final JabetServices services;
   private final Duration idleInterval;
   private final Duration eventExpiry;
   private final Persistence persistence;
+  private final Duration retention;
   /** Registered trees by name and version. */
   private final ConcurrentMap<String, ConcurrentNavigableMap<Integer, Registration<?>>> registry =
       new ConcurrentHashMap<>();
   private final ConcurrentMap<RunId, Run<?>> runs = new ConcurrentHashMap<>();
+  /** Without persistence: finished runs, so that {@link #awaitResult} still finds them. */
+  private final ConcurrentMap<RunId, LocalOutcome> finishedRuns = new ConcurrentHashMap<>();
   private final TaskCompletionListener completionListener = (runId, taskId) -> {
     Run<?> run = runs.get(runId);
     if (run != null) {
@@ -148,8 +153,8 @@ public final class JabetRuntime implements AutoCloseable {
     this.idleInterval = builder.idleInterval;
     this.eventExpiry = builder.eventExpiry;
     this.persistence = builder.store == null ? null
-        : new Persistence(builder.store, builder.codec, builder.owner, builder.leaseDuration,
-            builder.retention);
+        : new Persistence(builder.store, builder.codec, builder.owner, builder.leaseDuration);
+    this.retention = builder.retention;
     services.taskExecutor().addCompletionListener(completionListener);
     services.taskExecutor().attach(workResolver);
     if (persistence != null) {
@@ -252,26 +257,26 @@ public final class JabetRuntime implements AutoCloseable {
    * Waits for a run to finish, on any pod: with persistence, the run's status is read from the store
    * when the owner saves it as finished (the store notifies all pods; an idle-interval poll is the
    * fallback), and the blackboard is decoded with the registered tree's type. Without persistence,
-   * only runs of this runtime are known.
+   * only runs of this runtime are known: active ones and those that finished less than the
+   * {@link Builder#retention retention} ago (all, if no retention is set, until the runtime closes).
    *
    * @return completes with the outcome; fails if the run is unknown, its tree isn't registered here,
    *     or the runtime closes first
+   * @see JabetRun#awaitResult()
    */
   @SuppressWarnings("unchecked")
   public <BB> CompletableFuture<FinishedRun<BB>> awaitResult(RunId runId) {
     if (persistence == null) {
       Run<BB> run = (Run<BB>) runs.get(runId);
-      if (run == null) {
-        return CompletableFuture.failedFuture(new JabetException("run " + runId + " is not active here"));
+      if (run != null) {
+        return run.outcome;
       }
-      return run.result().handle((result, error) -> {
-        if (error != null && !(error instanceof CancellationException)) {
-          throw new CompletionException(error);
-        }
-        RunStatus status = error != null ? RunStatus.CANCELLED
-            : result == TickResult.SUCCESS ? RunStatus.SUCCEEDED : RunStatus.FAILED;
-        return new FinishedRun<>(runId, status, run.blackboard, failureOf(status, run.treeState));
-      });
+      // a run is put here before it leaves runs, so a run that just finished is found here
+      LocalOutcome finished = finishedRuns.get(runId);
+      if (finished == null) {
+        return CompletableFuture.failedFuture(new JabetException("run " + runId + " is unknown here"));
+      }
+      return finished.outcome().thenApply(outcome -> (FinishedRun<BB>) outcome);
     }
     CompletableFuture<FinishedRun<?>> future = new CompletableFuture<>();
     resultWaiters.compute(runId, (id, waiters) -> { // atomic with the removal when completing
@@ -367,17 +372,23 @@ public final class JabetRuntime implements AutoCloseable {
 
   /**
    * Deletes runs and tasks that finished at least the {@link Builder#retention retention} ago (no-op
-   * without persistence or retention). Runs automatically about once a minute together with the
-   * recovery; public for tests and manual use.
+   * without retention). With persistence it runs automatically about once a minute together with
+   * the recovery, without persistence whenever a run starts; public for tests and manual use.
    *
    * @return the number of deleted runs
    */
   public int purgeFinished() {
-    if (persistence == null || persistence.retention() == null) {
+    if (retention == null) {
       return 0;
     }
-    services.taskExecutor().deleteFinishedTasks(persistence.retention());
-    return persistence.store().deleteFinishedRuns(persistence.retention());
+    if (persistence == null) {
+      Instant cutoff = services.clock().instant().minus(retention);
+      int before = finishedRuns.size();
+      finishedRuns.values().removeIf(finished -> !finished.finishedAt().isAfter(cutoff));
+      return Math.max(0, before - finishedRuns.size());
+    }
+    services.taskExecutor().deleteFinishedTasks(retention);
+    return persistence.store().deleteFinishedRuns(retention);
   }
 
   /**
@@ -412,6 +423,7 @@ public final class JabetRuntime implements AutoCloseable {
         waiters.forEach(waiter -> waiter.completeExceptionally(new JabetException("runtime closed")));
       }
     });
+    finishedRuns.clear();
     services.taskExecutor().detach(workResolver);
     services.taskExecutor().removeCompletionListener(completionListener);
     if (persistence != null) {
@@ -420,6 +432,9 @@ public final class JabetRuntime implements AutoCloseable {
   }
 
   private <BB> JabetRun<BB> launch(Run<BB> run) {
+    if (persistence == null) {
+      purgeFinished();
+    }
     if (runs.putIfAbsent(run.id(), run) != null) {
       throw new JabetException("run " + run.id() + " is already running");
     }
@@ -582,7 +597,9 @@ public final class JabetRuntime implements AutoCloseable {
 
     /**
      * Deletes finished runs (with leftover events) and finished tasks once they are older than
-     * {@code retention}; by default they are kept forever. Every pod may purge, deleting is
+     * {@code retention}; by default they are kept forever. Without persistence, it is how long the
+     * outcomes of finished runs stay available to {@link JabetRuntime#awaitResult} (by default until
+     * the runtime closes). Every pod may purge, deleting is
      * idempotent. Keep the retention well above the longest time a pod may be down: a task result
      * that nobody has read yet is deleted as well.
      */
@@ -622,6 +639,8 @@ public final class JabetRuntime implements AutoCloseable {
     private final BB blackboard;
     private final TreeState treeState;
     private final CompletableFuture<TickResult> result = new CompletableFuture<>();
+    /** Without persistence: the outcome, derived from {@link #result}. */
+    private final CompletableFuture<FinishedRun<BB>> outcome;
     private final BlockingQueue<Event<BB>> mailbox = new LinkedBlockingQueue<>();
     private volatile boolean cancelRequested;
     private volatile boolean handOverRequested;
@@ -643,6 +662,14 @@ public final class JabetRuntime implements AutoCloseable {
       this.version = version;
       this.leaseRenewedAt = services.clock().instant();
       this.savedTasks = pendingTasks(nodes, treeState);
+      this.outcome = result.handle((tickResult, error) -> {
+        if (error != null && !(error instanceof CancellationException)) {
+          throw new CompletionException(error);
+        }
+        RunStatus status = error != null ? RunStatus.CANCELLED
+            : tickResult == TickResult.SUCCESS ? RunStatus.SUCCEEDED : RunStatus.FAILED;
+        return new FinishedRun<>(treeState.runId(), status, blackboard, failureOf(status, treeState));
+      });
     }
 
     @Override
@@ -653,6 +680,12 @@ public final class JabetRuntime implements AutoCloseable {
     @Override
     public CompletableFuture<TickResult> result() {
       return result;
+    }
+
+    @Override
+    public CompletableFuture<FinishedRun<BB>> awaitResult() {
+      // with persistence, the run may end on another pod (handover, takeover)
+      return persistence == null ? outcome : JabetRuntime.this.awaitResult(id());
     }
 
     @Override
@@ -747,8 +780,17 @@ public final class JabetRuntime implements AutoCloseable {
       }
     }
 
-    /** Unregisters the run before its result completes, so callers never find a finished run. */
+    /**
+     * Unregisters the run before its result completes, so callers never find a finished run.
+     * Without persistence, every detach ends the run: its outcome is kept for {@link #awaitResult}
+     * (before leaving {@code runs}, so that it is always in one of the maps).
+     */
+    @SuppressWarnings("unchecked")
     private void detach() {
+      if (persistence == null) {
+        finishedRuns.put(id(), new LocalOutcome(
+            (CompletableFuture<FinishedRun<?>>) (CompletableFuture<?>) outcome, services.clock().instant()));
+      }
       runs.remove(id(), this);
     }
 

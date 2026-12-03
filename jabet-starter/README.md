@@ -151,7 +151,7 @@ persistence they are cancelled.
 | `jabet.idle-interval` | `1s` | Longest time a running tree sleeps without any event; leaves that poll by returning `RUNNING` are ticked at this rate. |
 | `jabet.lease-duration` | `30s` | How long a run's lease lasts without renewal. A crashed instance's runs are taken over after this. |
 | `jabet.recover-automatically` | `true` | Take over runs whose lease expired or was released (checked every half lease duration). |
-| `jabet.retention` | not set (keep forever) | Delete finished runs and tasks once they are older than this. Keep it well above the longest time an instance may be down. |
+| `jabet.retention` | not set (keep forever) | Delete finished runs and tasks once they are older than this. Keep it well above the longest time an instance may be down. Without persistence: how long `awaitResult(runId)` still finds a finished run in memory. |
 | `jabet.event-expiry` | not set (until the run ends) | Drop events that waited longer than this in a run's inbox. |
 | `jabet.postgres.enabled` | `true` | Use Postgres when `jabet-postgres` is on the classpath and there is a `DataSource`. |
 | `jabet.postgres.initialize-schema` | `true` | Create the jabet tables at startup if they are missing. Turn off if Flyway or Liquibase manages the schema (`JabetPostgresSchema.sql()` has the DDL). |
@@ -160,7 +160,7 @@ persistence they are cancelled.
 | `jabet.postgres.poll-interval` | `1s` | Fallback polling interval of the workers, in case a notification is lost. |
 | `jabet.postgres.max-attempts` | `5` | How often a task is claimed at most. A task whose claim expired that often (its worker died every time) fails instead of moving from pod to pod forever. |
 
-Lease, recovery and retention only apply with persistence. Durations take Spring Boot's format
+Lease and recovery only apply with persistence. Durations take Spring Boot's format
 (`500ms`, `30s`, `4h`, `30d`).
 
 ## Beans
