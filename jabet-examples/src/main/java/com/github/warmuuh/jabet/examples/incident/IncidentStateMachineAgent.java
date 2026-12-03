@@ -1,7 +1,6 @@
 package com.github.warmuuh.jabet.examples.incident;
 
 import static com.github.warmuuh.jabet.examples.incident.IncidentInvestigationAgent.evidence;
-import static com.github.warmuuh.jabet.examples.incident.IncidentInvestigationAgent.post;
 
 import com.github.warmuuh.jabet.Jabet;
 import com.github.warmuuh.jabet.JabetServices;
@@ -30,6 +29,7 @@ import com.github.warmuuh.jabet.fsm.StateMachine;
 public final class IncidentStateMachineAgent {
 
   public static final String TREE_NAME = "incident-state-machine";
+  public static final String ESCALATION = "post-escalation";
 
   private IncidentStateMachineAgent() {
   }
@@ -80,18 +80,19 @@ public final class IncidentStateMachineAgent {
             .goTo(Phase.REPORT))
 
         .state(Phase.REPORT, s -> s
-            .run(post(tools, bb -> "Root cause: " + bb.getRootCause().statement()
+            .run(Human.notify(humans, IncidentInvestigationAgent.ROOT_CAUSE, bb -> "Root cause: " + bb.getRootCause().statement()
                 + " (confirmed by " + bb.getConfirmedBy() + ")"))
             .goTo(Phase.RESOLVED))
 
         .state(Phase.ESCALATE, s -> s
-            .run(post(tools, bb -> "No confirmed root cause, paging the on-call engineer. Disproven: "
+            .run(Human.notify(humans, ESCALATION, bb -> "No confirmed root cause, paging the on-call engineer. Disproven: "
                 + String.join("; ", bb.getDisproven())))
             .goTo(Phase.ESCALATED))
 
         .state(Phase.FALSE_ALARM, s -> s
-            .run(stop -> stop.forceSuccess(optional -> optional // also stop if the incident isn't loaded yet
-                .subtree(post(tools, bb -> "Stopping the investigation: false alarm."))))
+            .run(stop -> stop.forceSuccess(optional -> optional // also stop if the message can't be posted
+                .subtree(Human.notify(humans, IncidentInvestigationAgent.STOPPED,
+                    bb -> "Stopping the investigation: false alarm."))))
             .goTo(Phase.STOPPED))
 
         .interrupt("false alarm", ChatMessage.class, (bb, message) -> message.isFalseAlarm(),

@@ -96,6 +96,49 @@ class JabetRequestReplyTest {
   }
 
   @Test
+  void appliesResultOfSendBeforeWaitingForReply() {
+    // given
+    JabetNode<List<String>, ?> tracking = Jabet.tree(services, root -> root
+        .requestReply(bb -> "Which service?", request -> "message-1",
+            (bb, messageId) -> bb.add("sent as " + messageId),
+            Reply.class, Reply::correlationId, (bb, reply) -> TickResult.SUCCESS));
+    TreeState treeState = new TreeState();
+    tracking.onTick(blackboard, treeState);
+    executor.completeAll();
+
+    // when
+    TickResult waiting = tracking.onTick(blackboard, treeState);
+    TickResult stillWaiting = tracking.onTick(blackboard, treeState);
+
+    // then
+    assertThat(List.of(waiting, stillWaiting)).containsOnly(TickResult.RUNNING);
+    assertThat(blackboard).containsExactly("sent as message-1");
+  }
+
+  @Test
+  void failsWhenApplyingResultOfSendFails() {
+    // given
+    JabetNode<List<String>, ?> failing = Jabet.tree(services, root -> root
+        .requestReply(bb -> "?", request -> "message-1",
+            (bb, messageId) -> {
+              throw new IllegalStateException("broken blackboard");
+            },
+            Reply.class, Reply::correlationId, (bb, reply) -> TickResult.SUCCESS));
+    TreeState treeState = new TreeState();
+    failing.onTick(blackboard, treeState);
+    executor.completeAll();
+
+    // when
+    TickResult result = failing.onTick(blackboard, treeState);
+
+    // then
+    assertThat(result).isEqualTo(TickResult.FAILURE);
+    assertThat(treeState.lastFailure()).hasValueSatisfying(failure ->
+        assertThat(failure.message()).isEqualTo("broken blackboard"));
+    assertThat(treeState.isEmpty()).isTrue();
+  }
+
+  @Test
   void cancelCancelsPendingSend() {
     // given
     TreeState treeState = new TreeState();

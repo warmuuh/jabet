@@ -28,9 +28,11 @@ import java.util.Set;
 import tools.jackson.databind.DatabindContext;
 import tools.jackson.databind.DefaultTyping;
 import tools.jackson.databind.JavaType;
+import tools.jackson.core.TreeNode;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.jsontype.PolymorphicTypeValidator;
+import tools.jackson.databind.jsontype.impl.DefaultTypeResolverBuilder;
 
 /**
  * JSON codec on Jackson 3.
@@ -41,10 +43,12 @@ import tools.jackson.databind.jsontype.PolymorphicTypeValidator;
  *   <li>Blackboard: plain JSON of the registered blackboard type.</li>
  *   <li>Task values: {@code {"type": <class name>, "value": ...}}; lists, sets and maps are
  *       decoded as {@link ArrayList}, {@link LinkedHashSet} and {@link LinkedHashMap}.</li>
- *   <li>Everywhere: properties declared as {@code Object} or as an unbound type variable (e.g.
+ *   <li>Everywhere: properties declared as {@code Object}, as an unbound type variable (e.g.
  *       {@code T value} of a generic record, or the elements of a {@code List<MyRecord>} task
- *       value) are written with their class name, so they decode to the right type. Strings,
- *       booleans, ints and doubles stay plain.</li>
+ *       value) or as an interface or abstract class (e.g. {@code HumanConversation conversation})
+ *       are written with their class name, so they decode to the right type. Collections and maps
+ *       themselves stay plain (their elements follow the same rule), and so do strings, booleans,
+ *       ints and doubles. Types with their own {@code @JsonTypeInfo} keep it.</li>
  * </ul>
  * Encoded data names classes that are loaded when decoding, so it must come from a trusted store.
  * Restrict the value types (task values and {@code Object} properties) with
@@ -93,14 +97,14 @@ public final class JacksonCodec implements JabetCodec {
   /**
    * @param baseMapper mapper with the application's modules and settings, e.g. the one of Spring
    * @param allowedValueTypes decides which classes may be decoded as task values and as values of
-   *     {@code Object} properties
+   *     {@code Object}, interface or abstract properties
    */
   public JacksonCodec(JsonMapper baseMapper, Predicate<Class<?>> allowedValueTypes) {
     PolymorphicTypeValidator validator = new TypeValidator(allowedValueTypes);
     this.mapper = baseMapper.rebuild()
         .addMixIn(NodeMemory.class, NodeMemoryMixin.class)
         .polymorphicTypeValidator(validator)
-        .activateDefaultTypingAsProperty(validator, DefaultTyping.JAVA_LANG_OBJECT, "@type")
+        .setDefaultTyping(new ValueTyping(validator))
         .build();
     this.allowedValueTypes = allowedValueTypes;
   }
@@ -225,6 +229,35 @@ public final class JacksonCodec implements JabetCodec {
       throw new JabetException("task value type " + name + " is not allowed");
     }
     return type;
+  }
+
+  /**
+   * Like {@link DefaultTyping#JAVA_LANG_OBJECT}, plus interfaces and abstract classes: their values
+   * can't be decoded without a class name. Unlike {@link DefaultTyping#OBJECT_AND_NON_CONCRETE},
+   * collections and maps are left out: they decode fine as plain JSON, and immutable ones like
+   * {@code List.of()} couldn't be instantiated by name.
+   */
+  private static final class ValueTyping extends DefaultTypeResolverBuilder {
+
+    ValueTyping(PolymorphicTypeValidator validator) {
+      super(validator, DefaultTyping.JAVA_LANG_OBJECT, "@type");
+    }
+
+    @Override
+    public boolean useForType(JavaType type) {
+      JavaType valueType = type;
+      while (valueType.isArrayType()) {
+        valueType = valueType.getContentType();
+      }
+      while (valueType.isReferenceType()) {
+        valueType = valueType.getReferencedType();
+      }
+      if (valueType.isJavaLangObject()) {
+        return true;
+      }
+      return !valueType.isConcrete() && !valueType.isContainerType() && !valueType.isPrimitive()
+          && !TreeNode.class.isAssignableFrom(valueType.getRawClass());
+    }
   }
 
   /** Node memory is always allowed; other polymorphic values only if {@code allowedValueTypes} says so. */

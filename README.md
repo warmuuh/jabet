@@ -37,7 +37,8 @@ JabetNode<Investigation, ?> copilot = Jabet.<Investigation>tree(services, root -
                     llm.condition(Prompts::evaluate, Investigation::recordVerdict))))
             .subtree(Human.approval(humans, "confirm-root-cause",
                 Prompts::confirmation, Investigation::confirm))        // durable wait for a human
-            .asyncAction(Investigation::rootCausePost, chat::post, (bb, posted) -> { }))));
+            .subtree(Human.notify(humans, "post-root-cause",          // to the run's conversation
+                Investigation::rootCausePost)))));
 
 static Fragment<Investigation> evidence(Work<Hypothesis, Evidence> tool) {
   return source -> source.forceSuccess(optional -> optional.timeout(Duration.ofSeconds(30),
@@ -199,7 +200,7 @@ JabetNode<Incident, ?> tree = Jabet.<Incident>tree(root -> root
 | `forEach(items, bind, ...)` | runs the child for every element of the list `items(bb)`, one after the other; `bind(bb, element)` writes the current element to the blackboard first; fails as soon as the child fails |
 | `asyncActionWithResult(input, work, apply)` | like `asyncAction`, but `apply` returns `SUCCESS` or `FAILURE` |
 | `awaitEvent(type, [match,] apply)` | `RUNNING` until a matching event is signalled to the run; then applies it and succeeds |
-| `requestReply(input, send, replyType, correlationOf, apply)` | sends a request with a new correlation id as a task, then `RUNNING` until the reply with that id arrives; `apply` decides the result; replies to its earlier requests are discarded |
+| `requestReply(input, send, [sent,] replyType, correlationOf, apply)` | sends a request with a new correlation id as a task, then `RUNNING` until the reply with that id arrives; `sent` applies the result of the send task (e.g. a message id) to the blackboard; `apply` decides the result; replies to its earlier requests are discarded |
 | `choose(situation, decide, ...)` | decides as a task which one child to run (e.g. by an LLM), then runs only that child |
 | `pollEvent(type[, matches], apply)` | non-blocking: applies all (matching) events of `type` in the inbox; `SUCCESS` if one of them returned `SUCCESS`, else `FAILURE`; others stay |
 | `subtree(fragment)` | adds a reusable fragment (e.g. from `jabet-agentic`) at this position |
@@ -447,9 +448,10 @@ Jabet.<Incident>tree(services, root -> root
 | `Llm.budget(maxTokens, body)` | runs `body` while the blackboard's token usage stays below `maxTokens`, cancels it (`FAILURE`) once used up |
 | `Human.approval(channel, name, question, onResponse)` | asks once, waits for the answer; `SUCCESS` if approved, `FAILURE` if rejected |
 | `Human.input(channel, name, question, onAnswer)` | asks once, waits for a text answer |
+| `Human.notify(channel, name, message)` | posts a message, nothing is expected back; `SUCCESS` once sent |
 
 Fragment nodes carry a kind (`llm`, `llm-agent`, `llm-condition`, `llm-selector`, `llm-budget`,
-`human-approval`, `human-input`) for tooling.
+`human-approval`, `human-input`, `human-notification`) for tooling.
 
 Token usage: if the blackboard implements `LlmUsageTracking` (a `getLlmUsage` / `setLlmUsage` pair
 holding an `LlmUsage`), every `Llm` fragment adds the tokens of its call, as reported by
@@ -457,6 +459,31 @@ holding an `LlmUsage`), every `Llm` fragment adds the tokens of its call, as rep
 is part of the blackboard, so it survives restarts and moves with the run. `Llm.budget` checks it in
 a reactive guard; a call's usage is only known when it finishes, so the call that crosses the budget
 still completes.
+
+Conversations: the blackboard of a tree that uses `Human.*` implements `HumanConversing` (a
+`getHumanConversation` / `setHumanConversation` pair holding a `HumanConversation`). Every question
+and notification goes to that conversation, so the tree doesn't know whether a run talks over Slack,
+a web UI or anything else: whoever starts the run decides. A conversation is a serializable record
+defined next to its channel (`record SlackConversation(String channel, String threadTs) implements
+HumanConversation`), never a client. `HumanChannels` routes by conversation type, so one tree can
+use different transports in different runs. A channel may move the conversation on (e.g. the first
+message opened a thread); `Human.*` writes the conversation it returns back to the blackboard. jabet
+only ships `InMemoryHumanChannel` / `InMemoryConversation`; concrete channels are up to the
+application:
+
+```java
+public class Incident implements HumanConversing {
+  private HumanConversation humanConversation;    // getter / setter, set when the run starts
+  ...
+}
+
+HumanChannel humans = HumanChannels.routing()
+    .on(SlackConversation.class, new SlackHumanChannel(slack))  // implements TypedHumanChannel
+    .on(WebConversation.class, new WebHumanChannel(...))
+    .build();
+
+runtime.start("incident", new Incident(alert, new SlackConversation(event.channel(), event.ts())));
+```
 
 LLM calls run as async tasks, so reactive guards can cancel them and a distributed executor can run
 them on any pod. `Human.*` sends the question through the `HumanChannel`; the channel's integration
@@ -640,7 +667,7 @@ posted. A "false alarm" message in the channel stops everything and cancels runn
 
 ```
 reactiveSelector
-├── stop on false alarm      selector(condition aborted, pollEvent ChatMessage) → post
+├── stop on false alarm      selector(condition aborted, pollEvent ChatMessage) → Human.notify
 └── investigate              sequence
     ├── load incident        asyncAction (Grafana)
     ├── read incident channel asyncAction (chat)
@@ -649,7 +676,7 @@ reactiveSelector
     │   ├── gather evidence      parallel(REQUIRE_ALL) of forceSuccess(timeout(asyncAction)) × 5
     │   └── prove or disprove    llm.condition
     ├── confirm-root-cause   timeout(4h, Human.approval)
-    └── post root cause      asyncAction (chat)
+    └── post-root-cause      Human.notify
 ```
 
 Try it with fake tools and a scripted LLM; the demo prints the tree (`JabetTrees.render(tree)`) and

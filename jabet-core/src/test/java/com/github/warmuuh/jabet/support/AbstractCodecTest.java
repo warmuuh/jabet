@@ -31,9 +31,11 @@ import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.core.TreeState;
 import com.github.warmuuh.jabet.spi.JabetCodec;
 import com.github.warmuuh.jabet.spi.TaskId;
+import com.github.warmuuh.jabet.support.Fixtures.ChatChannel;
 import com.github.warmuuh.jabet.support.Fixtures.CustomMemory;
 import com.github.warmuuh.jabet.support.Fixtures.Hypothesis;
 import com.github.warmuuh.jabet.support.Fixtures.Investigation;
+import com.github.warmuuh.jabet.support.Fixtures.Routed;
 import com.github.warmuuh.jabet.support.Fixtures.Tagged;
 import java.time.Instant;
 import java.util.List;
@@ -179,6 +181,7 @@ public abstract class AbstractCodecTest {
     Investigation investigation = new Investigation("INC-1");
     investigation.setAbortRequested(true);
     investigation.getLog().add("hypothesis: bad deploy");
+    investigation.setChannel(new ChatChannel("#incidents"));
 
     // when
     Investigation decoded = codec.decodeBlackboard(codec.encodeBlackboard(investigation),
@@ -203,6 +206,26 @@ public abstract class AbstractCodecTest {
     assertThat(codec.decodeValue(codec.encodeValue(choice))).isEqualTo(choice);
     CorrelatedRequest<Hypothesis> request = new CorrelatedRequest<>("root/1#x", hypothesis);
     assertThat(codec.decodeValue(codec.encodeValue(request))).isEqualTo(request);
+  }
+
+  @Test
+  void roundTripsInterfaceTypedProperties() {
+    // given
+    JabetCodec codec = createCodec();
+    Routed routed = new Routed("Apply?", new ChatChannel("#incidents"),
+        List.of(new ChatChannel("#oncall")));
+    Investigation investigation = new Investigation("INC-1");
+    investigation.setLog(List.of("immutable"));
+    investigation.setChannel(new ChatChannel("#incidents"));
+
+    // when
+    Object decodedValue = codec.decodeValue(codec.encodeValue(routed));
+    Investigation decodedBlackboard = codec.decodeBlackboard(codec.encodeBlackboard(investigation),
+        Investigation.class);
+
+    // then
+    assertThat(decodedValue).isEqualTo(routed);
+    assertThat(decodedBlackboard).usingRecursiveComparison().isEqualTo(investigation);
   }
 
   @Test

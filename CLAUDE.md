@@ -58,14 +58,22 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   publishes a test-jar with test helpers and SPI contract tests for backend modules.
 - `jabet-jackson` – `JacksonCodec` (Jackson 3, `tools.jackson`; annotations are still in
   `com.fasterxml.jackson.annotation`). Node memory gets an `@type` class name via a mixin, task
-  values an envelope `{type, value}`, properties declared as `Object` / type variables an `@type`
-  (default typing `JAVA_LANG_OBJECT`, checked by `allowedValueTypes`); decoding loads named classes, so stored data must be trusted.
+  values an envelope `{type, value}`, properties declared as `Object` / type variables /
+  interfaces / abstract classes an `@type` (own `ValueTyping`: like `JAVA_LANG_OBJECT` plus
+  non-concrete types, but not collections and maps, so `List.of` still decodes; checked by
+  `allowedValueTypes`); decoding loads named classes, so stored data must be trusted.
 - `jabet-postgres` – `PostgresRunStore`, `PostgresTaskExecutor`, `JabetPostgresSchema` (DDL in
   `schema.sql`), plain JDBC via the package-private `Jdbc` helper. Tests use Testcontainers
   (`PostgresTestDatabase`, one shared container; needs Docker) and isolate themselves through
   unique tree names / run ids, since the tables are shared between tests.
-- `jabet-agentic` – fragments in `com.github.warmuuh.jabet.agentic`: `Human` (approval / input via
-  `HumanChannel`, `HumanRequest`, `HumanResponse`, `InMemoryHumanChannel`) and `Llm` (an instance
+- `jabet-agentic` – fragments in `com.github.warmuuh.jabet.agentic`: `Human` (approval / input /
+  notify via `HumanChannel` (`send` / `notify`, both return the conversation to use from now on),
+  `HumanRequest`, `HumanNotification`, `HumanResponse`, `InMemoryHumanChannel`; conversations, #5:
+  `Human.*` require `<BB extends HumanConversing>`, the blackboard holds a `HumanConversation`
+  (serializable data, e.g. a Slack thread, never a client) that goes with every request; a returned,
+  moved-on conversation is written back via `requestReply`'s `sent`; `HumanChannels.routing().on(type,
+  TypedHumanChannel)` dispatches by conversation type; `InMemoryConversation` for tests; no
+  concrete Slack / web channels, those are up to the application) and `Llm` (an instance
   bound to a client and a blackboard type, `Llm<BB> llm = Llm.using(client)`:
   `call(prompt).thenApply(apply)` / condition / selector, plus the static `budget`; `BB` sits on
   `Llm` because `call(bb -> ...)` alone gives Java nothing to infer it from;
@@ -117,7 +125,9 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   `multipod/` runs the same agent on two pods sharing a Postgres container: `IncidentPod` (runtime +
   `PostgresTaskExecutor` + store, short lease), `DemoDatabase` (Testcontainers, main scope),
   `MultiPodDemo` (`-Dexec.mainClass=...multipod.MultiPodDemo`) and `MultiPodIncidentTest` (pod A
-  shuts down while waiting for the human, pod B takes over). This is where codec problems of the
+  shuts down while waiting for the human, pod B takes over). The agent posts with `Human.notify`
+  to the blackboard's conversation (`DemoTools.CONVERSATION` in demos and tests;
+  `demo/LoggingHumanChannel` prints the posts); the chat tool only reads the channel history. This is where codec problems of the
   agent show up: blackboard fields must not be final (Jackson 3 can't set them;
   `JacksonCodec.checkBlackboardType` rejects such blackboards at `register`).
   `examples/incident/IncidentStateMachineAgent` is the same investigation on `jabet-fsm`
@@ -320,8 +330,13 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   SPIs (`LlmClient`, `HumanChannel`) live in `com.github.warmuuh.jabet.agentic`; the Spring AI
   adapter in the `springai` sub-package with Spring AI as an *optional* dependency. Only an
   in-memory `HumanChannel` for now, no Slack adapter.
+- **HITL conversations:** the tree doesn't know the transport. The blackboard (`HumanConversing`)
+  names the run's `HumanConversation`, chosen by whoever starts the run; the `HumanChannel` is
+  infrastructure wired in at build time and routes by the conversation's type. A missing
+  conversation fails the fragment (`JabetExecutionException`), there is no fallback channel.
 - **HITL correlation:** every question gets a request id. `Human.*` uses the generic core node
-  `requestReply` (`JabetRequestReply`): it creates a correlation id `<nodeId>#<uuid>` on the ticking
+  `requestReply` (`JabetRequestReply`, with an optional `sent` that applies the send task's result
+  before waiting): it creates a correlation id `<nodeId>#<uuid>` on the ticking
   thread, keeps it in its memory, sends it with the request as a task (`CorrelatedRequest`; the run
   id comes from `TaskContext`) and only takes the reply with that id. Replies to earlier requests of
   the node (same prefix) are discarded. Inside `retry`, every attempt asks again with a new id.

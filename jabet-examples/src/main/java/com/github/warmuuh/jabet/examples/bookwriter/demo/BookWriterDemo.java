@@ -3,6 +3,7 @@ package com.github.warmuuh.jabet.examples.bookwriter.demo;
 import com.github.warmuuh.jabet.JabetServices;
 import com.github.warmuuh.jabet.JabetTrees;
 import com.github.warmuuh.jabet.agentic.HumanRequest;
+import com.github.warmuuh.jabet.agentic.InMemoryConversation;
 import com.github.warmuuh.jabet.agentic.InMemoryHumanChannel;
 import com.github.warmuuh.jabet.agentic.LlmClient;
 import com.github.warmuuh.jabet.core.JabetNode;
@@ -63,7 +64,7 @@ public final class BookWriterDemo {
 
       try (JabetRuntime runtime = new JabetRuntime(services)) {
         runtime.register(BookWriterAgent.TREE_NAME, tree, BookProject.class);
-        BookProject project = new BookProject();
+        BookProject project = new BookProject(new InMemoryConversation("author"));
         JabetRun<BookProject> run = runtime.start(BookWriterAgent.TREE_NAME, project);
 
         HumanRequest question = awaitQuestion(humans, patience);

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.github.warmuuh.jabet.JabetServices;
 import com.github.warmuuh.jabet.agentic.HumanRequest;
+import com.github.warmuuh.jabet.agentic.InMemoryConversation;
 import com.github.warmuuh.jabet.agentic.InMemoryHumanChannel;
 import com.github.warmuuh.jabet.core.TickResult;
 import com.github.warmuuh.jabet.examples.bookwriter.demo.ScriptedBookLlm;
@@ -72,7 +73,7 @@ class BookWriterAgentTest {
   void asksHumanWhenStartedWithoutRequest() throws Exception {
     // given
     ScriptedBookLlm llm = new ScriptedBookLlm(line -> { });
-    BookProject project = new BookProject();
+    BookProject project = new BookProject(new InMemoryConversation("alice"));
     JabetRun<BookProject> run = start(llm, project, this::record);
     HumanRequest question = awaitQuestion();
 

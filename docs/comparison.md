@@ -200,8 +200,10 @@ This is the biggest difference.
   correlation id, so a late answer or a second click on an earlier question is discarded. Because a
   question is a node, it combines with the rest: `timeout(4h, Human.approval(...))` with an
   escalation fallback in a `selector`, or a reactive guard that aborts the wait when the incident is
-  resolved. Waiting costs a row in the database, no thread. Only an in-memory `HumanChannel` exists
-  so far (Slack / web UI: #5).
+  resolved. Waiting costs a row in the database, no thread. The blackboard names the run's
+  `HumanConversation` (e.g. a Slack thread), so one tree talks over different transports in
+  different runs. Only an in-memory `HumanChannel` ships; Slack or web UI channels are up to the
+  application.
 
 ### Errors and retries
 
@@ -277,7 +279,7 @@ tracing and a live tree view are open (#10).
   LangGraph (state keyed by node name) and Embabel (snapshots of domain objects) are more forgiving
   here.
 - **Gaps:** no dynamic parallel fan-out over a list (#22, `forEach` is sequential), no streaming of
-  tokens, no tracing or live view yet (#10), only an in-memory `HumanChannel` (#5), idle cost of many
+  tokens, no tracing or live view yet (#10), no ready-made Slack / web UI `HumanChannel`, idle cost of many
   waiting runs (#15), Postgres as the only distributed backend (#7).
 - **Behavior tree semantics to learn.** `RUNNING`, reactive re-ticking and `once` for side effects in
   reactive branches are unfamiliar to most developers, and the builder of a large tree gets dense.

@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 
@@ -18,7 +19,8 @@ import java.util.function.Function;
  * <ol>
  *   <li>first tick: creates a correlation id, submits {@code send} with a {@link CorrelatedRequest}
  *       of the id and {@code input(blackboard)} as a task and returns RUNNING;</li>
- *   <li>once the task succeeded: RUNNING until an event of the reply type arrives whose
+ *   <li>once the task succeeded: applies its result with {@code sent(blackboard, result)} (e.g. the
+ *       message id of a posted question), then RUNNING until an event of the reply type arrives whose
  *       {@code correlationOf} is the id, then returns {@code apply(blackboard, reply)}.</li>
  * </ol>
  * Every activation sends a new request with a new id, so a late or duplicate reply to an earlier
@@ -26,7 +28,7 @@ import java.util.function.Function;
  * the current one. The ids start with the node id, so the node discards such stale replies from the
  * inbox. A failing task, input or apply fails the node; cancelling cancels the task.
  */
-public final class JabetRequestReply<BB, I, E> extends JabetAbstractNode<BB, RequestReplyMemory>
+public final class JabetRequestReply<BB, I, S, E> extends JabetAbstractNode<BB, RequestReplyMemory>
     implements TaskNode {
 
   /** {@code task} is set while the request is being sent; {@code correlationId} while active. */
@@ -34,18 +36,20 @@ public final class JabetRequestReply<BB, I, E> extends JabetAbstractNode<BB, Req
 
   private final TaskExecutor taskExecutor;
   private final Function<BB, I> input;
-  private final Work<CorrelatedRequest<I>, ?> send;
+  private final Work<CorrelatedRequest<I>, S> send;
+  private final BiConsumer<BB, ? super S> sent;
   private final Class<E> replyType;
   private final Function<? super E, String> correlationOf;
   private final BiFunction<BB, ? super E, TickResult> apply;
 
   public JabetRequestReply(NodeId nodeId, TaskExecutor taskExecutor, Function<BB, I> input,
-      Work<CorrelatedRequest<I>, ?> send, Class<E> replyType, Function<? super E, String> correlationOf,
-      BiFunction<BB, ? super E, TickResult> apply) {
+      Work<CorrelatedRequest<I>, S> send, BiConsumer<BB, ? super S> sent, Class<E> replyType,
+      Function<? super E, String> correlationOf, BiFunction<BB, ? super E, TickResult> apply) {
     super(nodeId, new RequestReplyMemory(null, null));
     this.taskExecutor = taskExecutor;
     this.input = input;
     this.send = send;
+    this.sent = sent;
     this.replyType = replyType;
     this.correlationOf = correlationOf;
     this.apply = apply;
@@ -70,6 +74,12 @@ public final class JabetRequestReply<BB, I, E> extends JabetAbstractNode<BB, Req
       if (!(status instanceof TaskStatus.Succeeded)) {
         resetMemory(treeState);
         return failTask(treeState, status);
+      }
+      try {
+        sent.accept(blackboard, sentValue(status));
+      } catch (Exception e) {
+        resetMemory(treeState);
+        return fail(treeState, e);
       }
       setMemory(treeState, new RequestReplyMemory(null, memory.correlationId()));
     }
@@ -114,6 +124,11 @@ public final class JabetRequestReply<BB, I, E> extends JabetAbstractNode<BB, Req
         return id != null && id.startsWith(prefix) && !id.equals(current);
       });
     } while (stale.isPresent());
+  }
+
+  @SuppressWarnings("unchecked")
+  private S sentValue(TaskStatus status) {
+    return (S) ((TaskStatus.Succeeded) status).value();
   }
 
   private String correlationOfQuietly(E event) {

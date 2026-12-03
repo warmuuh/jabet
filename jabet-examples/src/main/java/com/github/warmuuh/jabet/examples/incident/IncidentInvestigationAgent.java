@@ -12,7 +12,6 @@ import com.github.warmuuh.jabet.core.ParallelPolicy;
 import com.github.warmuuh.jabet.core.TickResult;
 import com.github.warmuuh.jabet.core.Work;
 import java.time.Duration;
-import java.util.function.Function;
 
 /**
  * Hypothesis-driven incident investigation, triggered for a new Grafana incident:
@@ -23,6 +22,8 @@ import java.util.function.Function;
  *       it; disproven hypotheses feed into the next proposal;</li>
  *   <li>a human confirms the root cause, which is then posted to the channel.</li>
  * </ol>
+ * Questions and posts go to the blackboard's {@code HumanConversation} through the
+ * {@link HumanChannel}, so the tree works the same over Slack, a web UI or anything else.
  * All the time, a chat message saying "false alarm" (signalled to the run as {@link ChatMessage})
  * stops the investigation and cancels running queries.
  */
@@ -30,6 +31,8 @@ public final class IncidentInvestigationAgent {
 
   public static final String TREE_NAME = "incident-investigation";
   public static final String CONFIRMATION = "confirm-root-cause";
+  public static final String ROOT_CAUSE = "post-root-cause";
+  public static final String STOPPED = "post-stopped";
   static final int MAX_HYPOTHESES = 4;
   static final Duration TOOL_TIMEOUT = Duration.ofSeconds(30);
   static final Duration CONFIRMATION_TIMEOUT = Duration.ofHours(4);
@@ -53,8 +56,8 @@ public final class IncidentInvestigationAgent {
                       bb.abort();
                       return TickResult.SUCCESS;
                     }))
-                .forceSuccess(optional -> optional // also stop if the incident isn't loaded yet
-                    .subtree(post(tools, bb -> "Stopping the investigation: false alarm."))))
+                .forceSuccess(optional -> optional // also stop if the message can't be posted
+                    .subtree(Human.notify(humans, STOPPED, bb -> "Stopping the investigation: false alarm."))))
             .sequence("investigate", investigate -> investigate
                 .asyncAction("load incident", Investigation::getIncidentId,
                     tools.grafana()::incident, Investigation::setIncident)
@@ -76,7 +79,7 @@ public final class IncidentInvestigationAgent {
                 .timeout(CONFIRMATION_TIMEOUT, wait -> wait
                     .subtree(Human.approval(humans, CONFIRMATION, Prompts::confirmation,
                         Investigation::confirm)))
-                .subtree("post root cause", post(tools, bb -> "Root cause: "
+                .subtree(Human.notify(humans, ROOT_CAUSE, bb -> "Root cause: "
                     + bb.getRootCause().statement() + " (confirmed by " + bb.getConfirmedBy() + ")")))));
   }
 
@@ -86,13 +89,5 @@ public final class IncidentInvestigationAgent {
         .forceSuccess(optional -> optional
             .timeout(TOOL_TIMEOUT, bounded -> bounded
                 .asyncAction(Investigation::getHypothesis, query, Investigation::addEvidence)));
-  }
-
-  static <BB extends Investigation> Fragment<BB> post(Tools tools, Function<? super BB, String> text) {
-    return message -> message.asyncAction(bb -> new ChatPost(bb.channelId(), text.apply(bb)),
-        post -> {
-          tools.chat().post(post);
-          return post;
-        }, (bb, post) -> { });
   }
 }
