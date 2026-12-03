@@ -86,7 +86,7 @@ together therefore cause one tick, not ten. A run wakes up for these reasons:
 | A task of the run finished (on any pod) | `TaskCompletionListener` → `run.wakeUp()` |
 | An event was signalled (from any pod) | `RunEventListener` → `run.eventsArrived()` |
 | Local `update` / `wakeUp` / `cancel` / `handOver` | mailbox entry |
-| A node's deadline (`Timeout`) | `requestWakeUpAt` shortens the wait |
+| A node's deadline (`Timeout`, `Retry` backoff, end of a `Cooldown`) | `requestWakeUpAt` shortens the wait |
 | Nothing happened | idle interval / lease renewal timeout |
 
 A wake-up is only a hint and carries no information. The run always re-ticks the **whole tree**,

@@ -10,7 +10,9 @@ import java.time.Instant;
  * After the child finishes (with any result), fails without ticking the child until
  * {@code duration} has passed, e.g. to not poll Grafana or post to Slack more often than every
  * 30 seconds. Like {@link JabetOnce}, its memory outlives the terminal result and is only cleared
- * by a reset.
+ * by a reset. Whenever it is ticked while cooling down, it asks the runtime to wake the run up when
+ * the cooldown ends (via {@link TreeState#requestWakeUpAt}), so that a reactive parent re-ticks it
+ * on time instead of after the next idle interval.
  */
 public final class JabetCooldown<BB> extends JabetDecorator<BB, CooldownMemory> {
 
@@ -34,13 +36,16 @@ public final class JabetCooldown<BB> extends JabetDecorator<BB, CooldownMemory> 
     Instant until = getMemory(treeState).until();
     if (until != null) {
       if (clock.instant().isBefore(until)) {
+        treeState.requestWakeUpAt(until);
         return TickResult.FAILURE;
       }
       resetMemory(treeState);
     }
     TickResult result = child.onTick(blackboard, treeState);
     if (result != TickResult.RUNNING) {
-      setMemory(treeState, new CooldownMemory(clock.instant().plus(duration)));
+      Instant cooledDown = clock.instant().plus(duration);
+      setMemory(treeState, new CooldownMemory(cooledDown));
+      treeState.requestWakeUpAt(cooledDown);
     }
     return result;
   }
