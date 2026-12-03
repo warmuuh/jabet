@@ -31,20 +31,20 @@ class JacksonCodecTest extends AbstractCodecTest {
   @Test
   void writesReadableJson() {
     // given
-    TreeState state = TreeState.restore(new RunId("run-1"), new TreeRef("investigation", "0123456789abcdef"),
+    TreeState state = TreeState.restore(new RunId("run-1"), new TreeRef("investigation", 1, "0123456789abcdef"),
         Map.of(NodeId.root(), new SequenceMemory(2)));
 
     // when
     String json = new JacksonCodec().encodeState(state);
 
     // then
-    assertThat(json).isEqualTo("{\"runId\":\"run-1\",\"treeName\":\"investigation\",\"treeFingerprint\":\"0123456789abcdef\",\"memory\":"
+    assertThat(json).isEqualTo("{\"runId\":\"run-1\",\"treeName\":\"investigation\",\"treeVersion\":1,\"treeFingerprint\":\"0123456789abcdef\",\"memory\":"
         + "{\"root\":{\"@type\":\"com.github.warmuuh.jabet.core.JabetSequence$SequenceMemory\",\"index\":2}},"
         + "\"events\":[]}");
   }
 
   @Test
-  void decodesStateWithoutFingerprintAsMatchingNoTree() {
+  void decodesStateWithoutVersionAndFingerprintAsMatchingNoTree() {
     // given: stored before fingerprints existed
     String json = "{\"runId\":\"run-1\",\"treeName\":\"investigation\",\"memory\":{},\"events\":[]}";
 
@@ -52,7 +52,7 @@ class JacksonCodecTest extends AbstractCodecTest {
     TreeState state = new JacksonCodec().decodeState(json);
 
     // then
-    assertThat(state.tree()).isEqualTo(new TreeRef("investigation", ""));
+    assertThat(state.tree()).isEqualTo(new TreeRef("investigation", 1, ""));
   }
 
   /** Blackboard of an {@code onFailure} handler. */

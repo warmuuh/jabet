@@ -6,6 +6,7 @@ import com.github.warmuuh.jabet.exception.RunConflictException;
 import java.time.Duration;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -55,6 +56,12 @@ public interface RunStore extends AutoCloseable {
    * of other trees are left out, so they can't crowd out the ones the caller can resume.
    */
   List<RunId> findTakeoverCandidates(Collection<TreeRef> trees, int limit);
+
+  /**
+   * Number of active runs per tree (name, version and fingerprint), e.g. to see when no run uses an
+   * old tree version anymore and it can be removed.
+   */
+  Map<TreeRef, Long> countActiveRuns();
 
   /**
    * Queues an event for an active run and notifies the listeners on all pods.

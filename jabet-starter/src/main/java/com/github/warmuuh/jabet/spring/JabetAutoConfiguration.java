@@ -84,6 +84,6 @@ public class JabetAutoConfiguration {
 
   private static <BB> void register(JabetRuntime runtime, JabetServices services,
       JabetTreeDefinition<BB> tree) {
-    runtime.register(tree.name(), tree.build(services), tree.blackboardType());
+    runtime.register(tree.name(), tree.version(), tree.build(services), tree.blackboardType());
   }
 }

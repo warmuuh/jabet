@@ -3,6 +3,7 @@
 create table if not exists jabet_run (
     run_id      text primary key,
     tree_name   text        not null,
+    tree_version     int    not null,
     tree_fingerprint text   not null,
     state       text        not null,
     blackboard  text        not null,
@@ -22,6 +23,7 @@ create table if not exists jabet_task (
     task_id       text primary key,
     run_id        text        not null,
     tree_name     text,
+    tree_version  int,
     tree_fingerprint text,
     node_id       text        not null,
     input         text        not null,
@@ -43,6 +45,8 @@ alter table jabet_task add column if not exists error_type text;
 -- rows from before fingerprints get none, so that no runtime resumes them with a changed tree
 alter table jabet_run add column if not exists tree_fingerprint text not null default '';
 alter table jabet_task add column if not exists tree_fingerprint text;
+alter table jabet_run add column if not exists tree_version int not null default 1;
+alter table jabet_task add column if not exists tree_version int;
 
 create index if not exists jabet_task_open on jabet_task (created_at) where status in ('PENDING', 'RUNNING');
 

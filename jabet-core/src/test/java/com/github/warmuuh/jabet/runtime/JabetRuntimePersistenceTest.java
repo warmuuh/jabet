@@ -29,6 +29,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -52,7 +53,14 @@ class JabetRuntimePersistenceTest {
           .action(bb -> bb.getLog().add("loaded " + bb.getIncidentId()))
           .asyncAction(Investigation::getIncidentId, JabetRuntimePersistenceTest::hypothesis,
               (bb, hypothesis) -> bb.getLog().add(hypothesis))));
-  private final TreeRef ref = new TreeRef(TREE, JabetTrees.fingerprint(tree));
+  private final TreeRef ref = new TreeRef(TREE, 1, JabetTrees.fingerprint(tree));
+  /** {@link #tree} with an inserted step: node ids of the later steps shift. */
+  private final JabetNode<Investigation, ?> changedTree = Jabet.tree(services, root -> root
+      .sequence(seq -> seq
+          .action(bb -> bb.getLog().add("audit"))
+          .action(bb -> bb.getLog().add("loaded " + bb.getIncidentId()))
+          .asyncAction(Investigation::getIncidentId, JabetRuntimePersistenceTest::hypothesis,
+              (bb, hypothesis) -> bb.getLog().add(hypothesis))));
 
   private static String hypothesis(String incidentId) {
     if (incidentId == null) {
@@ -444,8 +452,40 @@ class JabetRuntimePersistenceTest {
     assertThat(resolver.resolve(ref, new NodeId("root/1")))
         .hasValueSatisfying(work -> assertThat(work.apply("INC-3")).isEqualTo("hypothesis for INC-3"));
     assertThat(resolver.resolve(ref, new NodeId("root/0"))).isEmpty();   // not a task node
-    assertThat(resolver.resolve(new TreeRef("unknown", ref.fingerprint()), new NodeId("root/1"))).isEmpty();
-    assertThat(resolver.resolve(new TreeRef(TREE, "changed"), new NodeId("root/1"))).isEmpty();
+    assertThat(resolver.resolve(new TreeRef("unknown", 1, ref.fingerprint()), new NodeId("root/1"))).isEmpty();
+    assertThat(resolver.resolve(new TreeRef(TREE, 1, "changed"), new NodeId("root/1"))).isEmpty();
+    assertThat(resolver.resolve(new TreeRef(TREE, 2, ref.fingerprint()), new NodeId("root/1"))).isEmpty();
+  }
+
+  @Test
+  void resumesRunsWithTheirVersionAndStartsNewOnesWithTheLatest() throws Exception {
+    // given: pod A only has version 1 and hands its run over; pod B has both versions
+    JabetRuntime podA = pod("pod-a");
+    JabetRun<Investigation> oldRun = podA.start(TREE, new Investigation("INC-1"));
+    await(() -> executor.pendingTasks().size() == 1);
+    podA.close();
+    JabetRuntime podB = pod("pod-b").register(TREE, 2, changedTree, Investigation.class);
+    TreeRef v2 = new TreeRef(TREE, 2, JabetTrees.fingerprint(changedTree));
+
+    // when
+    int recovered = podB.recoverRuns();
+    JabetRun<Investigation> resumed = podB.<Investigation>find(oldRun.id()).orElseThrow();
+    JabetRun<Investigation> newRun = podB.start(TREE, new Investigation("INC-2"));
+    await(() -> executor.pendingTasks().size() == 2);
+    Map<TreeRef, Long> activeRuns = podB.countActiveRuns();
+    executor.completeAll();
+
+    // then
+    assertThat(recovered).isEqualTo(1);
+    assertThat(podB.registeredTrees()).containsExactlyInAnyOrder(ref, v2);
+    assertThat(activeRuns).containsExactlyInAnyOrderEntriesOf(Map.of(ref, 1L, v2, 1L));
+    assertThat(resumed.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(newRun.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(blackboard(store.load(oldRun.id()).orElseThrow()).getLog())
+        .containsExactly("loaded INC-1", "hypothesis for INC-1");
+    assertThat(blackboard(store.load(newRun.id()).orElseThrow()).getLog())
+        .containsExactly("audit", "loaded INC-2", "hypothesis for INC-2");
+    assertThat(podB.countActiveRuns()).isEmpty();
   }
 
   @Test
@@ -455,12 +495,7 @@ class JabetRuntimePersistenceTest {
     JabetRun<Investigation> run = podA.start(TREE, new Investigation("INC-1"));
     await(() -> executor.pendingTasks().size() == 1);
     podA.close();
-    JabetRuntime podB = pod("pod-b", Jabet.tree(services, root -> root
-        .sequence(seq -> seq
-            .action(bb -> bb.getLog().add("audit"))
-            .action(bb -> bb.getLog().add("loaded " + bb.getIncidentId()))
-            .asyncAction(Investigation::getIncidentId, JabetRuntimePersistenceTest::hypothesis,
-                (bb, hypothesis) -> bb.getLog().add(hypothesis)))));
+    JabetRuntime podB = pod("pod-b", changedTree);
     JabetRuntime podC = pod("pod-c");
 
     // when

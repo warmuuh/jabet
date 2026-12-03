@@ -332,8 +332,30 @@ The builder assigns path-based node IDs (`root`, `root/0`, `root/1/0`, ...), so 
 `TreeState` still matches the tree after it is rebuilt, as long as the structure is unchanged.
 `JabetTrees.fingerprint(tree)` hashes that structure (node types, nesting, labels and kinds; not
 lambdas or settings like retry counts). The runtime stores it with every run and task and only
-resumes a run, or runs a task, with a registered tree of the same name *and* fingerprint, so a
-changed tree never misreads the state of a run that started with the old one.
+resumes a run, or runs a task, with a registered tree of the same name, version *and*
+fingerprint, so a changed tree never misreads the state of a run that started with the old one.
+
+### Changing a tree: versions
+
+To change a tree while runs are in progress, register the changed tree as a new version and keep
+the old one until its runs have finished. New runs start with the latest version; running ones stay
+on the version they started with, also when they move to another pod:
+
+```java
+runtime
+    .register("incident", 1, IncidentAgentV1.tree(services), Incident.class)  // until its runs are done
+    .register("incident", 2, IncidentAgent.tree(services), Incident.class);   // new runs
+
+runtime.countActiveRuns();  // {incident@1#3f9c…=4, incident@2#a71e…=12}: v1 can go at 0
+```
+
+`register(name, tree, type)` registers version 1. Bump the version for any change that a running
+run must not see: a changed structure (it changes the fingerprint, and a pod with only the changed
+tree would leave the old runs alone), but also changed behavior in the same structure (a lambda,
+a prompt), which the fingerprint can't detect. All pods must register the same versions. During a
+rolling deployment, old pods keep running the version-1 runs and their tasks, new pods take new
+runs and pick up version-1 runs that old pods hand over. `countActiveRuns()` counts runs of all
+pods; a version that no pod registers anymore but still has runs points to runs that were stranded.
 
 ### Running trees
 
@@ -510,6 +532,8 @@ JabetTreeDefinition<Incident> incidentInvestigation(LlmClient client) {
 }
 ```
 
+A changed tree is a second bean with `.withVersion(2)`, next to the old definition.
+
 To tick a tree by hand (e.g. in tests), give each run its own `TreeState`:
 
 ```java
@@ -638,9 +662,8 @@ from its own knowledge; pass e.g. a web search with Spring AI `@Tool` methods as
 
 ## Limitations
 
-- Changing a tree's structure strands runs that are in progress: pods with the changed tree leave
-  them alone (fingerprint mismatch), so only pods with the old tree can resume them (no tree
-  versioning yet).
+- Runs in progress can't move to a new tree version: the old version stays registered until they
+  are done (no migration of a run's state between versions).
 - Open work and known gaps are tracked in [GitHub issues](https://github.com/warmuuh/jabet/issues).
 - `run.update(...)` only reaches runs owned by the same pod; use `runtime.signal(...)` across pods.
 

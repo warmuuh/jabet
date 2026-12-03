@@ -10,6 +10,7 @@ import com.github.warmuuh.jabet.spi.StoredRun;
 import java.time.Duration;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -82,6 +83,11 @@ public final class FlakyRunStore implements RunStore {
   @Override
   public List<RunId> findTakeoverCandidates(Collection<TreeRef> trees, int limit) {
     return delegate.findTakeoverCandidates(trees, limit);
+  }
+
+  @Override
+  public Map<TreeRef, Long> countActiveRuns() {
+    return delegate.countActiveRuns();
   }
 
   @Override

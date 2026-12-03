@@ -42,7 +42,7 @@ import org.junit.jupiter.api.Test;
 /** Contract every {@link JabetCodec} must fulfil; extend it in the codec's tests. */
 public abstract class AbstractCodecTest {
 
-  private static final TreeRef TREE = new TreeRef("investigation", "0123456789abcdef");
+  private static final TreeRef TREE = new TreeRef("investigation", 1, "0123456789abcdef");
 
   protected abstract JabetCodec createCodec();
 

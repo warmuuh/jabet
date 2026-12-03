@@ -99,9 +99,11 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
     TaskId taskId = TaskId.random();
     jdbc.inTransaction(connection -> {
       Jdbc.update(connection, """
-          insert into jabet_task (task_id, run_id, tree_name, tree_fingerprint, node_id, input, status)
-          values (?, ?, ?, ?, ?, ?, 'PENDING')""",
+          insert into jabet_task (task_id, run_id, tree_name, tree_version, tree_fingerprint, node_id, input,
+                                  status)
+          values (?, ?, ?, ?, ?, ?, ?, 'PENDING')""",
           taskId.id(), request.runId().id(), request.treeName(),
+          request.tree() == null ? null : request.tree().version(),
           request.tree() == null ? null : request.tree().fingerprint(), request.nodeId().id(),
           codec.encodeValue(request.input()));
       notify(connection, CHANNEL_NEW, taskId.id());
@@ -230,18 +232,17 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
              set status = 'RUNNING', worker = ?, attempts = attempts + 1,
                  claimed_until = now() + (? * interval '1 millisecond')
            where task_id = (select task_id from jabet_task
-                             where (tree_name, tree_fingerprint) in (select * from unnest(?::text[], ?::text[]))
+                             where """ + TreeRefs.MATCH + """
                                and (status = 'PENDING'
                                     or (status = 'RUNNING' and claimed_until < now() and attempts < ?))
                              order by created_at
                              for update skip locked
                              limit 1)
-          returning task_id, run_id, tree_name, tree_fingerprint, node_id, input""",
+          returning task_id, run_id, tree_name, tree_version, tree_fingerprint, node_id, input""",
           row -> new ClaimedTask(new TaskId(row.getString("task_id")), new RunId(row.getString("run_id")),
-              new TreeRef(row.getString("tree_name"), row.getString("tree_fingerprint")),
-              new NodeId(row.getString("node_id")), row.getString("input")),
+              TreeRefs.read(row), new NodeId(row.getString("node_id")), row.getString("input")),
           workerName, claimDuration.toMillis(), TreeRefs.names(connection, trees),
-          TreeRefs.fingerprints(connection, trees), maxAttempts)
+          TreeRefs.versions(connection, trees), TreeRefs.fingerprints(connection, trees), maxAttempts)
           .stream().findFirst();
     });
   }
@@ -256,12 +257,13 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
            set status = 'FAILED', error_kind = 'ERROR', finished_at = now(),
                error = 'gave up after ' || attempts || ' attempts: the worker died or stopped its heartbeat every time'
          where task_id in (select task_id from jabet_task
-                            where (tree_name, tree_fingerprint) in (select * from unnest(?::text[], ?::text[]))
+                            where """ + TreeRefs.MATCH + """
                               and status = 'RUNNING' and claimed_until < now() and attempts >= ?
                             for update skip locked)
         returning run_id, task_id""",
         row -> row.getString("run_id") + " " + row.getString("task_id"),
-        TreeRefs.names(connection, trees), TreeRefs.fingerprints(connection, trees), maxAttempts);
+        TreeRefs.names(connection, trees), TreeRefs.versions(connection, trees),
+        TreeRefs.fingerprints(connection, trees), maxAttempts);
     for (String payload : givenUp) {
       notify(connection, CHANNEL_DONE, payload);
     }

@@ -267,9 +267,11 @@ text renderer for trees (`JabetTrees.render`); tracing and a live tree view are 
 - **No planner.** Unlike Embabel, jabet doesn't find a path to a goal or extend itself when you add
   actions. Open-ended agents ("use whatever tools until you're done") are a single `llm.withTools`
   node, not a tree.
-- **No tree versioning (#6).** Node ids come from the structure; changing a tree breaks runs that
-  are still in progress. LangGraph (state keyed by node name) and Embabel (snapshots of domain
-  objects) are more forgiving here.
+- **Tree changes need a new version.** Node ids come from the structure, so a run in progress
+  can't continue with a changed tree: the old version stays registered until its runs are done
+  (versions side by side, guarded by a structure fingerprint; no migration of running runs).
+  LangGraph (state keyed by node name) and Embabel (snapshots of domain objects) are more forgiving
+  here.
 - **Gaps:** no dynamic parallel fan-out over a list (#22, `forEach` is sequential), no streaming of
   tokens, no tracing or live view yet (#10), only an in-memory `HumanChannel` (#5), idle cost of many
   waiting runs (#15), Postgres as the only distributed backend (#7).

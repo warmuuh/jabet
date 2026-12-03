@@ -25,7 +25,7 @@ class InMemoryRunStoreTest extends AbstractRunStoreTest {
     MutableClock clock = new MutableClock();
     InMemoryRunStore store = new InMemoryRunStore(clock);
     RunId runId = RunId.random();
-    store.create(new StoredRun(runId, new TreeRef("investigation", "0123456789abcdef"), "state", "bb", 0, RunStatus.ACTIVE),
+    store.create(new StoredRun(runId, new TreeRef("investigation", 1, "0123456789abcdef"), "state", "bb", 0, RunStatus.ACTIVE),
         "pod-a", Duration.ofSeconds(30));
 
     // when

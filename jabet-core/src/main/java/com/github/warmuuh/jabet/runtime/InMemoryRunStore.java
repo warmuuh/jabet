@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.stream.Collectors;
 
 /**
  * {@link RunStore} in this JVM; several runtimes sharing one instance behave like several pods. Its
@@ -128,6 +129,13 @@ public final class InMemoryRunStore implements RunStore {
         .map(entry -> entry.run().runId())
         .limit(limit)
         .toList();
+  }
+
+  @Override
+  public synchronized Map<TreeRef, Long> countActiveRuns() {
+    return runs.values().stream()
+        .filter(entry -> entry.run().status() == RunStatus.ACTIVE)
+        .collect(Collectors.groupingBy(entry -> entry.run().tree(), Collectors.counting()));
   }
 
   @Override
