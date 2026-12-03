@@ -354,4 +354,23 @@ JUnit Jupiter 6 + AssertJ, in each module's `src/test/java`. Assert on results; 
 
 ## Commits
 
-Semantic commit messages (`feat:`, `fix:`, `refactor:`, `docs:` ...).
+Always use [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`,
+`refactor:`, `docs:`, `test:`, `chore:`, `ci:` ...): release-please derives the next version and
+the changelog from them. `feat:` bumps the minor version, `fix:` (and `perf:`) the patch version, a
+`!` after the type (`feat!:`) or a `BREAKING CHANGE:` footer a breaking change (minor while < 1.0,
+major afterwards). Other types don't trigger a release. A PR title must follow the same format
+(squash merges use it as the commit message).
+
+## CI and releases
+
+- `.github/workflows/build.yml` runs `mvn verify` (with Docker for Testcontainers) for every PR and
+  push to `main`.
+- `.github/workflows/release.yml` runs release-please on `main` (`release-please-config.json`,
+  `.release-please-manifest.json`). It keeps a release PR open (changelog + version); merging it
+  tags `vX.Y.Z`, creates the GitHub release and publishes all modules except `jabet-examples` to
+  Maven Central (Central Portal, `-Prelease`: sources, javadoc, GPG signatures).
+- The version in the poms is the CI-friendly `${revision}` (`0.0.0-SNAPSHOT` locally); the release
+  build passes `-Drevision=X.Y.Z`, and `flatten-maven-plugin` resolves it in installed / published
+  poms. Never put a fixed version into a module pom.
+- Secrets: `CENTRAL_USERNAME` / `CENTRAL_TOKEN` (Central Portal user token), `GPG_PRIVATE_KEY`
+  (armored), `GPG_PASSPHRASE`.
