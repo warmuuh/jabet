@@ -658,3 +658,7 @@ Requires Java 25 and Maven; the `jabet-postgres`, `jabet-starter` and `jabet-exa
 mvn install                  # all modules
 mvn test -pl jabet-core      # just the core
 ```
+
+## License
+
+[MIT](LICENSE)
