@@ -8,6 +8,7 @@ import com.github.warmuuh.jabet.JabetServices;
 import com.github.warmuuh.jabet.exception.JabetException;
 import com.github.warmuuh.jabet.support.MutableClock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -84,6 +85,38 @@ class JabetCooldownTest {
     // then
     assertThat(result).isEqualTo(TickResult.SUCCESS);
     assertThat(treeState.isEmpty()).isFalse(); // cooling down again
+  }
+
+  @Test
+  void requestsWakeUpAtEndOfCooldown() {
+    // given
+    TreeState treeState = new TreeState();
+    Instant end = clock.instant().plusSeconds(30);
+
+    // when
+    tree.onTick(blackboard, treeState);
+    Instant afterChildFinished = treeState.takeWakeUpRequest();
+    clock.advance(Duration.ofSeconds(10));
+    tree.onTick(blackboard, treeState);
+    Instant whileCooling = treeState.takeWakeUpRequest();
+
+    // then
+    assertThat(afterChildFinished).isEqualTo(end);
+    assertThat(whileCooling).isEqualTo(end);
+  }
+
+  @Test
+  void requestsNoWakeUpWhileChildIsRunning() {
+    // given
+    JabetNode<List<String>, ?> running = Jabet.tree(services, root -> root
+        .cooldown(Duration.ofSeconds(30), c -> c.actionWithResult(bb -> TickResult.RUNNING)));
+    TreeState treeState = new TreeState();
+
+    // when
+    running.onTick(blackboard, treeState);
+
+    // then
+    assertThat(treeState.takeWakeUpRequest()).isNull();
   }
 
   @Test

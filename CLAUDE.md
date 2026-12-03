@@ -221,8 +221,8 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 - Services: a node that needs infrastructure gets it from `JabetServices` in its builder method
   (constructor argument), never from a static or from the blackboard. Time always comes from the
   services' `Clock`, never `Instant.now()`.
-- Time-based nodes (`Timeout`, `Retry` with a `Backoff`) must call `treeState.requestWakeUpAt(deadline)` while
-  `RUNNING`, otherwise the runtime only notices the deadline after its idle interval.
+- Time-based nodes (`Timeout`, `Retry` with a `Backoff`, `Cooldown`) must call `treeState.requestWakeUpAt(deadline)` whenever
+  they are ticked before their deadline (`Cooldown` also while returning `FAILURE`), otherwise the runtime only notices the deadline after its idle interval.
 - `TaskExecutor` implementations must call completion listeners only after `poll` returns the
   terminal status (the in-memory one uses `FutureTask.done()`), or a woken run sees `Pending` and
   sleeps again. They must run work inside `TaskContext.callWithin(request, ...)`.
