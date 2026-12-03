@@ -43,8 +43,10 @@ public final class InMemoryTaskExecutor implements TaskExecutor, AutoCloseable {
         () -> TaskContext.callWithin(request, () -> work.apply(request.input()))) {
       @Override
       protected void done() {
-        // called after the result is set, so a woken-up run sees the terminal status
-        if (!isCancelled()) {
+        if (request.skipNotify()) {
+          tasks.remove(taskId); // nobody polls it
+        } else if (!isCancelled()) {
+          // called after the result is set, so a woken-up run sees the terminal status
           listeners.forEach(listener -> listener.taskFinished(request.runId(), taskId));
         }
       }

@@ -83,7 +83,7 @@ together therefore cause one tick, not ten. A run wakes up for these reasons:
 
 | Source | Mechanism |
 |---|---|
-| A task of the run finished (on any pod) | `TaskCompletionListener` → `run.wakeUp()` |
+| A task of the run finished (on any pod), unless it is fire-and-forget (`skipNotify`) | `TaskCompletionListener` → `run.wakeUp()` |
 | An event was signalled (from any pod) | `RunEventListener` → `run.eventsArrived()` |
 | Local `update` / `wakeUp` / `cancel` / `handOver` | mailbox entry |
 | A node's deadline (`Timeout`, `Retry` backoff, end of a `Cooldown` or `Delay`) | `requestWakeUpAt` shortens the wait |
@@ -211,6 +211,8 @@ ticks once more before its save fails. As a result:
   the run over, where `keep` are the tasks its nodes wait for in the loaded state
   (`TaskNode.pendingTask`). An orphan may already have started or finished, so task work must still
   be **idempotent** (at-least-once, as with claim expiry).
+  Fire-and-forget tasks are never in `keep` (no node waits for them), so one that is still open at
+  a takeover is cancelled too; that's accepted for best-effort side effects.
 - **Events** are not affected: they are deleted in the same transaction as the save (see
   [event-handling.md](event-handling.md)).
 
@@ -290,7 +292,9 @@ stateDiagram-v2
   would go from pod to pod forever.
 - **Finish** writes the result only `where worker = me and status = 'RUNNING'`. A worker whose task
   was reclaimed or cancelled meanwhile can't overwrite the result, and its late result is dropped.
-  On success it notifies `jabet_task_done` with `"<runId> <taskId>"`.
+  On success it notifies `jabet_task_done` with `"<runId> <taskId>"`, except for tasks with
+  `skip_notify` (submitted by `fireAndForget`, `TaskRequest.skipNotify()`): nobody waits for them,
+  so neither finishing nor giving up on them wakes the run.
 - **Cancel** (called by the owner when a node is cancelled or preempted) sets `CANCELLED` and
   notifies `jabet_task_cancel`. The pod that runs the task interrupts the worker thread. Cancelling
   doesn't notify completion listeners, because the node that cancelled has already forgotten the

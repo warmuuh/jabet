@@ -30,6 +30,7 @@ public final class ManualTaskExecutor implements TaskExecutor {
   private final Map<TaskId, NodeId> nodes = new HashMap<>();
   private final Map<TaskId, RunId> runs = new HashMap<>();
   private final Set<TaskId> cancelled = new HashSet<>();
+  private final Set<TaskId> skipNotify = new HashSet<>();
   private final List<TaskCompletionListener> listeners = new ArrayList<>();
   private final List<TaskWorkResolver> resolvers = new ArrayList<>();
 
@@ -39,6 +40,9 @@ public final class ManualTaskExecutor implements TaskExecutor {
     pending.put(taskId, () -> TaskContext.callWithin(request, () -> work.apply(request.input())));
     nodes.put(taskId, request.nodeId());
     runs.put(taskId, request.runId());
+    if (request.skipNotify()) {
+      skipNotify.add(taskId);
+    }
     return taskId;
   }
 
@@ -75,13 +79,17 @@ public final class ManualTaskExecutor implements TaskExecutor {
         .forEach(this::cancel);
   }
 
-  /** Runs the task's work now. */
+  /** Runs the task's work now; notifies listeners unless it was submitted with {@code skipNotify}. */
   public synchronized void complete(TaskId taskId) {
     Callable<?> work = pending.remove(taskId);
     try {
       done.put(taskId, new TaskStatus.Succeeded(work.call()));
     } catch (Exception e) {
       done.put(taskId, TaskStatus.Failed.of(e));
+    }
+    if (skipNotify.contains(taskId)) {
+      done.remove(taskId); // fire-and-forget: nobody polls it
+      return;
     }
     listeners.forEach(listener -> listener.taskFinished(runs.get(taskId), taskId));
   }

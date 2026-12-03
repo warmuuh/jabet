@@ -118,12 +118,12 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
     jdbc.inTransaction(connection -> {
       Jdbc.update(connection, """
           insert into jabet_task (task_id, run_id, tree_name, tree_version, tree_fingerprint, node_id, input,
-                                  status)
-          values (?, ?, ?, ?, ?, ?, ?, 'PENDING')""",
+                                  skip_notify, status)
+          values (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')""",
           taskId.id(), request.runId().id(), request.treeName(),
           request.tree() == null ? null : request.tree().version(),
           request.tree() == null ? null : request.tree().fingerprint(), request.nodeId().id(),
-          codec.encodeValue(request.input()));
+          codec.encodeValue(request.input()), request.skipNotify());
       notify(connection, CHANNEL_NEW, taskId.id());
       return null;
     });
@@ -235,7 +235,7 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
   // --- workers
 
   private record ClaimedTask(TaskId taskId, RunId runId, TreeRef tree, NodeId nodeId, String input,
-                             int attempts) {}
+                             int attempts, boolean skipNotify) {}
 
   private void work() {
     while (!closed) {
@@ -278,10 +278,11 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
                              order by created_at
                              for update skip locked
                              limit 1)
-          returning task_id, run_id, tree_name, tree_version, tree_fingerprint, node_id, input, attempts""",
+          returning task_id, run_id, tree_name, tree_version, tree_fingerprint, node_id, input, attempts,
+                    skip_notify""",
           row -> new ClaimedTask(new TaskId(row.getString("task_id")), new RunId(row.getString("run_id")),
               TreeRefs.read(row), new NodeId(row.getString("node_id")), row.getString("input"),
-              row.getInt("attempts")),
+              row.getInt("attempts"), row.getBoolean("skip_notify")),
           workerName, claimDuration.toMillis(), TreeRefs.names(connection, trees),
           TreeRefs.versions(connection, trees), TreeRefs.fingerprints(connection, trees), maxAttempts)
           .stream().findFirst();
@@ -301,15 +302,17 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
                             where """ + TreeRefs.MATCH + """
                               and status = 'RUNNING' and claimed_until < now() and attempts >= ?
                             for update skip locked)
-        returning run_id, task_id, tree_name, tree_version, tree_fingerprint""",
+        returning run_id, task_id, tree_name, tree_version, tree_fingerprint, skip_notify""",
         row -> {
           meterRegistry.counter(JabetMetrics.TASKS_GIVEN_UP, JabetMetrics.treeTags(TreeRefs.read(row))).increment();
-          return row.getString("run_id") + " " + row.getString("task_id");
+          return row.getBoolean("skip_notify") ? null : row.getString("run_id") + " " + row.getString("task_id");
         },
         TreeRefs.names(connection, trees), TreeRefs.versions(connection, trees),
         TreeRefs.fingerprints(connection, trees), maxAttempts);
     for (String payload : givenUp) {
-      notify(connection, CHANNEL_DONE, payload);
+      if (payload != null) { // fire-and-forget tasks don't wake their run
+        notify(connection, CHANNEL_DONE, payload);
+      }
     }
   }
 
@@ -325,7 +328,8 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
     TaskStatus.Failed failed = null;
     try {
       Object input = codec.decodeValue(task.input());
-      TaskRequest request = new TaskRequest(task.runId(), task.tree(), task.nodeId(), input);
+      TaskRequest request = new TaskRequest(task.runId(), task.tree(), task.nodeId(), input,
+          task.skipNotify());
       result = codec.encodeValue(TaskContext.callWithin(request, () -> work.get().apply(input)));
     } catch (RuntimeException e) {
       failed = TaskStatus.Failed.of(e);
@@ -346,7 +350,10 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
     return Optional.empty();
   }
 
-  /** Stores the outcome unless the task was cancelled or reclaimed meanwhile, then notifies all pods. */
+  /**
+   * Stores the outcome unless the task was cancelled or reclaimed meanwhile, then notifies all pods
+   * (except for fire-and-forget tasks).
+   */
   private void finish(ClaimedTask task, String result, TaskStatus.Failed failed) {
     jdbc.inTransaction(connection -> {
       int updated = Jdbc.update(connection, """
@@ -358,7 +365,7 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
           failed == null ? null : failed.kind().name(),
           failed == null ? null : failed.type(),
           task.taskId().id(), workerName);
-      if (updated > 0) {
+      if (updated > 0 && !task.skipNotify()) {
         notify(connection, CHANNEL_DONE, task.runId().id() + " " + task.taskId().id());
       }
       return null;

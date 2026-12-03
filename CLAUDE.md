@@ -152,7 +152,8 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   generic factory result breaks inference of `BB` from the target type).
 - `core/` – engine: `JabetNode` (contract), `JabetAbstractNode` (holds `NodeId` + initial memory and
   `getMemory`/`setMemory`/`resetMemory` helpers), `TreeState`, `NodeMemory`, `TickResult`, and the
-  node implementations: leaves `JabetAction`, `JabetCondition`, `JabetAsyncAction`, `JabetRequestReply`, `JabetDelay`; composites
+  node implementations: leaves `JabetAction`, `JabetCondition`, `JabetAsyncAction`, `JabetRequestReply`, `JabetDelay`,
+  `JabetFireAndForget` (submits a `SideEffect` as a `skipNotify` task and succeeds, no memory); composites
   `JabetSequence`, `JabetSelector`, `JabetParallel`, `JabetReactiveSequence`, `JabetReactiveSelector`,
   `JabetChoose` (decision as a task, input `Choice`, result mapped to the index by `apply`),
   `JabetOnFailure` (body + handler, binds the body's `Failure` into the blackboard); decorators (sealed base `JabetDecorator`) `JabetInverter`, `JabetForceSuccess`,
@@ -225,7 +226,8 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   they are ticked before their deadline (`Cooldown` also while returning `FAILURE`), otherwise the runtime only notices the deadline after its idle interval.
 - `TaskExecutor` implementations must call completion listeners only after `poll` returns the
   terminal status (the in-memory one uses `FutureTask.done()`), or a woken run sees `Pending` and
-  sleeps again. They must run work inside `TaskContext.callWithin(request, ...)`.
+  sleeps again. For `TaskRequest.skipNotify()` tasks (fire-and-forget) they call no listeners at
+  all, and nobody polls them (local executors may forget them when they finish). They must run work inside `TaskContext.callWithin(request, ...)`.
 - `RunStore` implementations: `appendEvent` only for active runs; `save` deletes the consumed
   events in the same transaction; once `addEventListener` returns, notifications must arrive
   (the Postgres store waits until `LISTEN` is active). The runtime still rechecks pending events

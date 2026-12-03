@@ -206,10 +206,30 @@ JabetNode<Incident, ?> tree = Jabet.<Incident>tree(root -> root
 | `reactiveSequence(...)` | like `sequence`, but re-checks all children every tick; a failing earlier child cancels the running one |
 | `reactiveSelector(...)` | like `selector`, but re-checks all children every tick; an earlier child that succeeds or runs cancels the running one |
 | `asyncAction(input, work, apply)` | runs `work` in the background, `RUNNING` until done; `FAILURE` if any step throws |
+| `fireAndForget(input, work)` | submits `work` as a task and succeeds right away, without waiting for it; best-effort side effects like a "still processing..." heartbeat (see below) |
 | `parallel(policy, ...)` | ticks all children; `REQUIRE_ALL` or `REQUIRE_ONE` decides, the rest are cancelled |
 | `timeout(duration, ...)` | `FAILURE` and cancels the child if it still runs after `duration` |
 | `cooldown(duration, ...)` | after the child finishes, `FAILURE` without ticking it until `duration` has passed |
 | `delay(duration)` | `RUNNING` until `duration` has passed since its first tick, then `SUCCESS`; e.g. wait before posting a heartbeat or polling again |
+
+`fireAndForget` doesn't return `RUNNING`, so inside a `reactiveSequence` it doesn't preempt a long
+task that comes after it. A heartbeat while an analysis runs:
+
+```java
+.reactiveSequence("analyse-with-heartbeat", s -> s
+    .forceSuccess(f -> f
+        .cooldown(Duration.ofMinutes(1), c -> c
+            .fireAndForget("still-processing",
+                bb -> bb.thread(),
+                thread -> notifier.post(thread, "still processing..."))))
+    .asyncAction("analyse", bb -> bb.input(), input -> analyse(input),
+        (bb, result) -> bb.setResult(result)))
+```
+
+It is best-effort. The task runs at least once like every task (on any pod), but nobody waits for
+it: its completion doesn't wake the run, and failures only show in the `jabet.task` metrics. It may
+also be dropped (cancelled as an orphan when another pod takes the run over), or run after the run
+has finished.
 
 Every factory method takes an optional label as first argument, e.g.
 `.action("load incident", bb -> bb.load())`, `.sequence("investigate", steps -> ...)` or
