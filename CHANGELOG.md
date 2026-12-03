@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/warmuuh/jabet/compare/v0.1.0...v0.1.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* declare a project name in every module pom ([f680a9d](https://github.com/warmuuh/jabet/commit/f680a9d49406de0b8c985ba396b615586495b198))
+
 ## 0.1.0 (2026-12-03)
 
 
