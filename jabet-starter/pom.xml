@@ -45,6 +45,12 @@
             <artifactId>spring-ai-client-chat</artifactId>
             <optional>true</optional>
         </dependency>
+        <!-- health indicator, when the application uses Spring Boot's health support (actuator) -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-health</artifactId>
+            <optional>true</optional>
+        </dependency>
 
         <dependency>
             <groupId>com.github.warmuuh</groupId>

@@ -7,13 +7,16 @@ import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.jackson.JacksonCodec;
+import com.github.warmuuh.jabet.metrics.JabetMetrics;
 import com.github.warmuuh.jabet.spi.JabetCodec;
 import com.github.warmuuh.jabet.spi.TaskExecutor;
 import com.github.warmuuh.jabet.spi.TaskId;
+import com.github.warmuuh.jabet.spi.TaskQueueStats;
 import com.github.warmuuh.jabet.spi.TaskRequest;
 import com.github.warmuuh.jabet.spi.TaskStatus;
 import com.github.warmuuh.jabet.spi.TaskWorkResolver;
 import com.github.warmuuh.jabet.support.AbstractTaskExecutorTest;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -40,6 +43,7 @@ class PostgresTaskExecutorTest extends AbstractTaskExecutorTest {
   private final RunId runId = RunId.random();
   private final CountDownLatch started = new CountDownLatch(1);
   private final CountDownLatch interrupted = new CountDownLatch(1);
+  private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
 
   @Override
   protected TaskExecutor createExecutor() {
@@ -159,6 +163,8 @@ class PostgresTaskExecutorTest extends AbstractTaskExecutorTest {
     assertThat(new Jdbc(dataSource).queryOne("select attempts, worker from jabet_task where task_id = ?",
         row -> row.getInt("attempts") + " " + row.getString("worker"), taskId.id()))
         .contains("2 pod-b-" + runId);
+    assertThat(registry.get(JabetMetrics.TASKS_RECLAIMED).tags(JabetMetrics.treeTags(tree())).counter().count())
+        .isEqualTo(1);
   }
 
   @Test
@@ -179,6 +185,7 @@ class PostgresTaskExecutorTest extends AbstractTaskExecutorTest {
         .workerName("pod-b-" + runId)
         .pollInterval(Duration.ofMillis(200))
         .maxAttempts(3)
+        .meterRegistry(registry)
         .build();
     executors.add(executor);
     executor.attach(new TestResolver(input -> {
@@ -194,6 +201,41 @@ class PostgresTaskExecutorTest extends AbstractTaskExecutorTest {
     });
     assertThat(notified.await(10, TimeUnit.SECONDS)).isTrue();
     assertThat(ran).isFalse();
+    assertThat(registry.get(JabetMetrics.TASKS_GIVEN_UP).tags(JabetMetrics.treeTags(tree())).counter().count())
+        .isEqualTo(1);
+  }
+
+  @Test
+  void reportsOpenTasksPerTree() throws Exception {
+    // given: no worker knows the tree
+    PostgresTaskExecutor executor = pod("pod-a", null);
+    executor.submit(request("first"), input -> null);
+    executor.submit(request("second"), input -> null);
+    Thread.sleep(20); // so that the oldest task has an age
+
+    // when
+    TaskQueueStats stats = executor.queueStats().get(tree());
+
+    // then
+    assertThat(stats.pending()).isEqualTo(2);
+    assertThat(stats.running()).isZero();
+    assertThat(stats.oldestPending()).isPositive();
+  }
+
+  @Test
+  void reportsBusyWorkers() throws Exception {
+    // given
+    PostgresTaskExecutor executor = pod("pod-a", this::blockUntilInterrupted);
+
+    // when
+    executor.submit(request("query"), input -> null);
+    assertThat(started.await(10, TimeUnit.SECONDS)).isTrue();
+
+    // then
+    assertThat(registry.get(JabetMetrics.WORKERS_BUSY).tag("worker", "pod-a-" + runId).gauge().value())
+        .isEqualTo(1);
+    assertThat(registry.get(JabetMetrics.WORKERS_CAPACITY).tag("worker", "pod-a-" + runId).gauge().value())
+        .isEqualTo(4);
   }
 
   /** An executor without workers whose listener is known to be active, counting down on {@code taskId}. */
@@ -225,6 +267,7 @@ class PostgresTaskExecutorTest extends AbstractTaskExecutorTest {
         .workerName(name + "-" + runId)
         .claimDuration(Duration.ofSeconds(5))
         .pollInterval(Duration.ofMillis(200))
+        .meterRegistry(registry)
         .build();
     if (work != null) {
       executor.attach(new TestResolver(work));

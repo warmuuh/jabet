@@ -19,6 +19,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param eventExpiry drop events that waited longer than this in a run's inbox; kept until the run
  *     ends if not set
  * @param postgres settings of the Postgres backend
+ * @param metrics settings of the metrics
  */
 @ConfigurationProperties("jabet")
 public record JabetProperties(
@@ -28,7 +29,8 @@ public record JabetProperties(
     @DefaultValue("true") boolean recoverAutomatically,
     Duration retention,
     Duration eventExpiry,
-    @DefaultValue Postgres postgres) {
+    @DefaultValue Postgres postgres,
+    @DefaultValue Metrics metrics) {
 
   public JabetProperties {
     if (owner == null || owner.isBlank()) {
@@ -55,6 +57,20 @@ public record JabetProperties(
       @DefaultValue("30s") Duration claimDuration,
       @DefaultValue("1s") Duration pollInterval,
       @DefaultValue("5") int maxAttempts) {
+  }
+
+  /** @param cluster gauges of all instances, queried from the store */
+  public record Metrics(@DefaultValue Cluster cluster) {
+  }
+
+  /**
+   * @param enabled report the cluster gauges (active and unowned runs, open tasks of all
+   *     instances); enable it on one instance or deployment, as every instance reports the same values
+   * @param interval how often the store is queried; the gauges report the cached values
+   */
+  public record Cluster(
+      @DefaultValue("false") boolean enabled,
+      @DefaultValue("30s") Duration interval) {
   }
 
   private static String defaultOwner() {

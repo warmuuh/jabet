@@ -4,11 +4,13 @@ import com.github.warmuuh.jabet.core.FailureKind;
 import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.core.TreeRef;
+import com.github.warmuuh.jabet.metrics.JabetMetrics;
 import com.github.warmuuh.jabet.spi.JabetCodec;
 import com.github.warmuuh.jabet.spi.TaskCompletionListener;
 import com.github.warmuuh.jabet.spi.TaskContext;
 import com.github.warmuuh.jabet.spi.TaskExecutor;
 import com.github.warmuuh.jabet.spi.TaskId;
+import com.github.warmuuh.jabet.spi.TaskQueueStats;
 import com.github.warmuuh.jabet.spi.TaskRequest;
 import com.github.warmuuh.jabet.spi.TaskStatus;
 import com.github.warmuuh.jabet.spi.TaskWorkResolver;
@@ -17,8 +19,10 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -28,6 +32,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Tags;
 import javax.sql.DataSource;
 import org.postgresql.PGConnection;
 import org.postgresql.PGNotification;
@@ -51,6 +58,10 @@ import org.postgresql.PGNotification;
  *   <li>Rows are kept after completion, so a new owner of a run can still read results, until
  *       {@link #deleteFinishedTasks} removes them (the runtime's retention).</li>
  * </ul>
+ *
+ * <p>With a {@link Builder#meterRegistry meter registry} it reports busy workers and capacity,
+ * re-claimed tasks and tasks given up (see {@link JabetMetrics}). Task durations and counts come
+ * from the services' {@link com.github.warmuuh.jabet.metrics.MeteredTaskExecutor}.
  */
 public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
 
@@ -66,6 +77,7 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
   private final Duration claimDuration;
   private final Duration pollInterval;
   private final int maxAttempts;
+  private final MeterRegistry meterRegistry;
 
   private final List<TaskCompletionListener> listeners = new CopyOnWriteArrayList<>();
   private final List<TaskWorkResolver> resolvers = new CopyOnWriteArrayList<>();
@@ -83,6 +95,12 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
     this.claimDuration = builder.claimDuration;
     this.pollInterval = builder.pollInterval;
     this.maxAttempts = builder.maxAttempts;
+    this.meterRegistry = builder.meterRegistry;
+    Tags worker = Tags.of("worker", workerName);
+    Gauge.builder(JabetMetrics.WORKERS_BUSY, runningHere, Map::size).tags(worker)
+        .description("Tasks running on this pod's workers").register(meterRegistry);
+    Gauge.builder(JabetMetrics.WORKERS_CAPACITY, () -> concurrency).tags(worker)
+        .description("Number of workers on this pod").register(meterRegistry);
     threads.add(Thread.ofVirtual().name("jabet-pg-listener-" + workerName).start(this::listen));
     threads.add(Thread.ofVirtual().name("jabet-pg-heartbeat-" + workerName).start(this::heartbeat));
     for (int i = 0; i < concurrency; i++) {
@@ -167,6 +185,24 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
            and finished_at <= now() - (? * interval '1 millisecond')""", retention.toMillis());
   }
 
+  /** Open tasks per tree version, measured with database time; tasks of unregistered trees are left out. */
+  @Override
+  public Map<TreeRef, TaskQueueStats> queueStats() {
+    Map<TreeRef, TaskQueueStats> stats = new HashMap<>();
+    jdbc.query("""
+        select tree_name, tree_version, tree_fingerprint,
+               count(*) filter (where status = 'PENDING') as pending,
+               count(*) filter (where status = 'RUNNING') as running,
+               coalesce(extract(epoch from now() - min(created_at) filter (where status = 'PENDING')), 0)
+                 * 1000 as oldest_pending_ms
+          from jabet_task
+         where status in ('PENDING', 'RUNNING') and tree_name is not null
+         group by tree_name, tree_version, tree_fingerprint""",
+        row -> stats.put(TreeRefs.read(row), new TaskQueueStats(row.getLong("pending"),
+            row.getLong("running"), Duration.ofMillis(Math.max(0, row.getLong("oldest_pending_ms"))))));
+    return stats;
+  }
+
   @Override
   public void addCompletionListener(TaskCompletionListener listener) {
     listeners.add(listener);
@@ -198,7 +234,8 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
 
   // --- workers
 
-  private record ClaimedTask(TaskId taskId, RunId runId, TreeRef tree, NodeId nodeId, String input) {}
+  private record ClaimedTask(TaskId taskId, RunId runId, TreeRef tree, NodeId nodeId, String input,
+                             int attempts) {}
 
   private void work() {
     while (!closed) {
@@ -206,6 +243,9 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
         Set<TreeRef> trees = knownTrees();
         Optional<ClaimedTask> task = trees.isEmpty() ? Optional.empty() : claim(trees);
         if (task.isPresent()) {
+          if (task.get().attempts() > 1) { // the claim of an earlier attempt expired
+            meterRegistry.counter(JabetMetrics.TASKS_RECLAIMED, JabetMetrics.treeTags(task.get().tree())).increment();
+          }
           execute(task.get());
         } else {
           newTasks.tryAcquire(pollInterval.toMillis(), TimeUnit.MILLISECONDS);
@@ -238,9 +278,10 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
                              order by created_at
                              for update skip locked
                              limit 1)
-          returning task_id, run_id, tree_name, tree_version, tree_fingerprint, node_id, input""",
+          returning task_id, run_id, tree_name, tree_version, tree_fingerprint, node_id, input, attempts""",
           row -> new ClaimedTask(new TaskId(row.getString("task_id")), new RunId(row.getString("run_id")),
-              TreeRefs.read(row), new NodeId(row.getString("node_id")), row.getString("input")),
+              TreeRefs.read(row), new NodeId(row.getString("node_id")), row.getString("input"),
+              row.getInt("attempts")),
           workerName, claimDuration.toMillis(), TreeRefs.names(connection, trees),
           TreeRefs.versions(connection, trees), TreeRefs.fingerprints(connection, trees), maxAttempts)
           .stream().findFirst();
@@ -260,8 +301,11 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
                             where """ + TreeRefs.MATCH + """
                               and status = 'RUNNING' and claimed_until < now() and attempts >= ?
                             for update skip locked)
-        returning run_id, task_id""",
-        row -> row.getString("run_id") + " " + row.getString("task_id"),
+        returning run_id, task_id, tree_name, tree_version, tree_fingerprint""",
+        row -> {
+          meterRegistry.counter(JabetMetrics.TASKS_GIVEN_UP, JabetMetrics.treeTags(TreeRefs.read(row))).increment();
+          return row.getString("run_id") + " " + row.getString("task_id");
+        },
         TreeRefs.names(connection, trees), TreeRefs.versions(connection, trees),
         TreeRefs.fingerprints(connection, trees), maxAttempts);
     for (String payload : givenUp) {
@@ -405,6 +449,7 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
     private Duration claimDuration = Duration.ofSeconds(30);
     private Duration pollInterval = Duration.ofSeconds(1);
     private int maxAttempts = 5;
+    private MeterRegistry meterRegistry = JabetMetrics.none();
 
     private Builder(DataSource dataSource, JabetCodec codec) {
       this.dataSource = dataSource;
@@ -439,6 +484,12 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
         throw new IllegalArgumentException("maxAttempts must be at least 1, was " + maxAttempts);
       }
       this.maxAttempts = maxAttempts;
+      return this;
+    }
+
+    /** Reports the executor's own meters there (default: none); usually the services' registry. */
+    public Builder meterRegistry(MeterRegistry meterRegistry) {
+      this.meterRegistry = meterRegistry;
       return this;
     }
 

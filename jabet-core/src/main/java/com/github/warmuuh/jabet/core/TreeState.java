@@ -23,7 +23,9 @@ import java.util.function.Predicate;
  * {@link #recordFailure}.
  *
  * <p>Besides that, nodes can leave a wake-up request for the tick loop (e.g. a timeout deadline).
- * It is only a hint for the current tick and is not part of the persisted state.
+ * It is only a hint for the current tick and is not part of the persisted state, just like the
+ * failures recorded during the tick, which the runtime takes for its metrics
+ * ({@link #takeRecordedFailures}).
  */
 public class TreeState implements Serializable {
 
@@ -33,13 +35,17 @@ public class TreeState implements Serializable {
    */
   public record InboxEvent(Object event, Instant receivedAt) implements Serializable {}
 
+  private static final int MAX_RECORDED_FAILURES = 100;
+
   private final RunId runId;
   private final TreeRef tree;
   private final Map<NodeId, NodeMemory> memory = new HashMap<>();
   private final List<InboxEvent> events = new ArrayList<>();
   private Failure lastFailure;
   private long failureCount;
+  private Instant startedAt;
   private transient Instant wakeUpAt;
+  private transient List<Failure> recordedFailures;
 
   /** State for a new run of an unregistered tree with a random {@link RunId}, e.g. for manual ticking. */
   public TreeState() {
@@ -75,6 +81,16 @@ public class TreeState implements Serializable {
 
   public RunId runId() {
     return runId;
+  }
+
+  /** When the run started, if known (set by the runtime; missing in states from older versions). */
+  public Optional<Instant> startedAt() {
+    return Optional.ofNullable(startedAt);
+  }
+
+  /** Sets the start time, e.g. when the run starts or when decoding a persisted run. */
+  public void startedAt(Instant startedAt) {
+    this.startedAt = startedAt;
   }
 
   /** The registered tree the run belongs to, or null for trees not registered in a runtime. */
@@ -157,6 +173,22 @@ public class TreeState implements Serializable {
   public void recordFailure(Failure failure) {
     lastFailure = failure;
     failureCount++;
+    if (recordedFailures == null) {
+      recordedFailures = new ArrayList<>();
+    }
+    if (recordedFailures.size() < MAX_RECORDED_FAILURES) { // nobody takes them when ticking manually
+      recordedFailures.add(failure);
+    }
+  }
+
+  /** Returns and clears the failures recorded since the last call (at most 100), e.g. for metrics. */
+  public List<Failure> takeRecordedFailures() {
+    if (recordedFailures == null || recordedFailures.isEmpty()) {
+      return List.of();
+    }
+    List<Failure> result = List.copyOf(recordedFailures);
+    recordedFailures.clear();
+    return result;
   }
 
   /** The most recent failure, see {@link #recordFailure}. */

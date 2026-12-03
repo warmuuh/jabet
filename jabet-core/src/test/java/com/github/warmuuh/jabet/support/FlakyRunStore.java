@@ -32,7 +32,7 @@ public final class FlakyRunStore implements RunStore {
     failingSaves.set(count);
   }
 
-  /** Saves and event reads fail until {@code down(false)}. */
+  /** Saves, loads and event reads fail until {@code down(false)}. */
   public void down(boolean down) {
     this.down.set(down);
   }
@@ -67,6 +67,9 @@ public final class FlakyRunStore implements RunStore {
 
   @Override
   public Optional<StoredRun> load(RunId runId) {
+    if (down.get()) {
+      throw new IllegalStateException("store unavailable");
+    }
     return delegate.load(runId);
   }
 
@@ -88,6 +91,11 @@ public final class FlakyRunStore implements RunStore {
   @Override
   public Map<TreeRef, Long> countActiveRuns() {
     return delegate.countActiveRuns();
+  }
+
+  @Override
+  public Map<TreeRef, Long> countUnownedRuns() {
+    return delegate.countUnownedRuns();
   }
 
   @Override

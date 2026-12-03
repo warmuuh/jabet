@@ -104,6 +104,23 @@ public abstract class AbstractCodecTest {
     assertThat(decodedRunFailure.lastFailure()).contains(new Failure(null, FailureKind.ERROR, null, null));
     assertThat(decodedEmpty.lastFailure()).isEmpty();
     assertThat(decodedEmpty.failureCount()).isZero();
+    assertThat(decoded.takeRecordedFailures()).isEmpty(); // only for the current tick
+  }
+
+  @Test
+  void roundTripsStartTime() {
+    // given
+    JabetCodec codec = createCodec();
+    TreeState state = new TreeState(RunId.random(), TREE);
+    state.startedAt(Instant.parse("2026-12-03T10:15:30.123Z"));
+
+    // when
+    TreeState decoded = codec.decodeState(codec.encodeState(state));
+    TreeState decodedWithout = codec.decodeState(codec.encodeState(new TreeState(RunId.random(), TREE)));
+
+    // then
+    assertThat(decoded.startedAt()).contains(Instant.parse("2026-12-03T10:15:30.123Z"));
+    assertThat(decodedWithout.startedAt()).isEmpty();
   }
 
   @Test

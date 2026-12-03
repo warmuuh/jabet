@@ -44,6 +44,7 @@ source ~/.sdkman/bin/sdkman-init.sh && sdk use java 25-tem && mvn test
 `docs/event-handling.md` (signal → store → inbox → `awaitEvent`/`pollEvent`, exactly-once, HITL).
 `docs/runtime-and-distribution.md` (run loop, wake-ups, leases, takeover, task execution, NOTIFY channels).
 `docs/error-handling.md` (`Failure` recording and kinds, `retry` policies, `onFailure`, infrastructure faults).
+`docs/metrics.md` (every meter with its tags, cluster gauges, health).
 `docs/comparison.md` (jabet vs. LangGraph and Embabel, strengths, weaknesses, when to use jabet;
 update its gaps when the referenced issues are closed).
 Keep these in sync when changing the described mechanisms.
@@ -52,7 +53,8 @@ Keep these in sync when changing the described mechanisms.
 
 Multi-module Maven build, groupId `com.github.warmuuh`:
 
-- `jabet-core` – engine, builder, SPIs, in-memory runtime. **No runtime dependencies.** Also
+- `jabet-core` – engine, builder, SPIs, in-memory runtime, metrics. **Only runtime dependency:
+  Micrometer** (`micrometer-core`). Also
   publishes a test-jar with test helpers and SPI contract tests for backend modules.
 - `jabet-jackson` – `JacksonCodec` (Jackson 3, `tools.jackson`; annotations are still in
   `com.fasterxml.jackson.annotation`). Node memory gets an `@type` class name via a mixin, task
@@ -93,7 +95,10 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   all properties in `jabet-starter/README.md`). `JabetAutoConfiguration` (services, runtime,
   fallback in-memory executor and `JavaSerializationCodec`), `JabetJacksonAutoConfiguration`,
   `JabetPostgresAutoConfiguration` (store, executor, schema init; needs a `DataSource`) and
-  `JabetAgenticAutoConfiguration` (`SpringAiLlmClient`, `InMemoryHumanChannel`); every bean is
+  `JabetAgenticAutoConfiguration` (`SpringAiLlmClient`, `InMemoryHumanChannel`) and
+  `JabetHealthAutoConfiguration` (`JabetHealthIndicator`, needs the optional `spring-boot-health`);
+  the application's `MeterRegistry` goes into `JabetServices` and the `PostgresTaskExecutor`,
+  `jabet.metrics.cluster.*` turns on the cluster gauges; every bean is
   `@ConditionalOnMissingBean`. The backend auto-configurations run *before* `JabetAutoConfiguration`
   so that its fallbacks back off. Trees are `JabetTreeDefinition` beans (name, version (1 unless
   `.withVersion(n)`), blackboard type, `services -> node`), built with the application's services and registered by the runtime bean.
@@ -129,7 +134,14 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 - `Jabet` – entry point: `Jabet.tree(root -> ...)` or `Jabet.tree(services, root -> ...)`.
 - `JabetTrees` – `render(tree)` prints a tree as text with types, labels and kinds;
   `fingerprint(tree)` hashes its structure (types, nesting, labels, kinds; not lambdas or settings).
-- `JabetServices` – infrastructure the nodes need (`TaskExecutor`, `Clock`), wired in at build time.
+- `JabetServices` – infrastructure the nodes need (`TaskExecutor`, `Clock`, `MeterRegistry`), wired
+  in at build time. With a registry (default `JabetMetrics.none()`, records nothing) its canonical
+  constructor wraps the executor in a `MeteredTaskExecutor` (unwrapping an existing one first).
+- `metrics/` – `JabetMetrics` (meter names, tag keys, `treeTags(TreeRef)`, `none()`) and
+  `MeteredTaskExecutor` (counts submissions, times the work where it runs: it wraps the work passed
+  to `submit` and the resolvers on `attach`; node kinds come from `TaskWorkResolver.metadata`). The
+  runtime's meters are in the package-private `runtime/RuntimeMetrics` (gauges are removed on
+  `close()`). Meters are listed in `docs/metrics.md`; keep it in sync.
 - `builder/` – fluent lambda builder. `NodeBuilder` (sealed) holds one factory method per node type;
   `SingleNodeBuilder` takes exactly one node (tree root or decorator child), `CompositeBuilder`
   collects children. The builder assigns path-based `NodeId`s (`root`, `root/0`, `root/1/0`) and
@@ -146,15 +158,18 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   `JabetOnFailure` (body + handler, binds the body's `Failure` into the blackboard); decorators (sealed base `JabetDecorator`) `JabetInverter`, `JabetForceSuccess`,
   `JabetForceFailure`, `JabetOnce`, `JabetRetry`, `JabetRepeat`, `JabetRepeatWhile`, `JabetForEach`,
   `JabetTimeout`, `JabetCooldown`.
-  `TreeState` carries the run's `RunId`, its `TreeRef` (registered name, version + fingerprint) and a transient wake-up request for the tick
-  loop, plus the run's event inbox (`addEvent`, `takeEvent`, `expireEvents`; entries are
+  `TreeState` carries the run's `RunId`, its `TreeRef` (registered name, version + fingerprint), its
+  `startedAt` (persisted, for `jabet.run.duration`), a transient wake-up request for the tick
+  loop, the transient failures recorded during the tick (`takeRecordedFailures`, for metrics), plus the run's event inbox (`addEvent`, `takeEvent`, `expireEvents`; entries are
   `InboxEvent`s with a receive time, which the runtime sets and uses for `eventExpiry`). `JabetAsyncAction.execute(input)` is
   what workers call, also on other pods. `JabetAwaitEvent` (blocking) and `JabetPollEvent` (non-blocking, for guards) consume events from
   the inbox.
   `NodeMetadata` (kind, label) describes nodes; `TaskNode` marks nodes whose work runs as a task.
 - `spi/` – interfaces for pluggable infrastructure: `TaskExecutor` (+ `TaskRequest`, `TaskId`,
   `TaskStatus`, `TaskCompletionListener`, `TaskWorkResolver`, `TaskContext`), `RunStore` (+
-  `StoredRun`, `RunStatus`, `StoredEvent`, `RunEventListener`), `JabetCodec`.
+  `StoredRun`, `RunStatus`, `StoredEvent`, `RunEventListener`), `JabetCodec`. For the cluster
+  gauges: `RunStore.countUnownedRuns()` (active runs with free / expired lease) and
+  `TaskExecutor.queueStats()` (`TaskQueueStats` per tree; default empty, Postgres implements it).
 - `runtime/` – `JabetRuntime` / `JabetRun` (`awaitResult(runId)` → `FinishedRun` from any pod; without persistence
   from finished runs kept in memory for the `retention`; `run.awaitResult()` on the handle; named tree registry, event-driven tick loop with one
   virtual thread per run, mailbox for `update`/`wakeUp`, optional persistence with leases and
@@ -240,8 +255,13 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 
 ## Architecture decisions
 
-- **Core has no runtime dependencies** (Lombok is `provided` only). LLM clients, databases,
-  Slack etc. live in separate modules.
+- **Core's only runtime dependency is Micrometer** (#37; Lombok is `provided` only). LLM clients,
+  databases, Slack etc. live in separate modules. Metrics: tags `tree` / `version` on every run
+  or task meter, event and exception types as tags, never run or node ids (node `kind` instead).
+  Meters measured where the work happens (`jabet.task` on the worker's pod); values that only
+  the store knows are opt-in cluster gauges (`Builder.clusterMetrics(interval)`, polled in the
+  background and cached, aggregate with `max`). `runtime.health()` (`RuntimeHealth`) backs the
+  starter's health indicator.
 - **Concurrency:** nodes are immutable and safe to share between threads. A `TreeState` is not
   thread-safe: exactly one thread ticks a given run at a time (across pods enforced by the `RunStore` lease).
 - **Node IDs depend on structure.** Inserting, removing or reordering a node shifts the IDs of its

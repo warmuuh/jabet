@@ -150,6 +150,17 @@ public final class PostgresRunStore implements RunStore {
   }
 
   @Override
+  public Map<TreeRef, Long> countUnownedRuns() {
+    Map<TreeRef, Long> counts = new HashMap<>();
+    jdbc.query("""
+        select tree_name, tree_version, tree_fingerprint, count(*) as runs from jabet_run
+         where status = 'ACTIVE' and (lease_owner is null or lease_until is null or lease_until <= now())
+         group by tree_name, tree_version, tree_fingerprint""",
+        row -> counts.put(TreeRefs.read(row), row.getLong("runs")));
+    return counts;
+  }
+
+  @Override
   public boolean appendEvent(RunId runId, String encodedEvent) {
     return jdbc.inTransaction(connection -> {
       int inserted = Jdbc.update(connection, """

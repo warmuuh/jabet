@@ -11,6 +11,7 @@ and picks them by what is on the classpath:
 | + `jabet-postgres` and a `DataSource` | runs persisted in Postgres with leases, tasks run by the workers of all instances, schema created at startup |
 | + `jabet-agentic` | an `InMemoryHumanChannel` (replace it, see below) |
 | + `jabet-agentic`, Spring AI and a chat model | an `LlmClient` (`SpringAiLlmClient`) on Spring AI's `ChatClient` |
+| + a `MeterRegistry` (e.g. `spring-boot-starter-actuator`) | jabet metrics in that registry ([docs/metrics.md](../docs/metrics.md)), a `jabet` health indicator |
 
 Every bean backs off if your application defines one of the same type (`JabetRuntime`,
 `JabetServices`, `TaskExecutor`, `RunStore`, `JabetCodec`, `LlmClient`, `HumanChannel`).
@@ -159,6 +160,8 @@ persistence they are cancelled.
 | `jabet.postgres.claim-duration` | `30s` | How long a task claim lasts without heartbeat before another worker may take the task over. |
 | `jabet.postgres.poll-interval` | `1s` | Fallback polling interval of the workers, in case a notification is lost. |
 | `jabet.postgres.max-attempts` | `5` | How often a task is claimed at most. A task whose claim expired that often (its worker died every time) fails instead of moving from pod to pod forever. |
+| `jabet.metrics.cluster.enabled` | `false` | Report the cluster gauges (active and unowned runs, open tasks of all instances) by querying the store. Enable it on one instance or deployment: every instance reports the same values. |
+| `jabet.metrics.cluster.interval` | `30s` | How often the cluster gauges query the store; scrapes read the cached values. |
 
 Lease and recovery only apply with persistence. Durations take Spring Boot's format
 (`500ms`, `30s`, `4h`, `30d`).
@@ -168,12 +171,13 @@ Lease and recovery only apply with persistence. Durations take Spring Boot's for
 | Bean | Default | Replace it to ... |
 |---|---|---|
 | `JabetRuntime` | built from the properties; registers all `JabetTreeDefinition` beans; persistence if there is a `RunStore` | build it yourself. Then register the trees yourself as well. |
-| `JabetServices` | the `TaskExecutor` bean and a `Clock` bean if there is one, else UTC | e.g. use a fixed clock in tests (a `Clock` bean is enough) |
+| `JabetServices` | the `TaskExecutor` bean, a `Clock` bean if there is one (else UTC) and the `MeterRegistry` if there is one (else no metrics) | e.g. use a fixed clock in tests (a `Clock` bean is enough) |
 | `TaskExecutor` | `PostgresTaskExecutor` (with Postgres), else `InMemoryTaskExecutor` | use another distributed executor |
 | `RunStore` | `PostgresRunStore` (with Postgres), else none | persist elsewhere; any `RunStore` bean turns on persistence |
 | `JabetCodec` | `JacksonCodec` (with `jabet-jackson`), else `JavaSerializationCodec` | e.g. restrict the decoded types: `new JacksonCodec(mapper, type -> ...)` |
 | `LlmClient` | `SpringAiLlmClient` on your `ChatClient` bean, or one built by Spring AI's `ChatClient.Builder` (with `spring.ai.chat.client.*` settings and customizers) | use another LLM library, or wrap the client (logging, a scripted LLM in tests) |
 | `HumanChannel` | `InMemoryHumanChannel` | send questions to Slack, a web UI, ... |
+| `jabetHealthIndicator` | `JabetHealthIndicator` (with `spring-boot-health`, e.g. through actuator): `DOWN` if the runtime is closed or the store is unreachable; active and stuck runs, trees as details | switch it off with `management.health.jabet.enabled=false` |
 
 The `InMemoryHumanChannel` only collects the questions, nobody is notified. It lets the
 application start and is useful in tests (inject it and answer with
