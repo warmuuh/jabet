@@ -13,6 +13,7 @@ import com.github.warmuuh.jabet.core.JabetChoose;
 import com.github.warmuuh.jabet.core.JabetCondition;
 import com.github.warmuuh.jabet.core.JabetCooldown;
 import com.github.warmuuh.jabet.core.JabetDelay;
+import com.github.warmuuh.jabet.core.JabetFireAndForget;
 import com.github.warmuuh.jabet.core.JabetForEach;
 import com.github.warmuuh.jabet.core.JabetForceFailure;
 import com.github.warmuuh.jabet.core.JabetForceSuccess;
@@ -35,6 +36,7 @@ import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.NodeMetadata;
 import com.github.warmuuh.jabet.core.ParallelPolicy;
 import com.github.warmuuh.jabet.core.RetryPolicy;
+import com.github.warmuuh.jabet.core.SideEffect;
 import com.github.warmuuh.jabet.core.TickResult;
 import com.github.warmuuh.jabet.core.Work;
 import com.github.warmuuh.jabet.exception.JabetException;
@@ -135,6 +137,21 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
   public <I, R> SELF asyncActionWithResult(Function<BB, I> input, Work<I, R> work,
       BiFunction<BB, R, TickResult> apply) {
     return add(new JabetAsyncAction<>(nextId(), services.taskExecutor(), input, work, apply));
+  }
+
+  /**
+   * Best-effort side effect: runs {@code work} as a task (on the {@code TaskExecutor} of the
+   * services) and succeeds right after submitting it, without waiting for it. Use it for things the
+   * tree doesn't track, e.g. posting "still processing..." while a long task runs; unlike
+   * {@link #asyncAction} it doesn't return RUNNING, so it doesn't preempt its siblings in a reactive
+   * composite. The task runs at least once (work must be idempotent) but may be dropped, e.g. when
+   * another pod takes the run over; its failures only show in the {@code jabet.task} metrics.
+   *
+   * @param input reads what the work needs from the blackboard (on the ticking thread)
+   * @param work the side effect; may throw checked exceptions; must not access the blackboard
+   */
+  public <I> SELF fireAndForget(Function<BB, I> input, SideEffect<I> work) {
+    return add(new JabetFireAndForget<>(nextId(), services.taskExecutor(), input, work));
   }
 
   /**
@@ -401,6 +418,10 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
   public <I, R> SELF asyncActionWithResult(String label, Function<BB, I> input, Work<I, R> work,
       BiFunction<BB, R, TickResult> apply) {
     return labeled(label, asyncActionWithResult(input, work, apply));
+  }
+
+  public <I> SELF fireAndForget(String label, Function<BB, I> input, SideEffect<I> work) {
+    return labeled(label, fireAndForget(input, work));
   }
 
   public <I, E> SELF requestReply(String label, Function<BB, I> input,

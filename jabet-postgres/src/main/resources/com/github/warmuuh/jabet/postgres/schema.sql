@@ -35,6 +35,7 @@ create table if not exists jabet_task (
     worker        text,
     claimed_until timestamptz,
     attempts      int         not null default 0,
+    skip_notify   boolean     not null default false,
     created_at    timestamptz not null default now(),
     finished_at   timestamptz
 );
@@ -47,6 +48,7 @@ alter table jabet_run add column if not exists tree_fingerprint text not null de
 alter table jabet_task add column if not exists tree_fingerprint text;
 alter table jabet_run add column if not exists tree_version int not null default 1;
 alter table jabet_task add column if not exists tree_version int;
+alter table jabet_task add column if not exists skip_notify boolean not null default false;
 
 create index if not exists jabet_task_open on jabet_task (created_at) where status in ('PENDING', 'RUNNING');
 

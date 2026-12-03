@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -160,6 +161,34 @@ public abstract class AbstractTaskExecutorTest {
     // then: the listener already sees the terminal status
     assertThat(statusSeenByListener.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS))
         .isEqualTo(new TaskStatus.Succeeded("result"));
+  }
+
+  @Test
+  void runsSkipNotifyTaskWithoutNotifying() throws Exception {
+    // given
+    List<TaskId> notified = new CopyOnWriteArrayList<>();
+    CompletableFuture<Void> laterTaskNotified = new CompletableFuture<>();
+    executor.addCompletionListener((run, task) -> {
+      if (run.equals(runId)) {
+        notified.add(task);
+        laterTaskNotified.complete(null);
+      }
+    });
+    CountDownLatch ran = new CountDownLatch(1);
+    work = input -> {
+      ran.countDown();
+      return null;
+    };
+    TaskId fireAndForget = executor.submit(new TaskRequest(runId, tree, NODE, "heartbeat", true), work);
+    assertThat(ran.await(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)).isTrue();
+    awaitTerminal(fireAndForget);
+
+    // when: another task finishes; a wrong notification would have arrived before its own
+    TaskId later = submit("input", input -> "result");
+
+    // then
+    laterTaskNotified.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+    assertThat(notified).containsExactly(later);
   }
 
   @Test
