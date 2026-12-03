@@ -376,6 +376,7 @@ JabetRun<Incident> run = runtime.start("incident-investigation", incident);
 runtime.<Incident>find(runId).ifPresent(r -> r.update(bb -> bb.addChatMessage(message)));
 
 TickResult result = run.result().get();   // SUCCESS or FAILURE; cancelled by run.cancel()
+FinishedRun<Incident> outcome = run.awaitResult().get();   // also if the run moved to another pod
 
 // from any pod (with persistence), e.g. an API that started the run elsewhere
 FinishedRun<Incident> finished = runtime.<Incident>awaitResult(runId).get();
@@ -537,7 +538,9 @@ JabetRuntime runtime = JabetRuntime.builder(services)
 ```
 
 Finished runs and tasks are kept (e.g. for audits) until they are older than the `retention`;
-without one they are never deleted.
+without one they are never deleted. Without persistence, the runtime keeps the outcomes of finished
+runs for `awaitResult(runId)` in memory, also until they are older than the `retention` (without
+one, until the runtime closes).
 
 With the `jabet-postgres` module, pods share one database:
 

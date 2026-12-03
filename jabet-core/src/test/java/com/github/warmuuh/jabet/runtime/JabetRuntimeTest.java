@@ -9,11 +9,13 @@ import com.github.warmuuh.jabet.core.Failure;
 import com.github.warmuuh.jabet.core.FailureKind;
 import com.github.warmuuh.jabet.core.JabetNode;
 import com.github.warmuuh.jabet.core.NodeId;
+import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.core.TickResult;
 import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.exception.JabetException;
 import com.github.warmuuh.jabet.exception.JabetExecutionException;
 import com.github.warmuuh.jabet.spi.RunStatus;
+import com.github.warmuuh.jabet.support.MutableClock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -79,6 +81,90 @@ class JabetRuntimeTest {
     // then
     assertThat(finished.status()).isEqualTo(RunStatus.SUCCEEDED);
     assertThat(finished.blackboard().log).containsExactly("hypothesis for incident");
+  }
+
+  @Test
+  void awaitsResultOfRunThatAlreadyFinished() throws Exception {
+    // given
+    JabetNode<Investigation, ?> tree = Jabet.tree(services, root -> root
+        .action(bb -> bb.log.add("done")));
+    JabetRun<Investigation> run = start(tree);
+    run.result().get(5, TimeUnit.SECONDS);
+
+    // when
+    FinishedRun<Investigation> finished = runtime.<Investigation>awaitResult(run.id()).get(5, TimeUnit.SECONDS);
+
+    // then
+    assertThat(finished.status()).isEqualTo(RunStatus.SUCCEEDED);
+    assertThat(finished.blackboard().log).containsExactly("done");
+  }
+
+  @Test
+  void handleAwaitsResultOfRun() throws Exception {
+    // given
+    JabetNode<Investigation, ?> tree = Jabet.tree(services, root -> root
+        .asyncAction(bb -> "incident", i -> "hypothesis for " + i, (bb, h) -> bb.log.add(h)));
+    JabetRun<Investigation> run = start(tree);
+
+    // when
+    FinishedRun<Investigation> finished = run.awaitResult().get(5, TimeUnit.SECONDS);
+
+    // then
+    assertThat(finished.status()).isEqualTo(RunStatus.SUCCEEDED);
+    assertThat(finished.blackboard().log).containsExactly("hypothesis for incident");
+  }
+
+  @Test
+  void reportsCancelledRun() throws Exception {
+    // given
+    JabetNode<Investigation, ?> tree = Jabet.tree(services, root -> root
+        .asyncAction(bb -> "traces", this::slowQuery, (bb, r) -> bb.log.add("traces")));
+    JabetRun<Investigation> run = start(tree);
+
+    // when
+    run.cancel();
+
+    // then
+    assertThat(run.awaitResult().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.CANCELLED);
+    assertThat(runtime.awaitResult(run.id()).get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.CANCELLED);
+  }
+
+  @Test
+  void forgetsFinishedRunsAfterTheRetention() throws Exception {
+    // given
+    MutableClock clock = new MutableClock();
+    JabetServices timed = services.withClock(clock);
+    JabetRuntime retaining = JabetRuntime.builder(timed)
+        .idleInterval(Duration.ofMinutes(1))
+        .retention(Duration.ofMinutes(5))
+        .build();
+    try {
+      retaining.register("investigation", Jabet.tree(timed, root -> root.action(bb -> bb.log.add("done"))),
+          Investigation.class);
+      JabetRun<Investigation> run = retaining.start("investigation", investigation);
+      run.result().get(5, TimeUnit.SECONDS);
+
+      // when
+      int purgedEarly = retaining.purgeFinished();
+      clock.advance(Duration.ofMinutes(5));
+      int purged = retaining.purgeFinished();
+
+      // then
+      assertThat(purgedEarly).isZero();
+      assertThat(purged).isEqualTo(1);
+      assertThatThrownBy(() -> retaining.awaitResult(run.id()).get(5, TimeUnit.SECONDS))
+          .isInstanceOf(ExecutionException.class)
+          .hasCauseInstanceOf(JabetException.class);
+    } finally {
+      retaining.close();
+    }
+  }
+
+  @Test
+  void failsToAwaitUnknownRun() {
+    assertThatThrownBy(() -> runtime.awaitResult(RunId.random()).get(5, TimeUnit.SECONDS))
+        .isInstanceOf(ExecutionException.class)
+        .hasCauseInstanceOf(JabetException.class);
   }
 
   @Test

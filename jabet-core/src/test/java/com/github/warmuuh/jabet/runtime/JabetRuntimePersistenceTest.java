@@ -353,6 +353,30 @@ class JabetRuntimePersistenceTest {
   }
 
   @Test
+  void handleAwaitsResultOfRunThatFinishedOnAnotherPod() throws Exception {
+    // given: pod B takes over a run of pod A, which is still up
+    JabetRuntime podA = pod("pod-a");
+    JabetRuntime podB = pod("pod-b");
+    JabetRun<Investigation> runOnA = podA.start(TREE, new Investigation("INC-1"));
+    await(() -> executor.pendingTasks().size() == 1);
+    await(() -> store.load(runOnA.id()).orElseThrow().version() > 0);
+    store.release(runOnA.id(), "pod-a");
+    CompletableFuture<FinishedRun<Investigation>> result = runOnA.awaitResult();
+    podB.recoverRuns();
+    runOnA.update(bb -> bb.getLog().add("late message")); // pod A notices on its next save
+    assertThatThrownBy(() -> runOnA.result().get(5, TimeUnit.SECONDS))
+        .hasCauseInstanceOf(RunConflictException.class);
+
+    // when: the task finishes, only pod B polls it
+    executor.completeAll();
+
+    // then
+    FinishedRun<Investigation> finished = result.get(5, TimeUnit.SECONDS);
+    assertThat(finished.status()).isEqualTo(RunStatus.SUCCEEDED);
+    assertThat(finished.blackboard().getLog()).containsExactly("loaded INC-1", "hypothesis for INC-1");
+  }
+
+  @Test
   void stopsRunWhenAnotherPodTookItOver() throws Exception {
     // given
     JabetRuntime podA = pod("pod-a");
