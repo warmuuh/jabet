@@ -11,6 +11,7 @@
     </parent>
 
     <artifactId>jabet-agentic</artifactId>
+    <name>jabet-agentic</name>
     <description>Agentic primitives: LLM calls and human-in-the-loop, as tree fragments.</description>
 
     <dependencies>

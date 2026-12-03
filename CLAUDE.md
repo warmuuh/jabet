@@ -390,5 +390,7 @@ major afterwards). Other types don't trigger a release. A PR title must follow t
 - The version in the poms is the CI-friendly `${revision}` (`0.0.0-SNAPSHOT` locally); the release
   build passes `-Drevision=X.Y.Z`, and `flatten-maven-plugin` resolves it in installed / published
   poms. Never put a fixed version into a module pom.
+- Central rejects poms without `<name>` and `<description>` (it does not count inherited ones), so
+  every published module declares both. New modules too.
 - Secrets: `CENTRAL_USERNAME` / `CENTRAL_TOKEN` (Central Portal user token), `GPG_PRIVATE_KEY`
   (armored), `GPG_PASSPHRASE`.

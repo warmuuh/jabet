@@ -11,6 +11,7 @@
     </parent>
 
     <artifactId>jabet-postgres</artifactId>
+    <name>jabet-postgres</name>
     <description>Postgres backend: run store with leases and a distributed task executor (plain JDBC).</description>
 
     <dependencies>

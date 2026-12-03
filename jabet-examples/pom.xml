@@ -11,6 +11,7 @@
     </parent>
 
     <artifactId>jabet-examples</artifactId>
+    <name>jabet-examples</name>
     <description>Example agents built with jabet; not meant to be published.</description>
 
     <properties>

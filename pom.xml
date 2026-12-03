@@ -9,7 +9,7 @@
     <version>${revision}</version>
     <packaging>pom</packaging>
 
-    <name>${project.artifactId}</name>
+    <name>jabet</name>
     <description>Java Behavior Trees: run LLM agents as behavior trees on the JVM.</description>
     <url>https://github.com/warmuuh/jabet</url>
 

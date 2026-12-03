@@ -11,6 +11,7 @@
     </parent>
 
     <artifactId>jabet-starter</artifactId>
+    <name>jabet-starter</name>
     <description>Spring Boot starter: auto-configures the jabet runtime, backends and agentic clients.</description>
 
     <dependencies>

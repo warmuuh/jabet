@@ -11,6 +11,7 @@
     </parent>
 
     <artifactId>jabet-fsm</artifactId>
+    <name>jabet-fsm</name>
     <description>Declarative state machines, compiled into behavior tree fragments.</description>
 
     <dependencies>

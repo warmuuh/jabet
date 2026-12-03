@@ -11,6 +11,7 @@
     </parent>
 
     <artifactId>jabet-jackson</artifactId>
+    <name>jabet-jackson</name>
     <description>JSON codec for run state, blackboards and task values, based on Jackson 3.</description>
 
     <dependencies>

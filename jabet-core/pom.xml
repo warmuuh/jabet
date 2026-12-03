@@ -11,6 +11,7 @@
     </parent>
 
     <artifactId>jabet-core</artifactId>
+    <name>jabet-core</name>
     <description>Behavior tree engine, SPIs and in-memory runtime. No runtime dependencies.</description>
 
     <build>
