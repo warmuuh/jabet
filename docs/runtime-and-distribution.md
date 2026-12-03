@@ -86,7 +86,7 @@ together therefore cause one tick, not ten. A run wakes up for these reasons:
 | A task of the run finished (on any pod) | `TaskCompletionListener` → `run.wakeUp()` |
 | An event was signalled (from any pod) | `RunEventListener` → `run.eventsArrived()` |
 | Local `update` / `wakeUp` / `cancel` / `handOver` | mailbox entry |
-| A node's deadline (`Timeout`, `Retry` backoff, end of a `Cooldown`) | `requestWakeUpAt` shortens the wait |
+| A node's deadline (`Timeout`, `Retry` backoff, end of a `Cooldown` or `Delay`) | `requestWakeUpAt` shortens the wait |
 | Nothing happened | idle interval / lease renewal timeout |
 
 A wake-up is only a hint and carries no information. The run always re-ticks the **whole tree**,
@@ -376,7 +376,7 @@ dies, its runs are gone. Use this mode for tests, demos and single-process apps.
   `countActiveRuns()`). The fingerprint can't see into lambdas: a changed lambda in the same
   structure and version still runs for old runs.
 - **Pod clock skew** doesn't affect leases or task claims (both use database time), but it does
-  affect node deadlines (`timeout`, `cooldown`) when a run moves to a pod with another clock.
+  affect node deadlines (`timeout`, `cooldown`, `delay`) when a run moves to a pod with another clock.
 - **Lost ticks are repeated.** Side effects outside tasks can run twice, and tasks can run more
   than once (resubmits of a lost tick before its orphan was cancelled, expired claims). Make task
   work idempotent.

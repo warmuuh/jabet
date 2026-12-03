@@ -209,6 +209,7 @@ JabetNode<Incident, ?> tree = Jabet.<Incident>tree(root -> root
 | `parallel(policy, ...)` | ticks all children; `REQUIRE_ALL` or `REQUIRE_ONE` decides, the rest are cancelled |
 | `timeout(duration, ...)` | `FAILURE` and cancels the child if it still runs after `duration` |
 | `cooldown(duration, ...)` | after the child finishes, `FAILURE` without ticking it until `duration` has passed |
+| `delay(duration)` | `RUNNING` until `duration` has passed since its first tick, then `SUCCESS`; e.g. wait before posting a heartbeat or polling again |
 
 Every factory method takes an optional label as first argument, e.g.
 `.action("load incident", bb -> bb.load())`, `.sequence("investigate", steps -> ...)` or

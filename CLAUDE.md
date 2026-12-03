@@ -152,7 +152,7 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   generic factory result breaks inference of `BB` from the target type).
 - `core/` – engine: `JabetNode` (contract), `JabetAbstractNode` (holds `NodeId` + initial memory and
   `getMemory`/`setMemory`/`resetMemory` helpers), `TreeState`, `NodeMemory`, `TickResult`, and the
-  node implementations: leaves `JabetAction`, `JabetCondition`, `JabetAsyncAction`, `JabetRequestReply`; composites
+  node implementations: leaves `JabetAction`, `JabetCondition`, `JabetAsyncAction`, `JabetRequestReply`, `JabetDelay`; composites
   `JabetSequence`, `JabetSelector`, `JabetParallel`, `JabetReactiveSequence`, `JabetReactiveSelector`,
   `JabetChoose` (decision as a task, input `Choice`, result mapped to the index by `apply`),
   `JabetOnFailure` (body + handler, binds the body's `Failure` into the blackboard); decorators (sealed base `JabetDecorator`) `JabetInverter`, `JabetForceSuccess`,
@@ -221,7 +221,7 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 - Services: a node that needs infrastructure gets it from `JabetServices` in its builder method
   (constructor argument), never from a static or from the blackboard. Time always comes from the
   services' `Clock`, never `Instant.now()`.
-- Time-based nodes (`Timeout`, `Retry` with a `Backoff`, `Cooldown`) must call `treeState.requestWakeUpAt(deadline)` whenever
+- Time-based nodes (`Timeout`, `Retry` with a `Backoff`, `Cooldown`, `Delay`) must call `treeState.requestWakeUpAt(deadline)` whenever
   they are ticked before their deadline (`Cooldown` also while returning `FAILURE`), otherwise the runtime only notices the deadline after its idle interval.
 - `TaskExecutor` implementations must call completion listeners only after `poll` returns the
   terminal status (the in-memory one uses `FutureTask.done()`), or a woken run sees `Pending` and
