@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.github.warmuuh.jabet.core.JabetAsyncAction.AsyncMemory;
 import com.github.warmuuh.jabet.core.JabetChoose.ChooseMemory;
 import com.github.warmuuh.jabet.core.JabetCooldown.CooldownMemory;
+import com.github.warmuuh.jabet.core.JabetDelay.DelayMemory;
 import com.github.warmuuh.jabet.core.JabetOnFailure.OnFailureMemory;
 import com.github.warmuuh.jabet.core.JabetOnce.OnceMemory;
 import com.github.warmuuh.jabet.core.JabetParallel.ParallelMemory;
@@ -70,7 +71,8 @@ public abstract class AbstractCodecTest {
         Map.entry(new NodeId("root/14"), new RequestReplyMemory(null, "root/14#b")),
         Map.entry(new NodeId("root/15"), new RepeatWhileMemory(4)),
         Map.entry(new NodeId("root/16"), new ForEachMemory(2)),
-        Map.entry(new NodeId("root/17"), new OnFailureMemory(true, 5)));
+        Map.entry(new NodeId("root/17"), new OnFailureMemory(true, 5)),
+        Map.entry(new NodeId("root/18"), new DelayMemory(instant)));
     TreeState state = TreeState.restore(RunId.random(), TREE, memory);
 
     // when

@@ -12,6 +12,7 @@ import com.github.warmuuh.jabet.core.JabetAwaitEvent;
 import com.github.warmuuh.jabet.core.JabetChoose;
 import com.github.warmuuh.jabet.core.JabetCondition;
 import com.github.warmuuh.jabet.core.JabetCooldown;
+import com.github.warmuuh.jabet.core.JabetDelay;
 import com.github.warmuuh.jabet.core.JabetForEach;
 import com.github.warmuuh.jabet.core.JabetForceFailure;
 import com.github.warmuuh.jabet.core.JabetForceSuccess;
@@ -193,6 +194,14 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
   public <E> SELF pollEvent(Class<E> type, BiPredicate<BB, ? super E> matches,
       BiFunction<BB, ? super E, TickResult> apply) {
     return add(new JabetPollEvent<>(nextId(), type, matches, apply));
+  }
+
+  /**
+   * Waits: RUNNING until {@code duration} has passed since its first tick (measured with the
+   * services' clock), then SUCCESS, e.g. before posting a heartbeat or polling again.
+   */
+  public SELF delay(Duration duration) {
+    return add(new JabetDelay<>(nextId(), duration, services.clock()));
   }
 
   /**
@@ -411,6 +420,10 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
   public <E> SELF pollEvent(String label, Class<E> type, BiPredicate<BB, ? super E> matches,
       BiFunction<BB, ? super E, TickResult> apply) {
     return labeled(label, pollEvent(type, matches, apply));
+  }
+
+  public SELF delay(String label, Duration duration) {
+    return labeled(label, delay(duration));
   }
 
   /** Adds the fragment and labels its node, e.g. {@code .subtree("approve fix", Human.approval(...))}. */

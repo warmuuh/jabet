@@ -111,7 +111,7 @@ port of Embabel's BookWriter
 | Retries / errors | `RetryPolicy` per node; errors otherwise end the run | retry policy per action (transient vs. permanent exceptions), `ReplanRequestedException`, `StuckHandler` | `retry` with backoff and `retryOn`, `onFailure` with the `Failure`, `selector` fallbacks, `timeout`; any node, any level |
 | Parallelism | parallel branches per super-step, `Send` for dynamic map-reduce | `ConcurrentAgentProcess` runs all achievable actions at once; `parallelMap` | `parallel` (`REQUIRE_ALL` / `REQUIRE_ONE`), loser branches cancelled; dynamic fan-out still open (#22) |
 | Preemption of running work | not built into the graph model (the platform has "double-texting" strategies per thread) | kill / early termination of a whole process; `trigger` actions react to new input between actions | reactive composites re-check guards every tick and cancel running subtrees (interrupting their tasks) |
-| Time | per-step timeout; scheduling (crons) in the platform | timeouts on LLM / HTTP clients, delays to avoid rate limits | `timeout`, `cooldown`, backoff as persisted deadlines; the run sleeps without a thread |
+| Time | per-step timeout; scheduling (crons) in the platform | timeouts on LLM / HTTP clients, delays to avoid rate limits | `timeout`, `cooldown`, `delay`, backoff as persisted deadlines; the run sleeps without a thread |
 | Ecosystem | very large: LangChain integrations, LangSmith tracing, Studio, streaming | Spring AI models, MCP, tool groups, RAG, chatbots, shell, mixing LLMs | small: `LlmClient` with a Spring AI adapter, `@Tool` objects, in-memory `HumanChannel` |
 | Maturity | widely used in production | 1.x, active, Spring ecosystem | early prototype, API will change |
 
