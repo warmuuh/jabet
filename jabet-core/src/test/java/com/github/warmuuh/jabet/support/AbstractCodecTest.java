@@ -26,6 +26,7 @@ import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.NodeMemory;
 import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.core.TickResult;
+import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.core.TreeState;
 import com.github.warmuuh.jabet.spi.JabetCodec;
 import com.github.warmuuh.jabet.spi.TaskId;
@@ -40,6 +41,8 @@ import org.junit.jupiter.api.Test;
 
 /** Contract every {@link JabetCodec} must fulfil; extend it in the codec's tests. */
 public abstract class AbstractCodecTest {
+
+  private static final TreeRef TREE = new TreeRef("investigation", "0123456789abcdef");
 
   protected abstract JabetCodec createCodec();
 
@@ -68,14 +71,14 @@ public abstract class AbstractCodecTest {
         Map.entry(new NodeId("root/15"), new RepeatWhileMemory(4)),
         Map.entry(new NodeId("root/16"), new ForEachMemory(2)),
         Map.entry(new NodeId("root/17"), new OnFailureMemory(true, 5)));
-    TreeState state = TreeState.restore(RunId.random(), "investigation", memory);
+    TreeState state = TreeState.restore(RunId.random(), TREE, memory);
 
     // when
     TreeState decoded = codec.decodeState(codec.encodeState(state));
 
     // then
     assertThat(decoded.runId()).isEqualTo(state.runId());
-    assertThat(decoded.treeName()).isEqualTo("investigation");
+    assertThat(decoded.tree()).isEqualTo(TREE);
     assertThat(decoded.memorySnapshot()).isEqualTo(memory);
   }
 
@@ -83,16 +86,16 @@ public abstract class AbstractCodecTest {
   void roundTripsFailures() {
     // given
     JabetCodec codec = createCodec();
-    TreeState state = new TreeState(RunId.random(), "investigation");
+    TreeState state = new TreeState(RunId.random(), TREE);
     state.recordFailure(new Failure(new NodeId("root/0"), FailureKind.ERROR, "java.lang.IllegalStateException", "first"));
     state.recordFailure(new Failure(new NodeId("root/1"), FailureKind.TRANSIENT, "com.example.RateLimited", "429"));
-    TreeState runFailure = new TreeState(RunId.random(), "investigation");
+    TreeState runFailure = new TreeState(RunId.random(), TREE);
     runFailure.recordFailure(new Failure(null, FailureKind.ERROR, null, null));
 
     // when
     TreeState decoded = codec.decodeState(codec.encodeState(state));
     TreeState decodedRunFailure = codec.decodeState(codec.encodeState(runFailure));
-    TreeState decodedEmpty = codec.decodeState(codec.encodeState(new TreeState(RunId.random(), "investigation")));
+    TreeState decodedEmpty = codec.decodeState(codec.encodeState(new TreeState(RunId.random(), TREE)));
 
     // then
     assertThat(decoded.lastFailure()).contains(
@@ -108,7 +111,7 @@ public abstract class AbstractCodecTest {
     // given
     JabetCodec codec = createCodec();
     Hypothesis event = new Hypothesis("from chat", 0.5, List.of("message"));
-    TreeState state = TreeState.restore(RunId.random(), "investigation", Map.of(),
+    TreeState state = TreeState.restore(RunId.random(), TREE, Map.of(),
         List.of(event, "plain text"));
 
     // when
@@ -146,7 +149,7 @@ public abstract class AbstractCodecTest {
 
     // then
     assertThat(decoded.runId()).isEqualTo(state.runId());
-    assertThat(decoded.treeName()).isNull();
+    assertThat(decoded.tree()).isNull();
     assertThat(decoded.isEmpty()).isTrue();
   }
 

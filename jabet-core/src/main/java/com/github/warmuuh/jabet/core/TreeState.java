@@ -34,40 +34,40 @@ public class TreeState implements Serializable {
   public record InboxEvent(Object event, Instant receivedAt) implements Serializable {}
 
   private final RunId runId;
-  private final String treeName;
+  private final TreeRef tree;
   private final Map<NodeId, NodeMemory> memory = new HashMap<>();
   private final List<InboxEvent> events = new ArrayList<>();
   private Failure lastFailure;
   private long failureCount;
   private transient Instant wakeUpAt;
 
-  /** State for a new run of an unnamed tree with a random {@link RunId}, e.g. for manual ticking. */
+  /** State for a new run of an unregistered tree with a random {@link RunId}, e.g. for manual ticking. */
   public TreeState() {
     this(RunId.random(), null);
   }
 
-  /** @param treeName name under which the tree is registered in the runtime; may be null */
-  public TreeState(RunId runId, String treeName) {
+  /** @param tree the registered tree the run belongs to; null for trees not registered in a runtime */
+  public TreeState(RunId runId, TreeRef tree) {
     this.runId = runId;
-    this.treeName = treeName;
+    this.tree = tree;
   }
 
   /** Recreates a state from its parts, e.g. when decoding a persisted run. */
-  public static TreeState restore(RunId runId, String treeName, Map<NodeId, NodeMemory> memory) {
-    return restore(runId, treeName, memory, List.of());
+  public static TreeState restore(RunId runId, TreeRef tree, Map<NodeId, NodeMemory> memory) {
+    return restore(runId, tree, memory, List.of());
   }
 
   /** Recreates a state including its event inbox (events without receive time). */
-  public static TreeState restore(RunId runId, String treeName, Map<NodeId, NodeMemory> memory,
+  public static TreeState restore(RunId runId, TreeRef tree, Map<NodeId, NodeMemory> memory,
       List<?> events) {
-    return restoreWithInbox(runId, treeName, memory,
+    return restoreWithInbox(runId, tree, memory,
         events.stream().map(event -> new InboxEvent(event, null)).toList());
   }
 
   /** Recreates a state including its event inbox, e.g. when decoding a persisted run. */
-  public static TreeState restoreWithInbox(RunId runId, String treeName,
+  public static TreeState restoreWithInbox(RunId runId, TreeRef tree,
       Map<NodeId, NodeMemory> memory, List<InboxEvent> inbox) {
-    TreeState state = new TreeState(runId, treeName);
+    TreeState state = new TreeState(runId, tree);
     state.memory.putAll(memory);
     state.events.addAll(inbox);
     return state;
@@ -77,8 +77,14 @@ public class TreeState implements Serializable {
     return runId;
   }
 
+  /** The registered tree the run belongs to, or null for trees not registered in a runtime. */
+  public TreeRef tree() {
+    return tree;
+  }
+
+  /** Name of {@link #tree()}, or null. */
   public String treeName() {
-    return treeName;
+    return tree == null ? null : tree.name();
   }
 
   /** Copy of all node memory, e.g. for encoding. */

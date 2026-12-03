@@ -1,6 +1,7 @@
 package com.github.warmuuh.jabet.support;
 
 import com.github.warmuuh.jabet.core.RunId;
+import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.spi.RunEventListener;
 import com.github.warmuuh.jabet.spi.RunStatus;
 import com.github.warmuuh.jabet.spi.RunStore;
@@ -79,8 +80,8 @@ public final class FlakyRunStore implements RunStore {
   }
 
   @Override
-  public List<RunId> findTakeoverCandidates(int limit) {
-    return delegate.findTakeoverCandidates(limit);
+  public List<RunId> findTakeoverCandidates(Collection<TreeRef> trees, int limit) {
+    return delegate.findTakeoverCandidates(trees, limit);
   }
 
   @Override

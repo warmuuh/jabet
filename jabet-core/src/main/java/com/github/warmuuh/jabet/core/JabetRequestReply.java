@@ -97,7 +97,7 @@ public final class JabetRequestReply<BB, I, E> extends JabetAbstractNode<BB, Req
     }
     String correlationId = getNodeId().id() + "#" + UUID.randomUUID();
     discardStaleReplies(correlationId, treeState);
-    TaskRequest request = new TaskRequest(treeState.runId(), treeState.treeName(), getNodeId(),
+    TaskRequest request = new TaskRequest(treeState.runId(), treeState.tree(), getNodeId(),
         new CorrelatedRequest<>(correlationId, payload));
     TaskId task = taskExecutor.submit(request, this::execute);
     setMemory(treeState, new RequestReplyMemory(task, correlationId));

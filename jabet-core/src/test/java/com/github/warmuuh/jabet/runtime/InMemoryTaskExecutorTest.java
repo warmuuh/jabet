@@ -18,7 +18,7 @@ import org.junit.jupiter.api.Test;
 
 class InMemoryTaskExecutorTest extends AbstractTaskExecutorTest {
 
-  private static final TaskRequest REQUEST = new TaskRequest(RunId.random(), "tree", NodeId.root(), "input");
+  private static final TaskRequest REQUEST = new TaskRequest(RunId.random(), null, NodeId.root(), "input");
 
   private final InMemoryTaskExecutor executor = new InMemoryTaskExecutor();
 

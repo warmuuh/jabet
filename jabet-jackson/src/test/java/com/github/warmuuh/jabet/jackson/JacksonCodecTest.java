@@ -8,6 +8,7 @@ import com.github.warmuuh.jabet.core.Failure;
 import com.github.warmuuh.jabet.core.FailureKind;
 import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.RunId;
+import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.core.TreeState;
 import com.github.warmuuh.jabet.exception.JabetException;
 import com.github.warmuuh.jabet.spi.JabetCodec;
@@ -30,16 +31,28 @@ class JacksonCodecTest extends AbstractCodecTest {
   @Test
   void writesReadableJson() {
     // given
-    TreeState state = TreeState.restore(new RunId("run-1"), "investigation",
+    TreeState state = TreeState.restore(new RunId("run-1"), new TreeRef("investigation", "0123456789abcdef"),
         Map.of(NodeId.root(), new SequenceMemory(2)));
 
     // when
     String json = new JacksonCodec().encodeState(state);
 
     // then
-    assertThat(json).isEqualTo("{\"runId\":\"run-1\",\"treeName\":\"investigation\",\"memory\":"
+    assertThat(json).isEqualTo("{\"runId\":\"run-1\",\"treeName\":\"investigation\",\"treeFingerprint\":\"0123456789abcdef\",\"memory\":"
         + "{\"root\":{\"@type\":\"com.github.warmuuh.jabet.core.JabetSequence$SequenceMemory\",\"index\":2}},"
         + "\"events\":[]}");
+  }
+
+  @Test
+  void decodesStateWithoutFingerprintAsMatchingNoTree() {
+    // given: stored before fingerprints existed
+    String json = "{\"runId\":\"run-1\",\"treeName\":\"investigation\",\"memory\":{},\"events\":[]}";
+
+    // when
+    TreeState state = new JacksonCodec().decodeState(json);
+
+    // then
+    assertThat(state.tree()).isEqualTo(new TreeRef("investigation", ""));
   }
 
   /** Blackboard of an {@code onFailure} handler. */

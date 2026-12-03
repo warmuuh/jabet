@@ -70,7 +70,7 @@ public final class JabetAsyncAction<BB, I, R> extends JabetAbstractNode<BB, Asyn
     } catch (Exception e) {
       return fail(treeState, e);
     }
-    TaskRequest request = new TaskRequest(treeState.runId(), treeState.treeName(), getNodeId(), taskInput);
+    TaskRequest request = new TaskRequest(treeState.runId(), treeState.tree(), getNodeId(), taskInput);
     TaskId taskId = taskExecutor.submit(request, this::execute);
     setMemory(treeState, new AsyncMemory(taskId));
     return TickResult.RUNNING;

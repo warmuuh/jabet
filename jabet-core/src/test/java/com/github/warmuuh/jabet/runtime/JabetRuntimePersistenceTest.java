@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.github.warmuuh.jabet.Jabet;
+import com.github.warmuuh.jabet.JabetTrees;
 import com.github.warmuuh.jabet.JabetServices;
 import com.github.warmuuh.jabet.core.JabetAsyncAction.AsyncMemory;
 import com.github.warmuuh.jabet.core.JabetNode;
@@ -11,6 +12,7 @@ import com.github.warmuuh.jabet.core.JabetSequence.SequenceMemory;
 import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.core.TickResult;
+import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.core.TreeState;
 import com.github.warmuuh.jabet.exception.RunConflictException;
 import com.github.warmuuh.jabet.spi.JabetCodec;
@@ -50,6 +52,7 @@ class JabetRuntimePersistenceTest {
           .action(bb -> bb.getLog().add("loaded " + bb.getIncidentId()))
           .asyncAction(Investigation::getIncidentId, JabetRuntimePersistenceTest::hypothesis,
               (bb, hypothesis) -> bb.getLog().add(hypothesis))));
+  private final TreeRef ref = new TreeRef(TREE, JabetTrees.fingerprint(tree));
 
   private static String hypothesis(String incidentId) {
     if (incidentId == null) {
@@ -113,7 +116,7 @@ class JabetRuntimePersistenceTest {
   void takesOverRunWhoseLeaseExpired() throws Exception {
     // given: a run of a pod that died without releasing its lease
     RunId runId = RunId.random();
-    store.create(new StoredRun(runId, TREE, codec.encodeState(new TreeState(runId, TREE)),
+    store.create(new StoredRun(runId, ref, codec.encodeState(new TreeState(runId, ref)),
         codec.encodeBlackboard(new Investigation("INC-2")), 0, RunStatus.ACTIVE),
         "dead-pod", Duration.ZERO);
     JabetRuntime pod = pod("pod-b");
@@ -137,12 +140,12 @@ class JabetRuntimePersistenceTest {
     // never saved
     RunId runId = RunId.random();
     NodeId asyncNode = new NodeId("root/1");
-    TaskId saved = executor.submit(new TaskRequest(runId, TREE, asyncNode, "INC-2"), input -> "saved");
-    TaskId orphan = executor.submit(new TaskRequest(runId, TREE, asyncNode, "INC-2"), input -> "lost");
-    TreeState state = new TreeState(runId, TREE);
+    TaskId saved = executor.submit(new TaskRequest(runId, ref, asyncNode, "INC-2"), input -> "saved");
+    TaskId orphan = executor.submit(new TaskRequest(runId, ref, asyncNode, "INC-2"), input -> "lost");
+    TreeState state = new TreeState(runId, ref);
     state.put(NodeId.root(), new SequenceMemory(1));
     state.put(asyncNode, new AsyncMemory(saved));
-    store.create(new StoredRun(runId, TREE, codec.encodeState(state),
+    store.create(new StoredRun(runId, ref, codec.encodeState(state),
         codec.encodeBlackboard(new Investigation("INC-2")), 0, RunStatus.ACTIVE),
         "dead-pod", Duration.ZERO);
     JabetRuntime pod = pod("pod-b");
@@ -419,7 +422,8 @@ class JabetRuntimePersistenceTest {
     TaskWorkResolver resolver = executor.attachedResolvers().getFirst();
 
     // when / then
-    assertThat(resolver.resolve("choose", NodeId.root()))
+    TreeRef choose = resolver.trees().stream().filter(tree -> tree.name().equals("choose")).findFirst().orElseThrow();
+    assertThat(resolver.resolve(choose, NodeId.root()))
         .hasValueSatisfying(decide -> assertThat(decide.apply(
             new com.github.warmuuh.jabet.core.Choice("?", List.of("a", "b")))).isEqualTo(1));
   }
@@ -436,11 +440,41 @@ class JabetRuntimePersistenceTest {
     TaskWorkResolver resolver = executor.attachedResolvers().getFirst();
 
     // when / then
-    assertThat(resolver.treeNames()).containsExactly(TREE);
-    assertThat(resolver.resolve(TREE, new NodeId("root/1")))
+    assertThat(resolver.trees()).containsExactly(ref);
+    assertThat(resolver.resolve(ref, new NodeId("root/1")))
         .hasValueSatisfying(work -> assertThat(work.apply("INC-3")).isEqualTo("hypothesis for INC-3"));
-    assertThat(resolver.resolve(TREE, new NodeId("root/0"))).isEmpty();   // not a task node
-    assertThat(resolver.resolve("unknown", new NodeId("root/1"))).isEmpty();
+    assertThat(resolver.resolve(ref, new NodeId("root/0"))).isEmpty();   // not a task node
+    assertThat(resolver.resolve(new TreeRef("unknown", ref.fingerprint()), new NodeId("root/1"))).isEmpty();
+    assertThat(resolver.resolve(new TreeRef(TREE, "changed"), new NodeId("root/1"))).isEmpty();
+  }
+
+  @Test
+  void leavesRunsOfAChangedTreeToPodsWithTheTreeItStartedWith() throws Exception {
+    // given: pod A hands its run over, pod B has a tree with an inserted step under the same name
+    JabetRuntime podA = pod("pod-a");
+    JabetRun<Investigation> run = podA.start(TREE, new Investigation("INC-1"));
+    await(() -> executor.pendingTasks().size() == 1);
+    podA.close();
+    JabetRuntime podB = pod("pod-b", Jabet.tree(services, root -> root
+        .sequence(seq -> seq
+            .action(bb -> bb.getLog().add("audit"))
+            .action(bb -> bb.getLog().add("loaded " + bb.getIncidentId()))
+            .asyncAction(Investigation::getIncidentId, JabetRuntimePersistenceTest::hypothesis,
+                (bb, hypothesis) -> bb.getLog().add(hypothesis)))));
+    JabetRuntime podC = pod("pod-c");
+
+    // when
+    int recoveredByB = podB.recoverRuns();
+    int recoveredByC = podC.recoverRuns();
+    JabetRun<Investigation> resumed = podC.<Investigation>find(run.id()).orElseThrow();
+    executor.completeAll();
+
+    // then
+    assertThat(recoveredByB).isZero();
+    assertThat(recoveredByC).isEqualTo(1);
+    assertThat(resumed.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(blackboard(store.load(run.id()).orElseThrow()).getLog())
+        .containsExactly("loaded INC-1", "hypothesis for INC-1");
   }
 
   @Test
@@ -504,6 +538,10 @@ class JabetRuntimePersistenceTest {
   }
 
   private JabetRuntime pod(String name) {
+    return pod(name, tree);
+  }
+
+  private JabetRuntime pod(String name, JabetNode<Investigation, ?> tree) {
     JabetRuntime runtime = JabetRuntime.builder(services)
         .persistence(store, codec)
         .owner(name)

@@ -103,7 +103,7 @@ public final class JabetChoose<BB> extends JabetAbstractNode<BB, ChooseMemory> i
     }
     Choice choice = new Choice(text, options);
     TaskId task = taskExecutor.submit(
-        new TaskRequest(treeState.runId(), treeState.treeName(), getNodeId(), choice), this::execute);
+        new TaskRequest(treeState.runId(), treeState.tree(), getNodeId(), choice), this::execute);
     setMemory(treeState, new ChooseMemory(task, null));
     return TickResult.RUNNING;
   }

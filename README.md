@@ -330,6 +330,10 @@ restarts preempts the work after it.
 
 The builder assigns path-based node IDs (`root`, `root/0`, `root/1/0`, ...), so a stored
 `TreeState` still matches the tree after it is rebuilt, as long as the structure is unchanged.
+`JabetTrees.fingerprint(tree)` hashes that structure (node types, nesting, labels and kinds; not
+lambdas or settings like retry counts). The runtime stores it with every run and task and only
+resumes a run, or runs a task, with a registered tree of the same name *and* fingerprint, so a
+changed tree never misreads the state of a run that started with the old one.
 
 ### Running trees
 
@@ -486,7 +490,7 @@ The blackboard is stored as plain JSON: give its fields setters and don't make t
 Jackson can't restore final fields or collections that only have a getter. `JacksonCodec` checks the
 blackboard type when the tree is registered and fails with the offending fields. Every pod must register the same
 trees under the same names. Async tasks are described by data
-(run, tree name, node ID, input), so a distributed executor can run them on any pod: the worker
+(run, tree name and fingerprint, node ID, input), so a distributed executor can run them on any pod: the worker
 finds the work function in its own copy of the tree. Task inputs, results and the blackboard must
 be encodable by the codec.
 
@@ -634,7 +638,9 @@ from its own knowledge; pass e.g. a web search with Spring AI `@Tool` methods as
 
 ## Limitations
 
-- Changing a tree's structure breaks resuming runs that are in progress (no tree versioning yet).
+- Changing a tree's structure strands runs that are in progress: pods with the changed tree leave
+  them alone (fingerprint mismatch), so only pods with the old tree can resume them (no tree
+  versioning yet).
 - Open work and known gaps are tracked in [GitHub issues](https://github.com/warmuuh/jabet/issues).
 - `run.update(...)` only reaches runs owned by the same pod; use `runtime.signal(...)` across pods.
 
