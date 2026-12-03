@@ -13,7 +13,9 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -53,20 +55,19 @@ public final class PostgresRunStore implements RunStore {
   @Override
   public void create(StoredRun run, String owner, Duration lease) {
     jdbc.update("""
-        insert into jabet_run (run_id, tree_name, tree_fingerprint, state, blackboard, version, status,
-                               lease_owner, lease_until)
-        values (?, ?, ?, ?, ?, ?, ?, ?, now() + (? * interval '1 millisecond'))""",
-        run.runId().id(), run.tree().name(), run.tree().fingerprint(), run.state(), run.blackboard(), run.version(),
+        insert into jabet_run (run_id, tree_name, tree_version, tree_fingerprint, state, blackboard,
+                               version, status, lease_owner, lease_until)
+        values (?, ?, ?, ?, ?, ?, ?, ?, ?, now() + (? * interval '1 millisecond'))""",
+        run.runId().id(), run.tree().name(), run.tree().version(), run.tree().fingerprint(), run.state(), run.blackboard(), run.version(),
         run.status().name(), owner, lease.toMillis());
   }
 
   @Override
   public Optional<StoredRun> load(RunId runId) {
     return jdbc.queryOne("""
-        select run_id, tree_name, tree_fingerprint, state, blackboard, version, status
+        select run_id, tree_name, tree_version, tree_fingerprint, state, blackboard, version, status
           from jabet_run where run_id = ?""",
-        row -> new StoredRun(new RunId(row.getString("run_id")),
-            new TreeRef(row.getString("tree_name"), row.getString("tree_fingerprint")),
+        row -> new StoredRun(new RunId(row.getString("run_id")), TreeRefs.read(row),
             row.getString("state"), row.getString("blackboard"), row.getLong("version"),
             RunStatus.valueOf(row.getString("status"))),
         runId.id());
@@ -130,11 +131,22 @@ public final class PostgresRunStore implements RunStore {
     return jdbc.inTransaction(connection -> Jdbc.query(connection, """
         select run_id from jabet_run
          where status = 'ACTIVE' and (lease_owner is null or lease_until is null or lease_until <= now())
-           and (tree_name, tree_fingerprint) in (select * from unnest(?::text[], ?::text[]))
+           and """ + TreeRefs.MATCH + """
          order by lease_until nulls first
          limit ?""",
         row -> new RunId(row.getString("run_id")),
-        TreeRefs.names(connection, trees), TreeRefs.fingerprints(connection, trees), limit));
+        TreeRefs.names(connection, trees), TreeRefs.versions(connection, trees),
+        TreeRefs.fingerprints(connection, trees), limit));
+  }
+
+  @Override
+  public Map<TreeRef, Long> countActiveRuns() {
+    Map<TreeRef, Long> counts = new HashMap<>();
+    jdbc.query("""
+        select tree_name, tree_version, tree_fingerprint, count(*) as runs from jabet_run
+         where status = 'ACTIVE' group by tree_name, tree_version, tree_fingerprint""",
+        row -> counts.put(TreeRefs.read(row), row.getLong("runs")));
+    return counts;
   }
 
   @Override

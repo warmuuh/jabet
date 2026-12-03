@@ -62,7 +62,7 @@ public abstract class AbstractTaskExecutorTest {
   @BeforeEach
   void setUp() {
     runId = RunId.random();
-    tree = new TreeRef("investigation-" + runId, "0123456789abcdef");
+    tree = new TreeRef("investigation-" + runId, 1, "0123456789abcdef");
     executor = createExecutor();
     executor.attach(resolver);
   }

@@ -81,8 +81,8 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   `JabetPostgresAutoConfiguration` (store, executor, schema init; needs a `DataSource`) and
   `JabetAgenticAutoConfiguration` (`SpringAiLlmClient`, `InMemoryHumanChannel`); every bean is
   `@ConditionalOnMissingBean`. The backend auto-configurations run *before* `JabetAutoConfiguration`
-  so that its fallbacks back off. Trees are `JabetTreeDefinition` beans (name, blackboard type,
-  `services -> node`), built with the application's services and registered by the runtime bean.
+  so that its fallbacks back off. Trees are `JabetTreeDefinition` beans (name, version (1 unless
+  `.withVersion(n)`), blackboard type, `services -> node`), built with the application's services and registered by the runtime bean.
   Settings are the `JabetProperties` record (`jabet.*`). All other jabet modules and Spring AI are
   `optional` dependencies. The agentic auto-configuration is ordered last and keys on a
   `ChatModel`/`ChatClient` bean, not on `ChatClient.Builder` (Spring AI defines a builder even
@@ -129,7 +129,7 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   `JabetOnFailure` (body + handler, binds the body's `Failure` into the blackboard); decorators (sealed base `JabetDecorator`) `JabetInverter`, `JabetForceSuccess`,
   `JabetForceFailure`, `JabetOnce`, `JabetRetry`, `JabetRepeat`, `JabetRepeatWhile`, `JabetForEach`,
   `JabetTimeout`, `JabetCooldown`.
-  `TreeState` carries the run's `RunId`, its `TreeRef` (registered name + fingerprint) and a transient wake-up request for the tick
+  `TreeState` carries the run's `RunId`, its `TreeRef` (registered name, version + fingerprint) and a transient wake-up request for the tick
   loop, plus the run's event inbox (`addEvent`, `takeEvent`, `expireEvents`; entries are
   `InboxEvent`s with a receive time, which the runtime sets and uses for `eventExpiry`). `JabetAsyncAction.execute(input)` is
   what workers call, also on other pods. `JabetAwaitEvent` (blocking) and `JabetPollEvent` (non-blocking, for guards) consume events from
@@ -236,12 +236,16 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 - **Tasks are data:** `TaskRequest(runId, tree, nodeId, input)`. A pod that did not submit a
   task finds the work function through the `TaskWorkResolver` the runtime attaches to the executor
   (registered `TreeRef` + node ID). So all pods must register the same trees under the same names.
-- **Tree fingerprints:** runs (`StoredRun.tree`, `TreeState.tree`) and tasks carry a `TreeRef`
-  (name + `JabetTrees.fingerprint`). Runtimes only take over runs (`findTakeoverCandidates(trees, …)`
-  filters in the store) and resolve tasks of a `TreeRef` they registered, so a pod with a changed
-  tree never misreads an old run's state. Data from before fingerprints has an empty one (Postgres
-  column default), which matches no tree.
-- **Postgres executor:** workers only claim tasks whose `(tree_name, tree_fingerprint)` is known to
+- **Tree versions:** `register(name, version, tree, type)` (`register(name, tree, type)` = version
+  1); several versions of a name live side by side (`registry`: name → version → registration).
+  `start` uses the latest version; a run stays on its version. Runs (`StoredRun.tree`,
+  `TreeState.tree`) and tasks carry a `TreeRef` (name, version, `JabetTrees.fingerprint`). Runtimes
+  only take over runs (`findTakeoverCandidates(trees, …)` filters in the store) and resolve tasks
+  of a `TreeRef` they registered, so a pod with a changed tree (or a forgotten version bump) never
+  misreads an old run's state. `countActiveRuns()` (store: all pods) shows when a version can be
+  removed. Data from before fingerprints has an empty one (Postgres column default), which matches
+  no tree. No migration of running runs between versions (approaches discussed in #6).
+- **Postgres executor:** workers only claim tasks whose `(tree_name, tree_version, tree_fingerprint)` is known to
   an attached resolver (`TaskWorkResolver.trees()`), so pods with different trees can share the table.
   Trees using it must therefore be registered in a runtime. A task whose claim expired
   `maxAttempts` times (default 5) is set to `FAILED` by the next claiming worker (poison tasks);
@@ -305,8 +309,8 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 
 ## Known limitations
 
-- Changing a tree's structure strands runs in progress: pods with the changed tree don't resume
-  them (fingerprint mismatch); no tree versioning yet.
+- A changed tree needs a new version; runs in progress can't move to it (the old version stays
+  registered until they are done).
 - Further gaps are tracked as GitHub issues; add new ones there.
 
 ## Tests

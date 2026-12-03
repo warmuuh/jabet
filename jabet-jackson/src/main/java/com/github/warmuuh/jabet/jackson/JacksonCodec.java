@@ -57,7 +57,7 @@ public final class JacksonCodec implements JabetCodec {
 
   /** {@code failure} and {@code failureCount} are missing in states written before failures were kept. */
   @JsonInclude(JsonInclude.Include.NON_NULL)
-  private record EncodedState(String runId, String treeName, String treeFingerprint,
+  private record EncodedState(String runId, String treeName, Integer treeVersion, String treeFingerprint,
                               Map<String, NodeMemory> memory,
                               List<EncodedEvent> events, EncodedFailure failure, Long failureCount) {}
 
@@ -111,6 +111,7 @@ public final class JacksonCodec implements JabetCodec {
     }).toList();
     return mapper.writeValueAsString(
         new EncodedState(state.runId().id(), state.treeName(),
+            state.tree() == null ? null : state.tree().version(),
             state.tree() == null ? null : state.tree().fingerprint(), memory, events,
             state.lastFailure().map(EncodedFailure::of).orElse(null),
             state.failureCount() == 0 ? null : state.failureCount()));
@@ -125,7 +126,8 @@ public final class JacksonCodec implements JabetCodec {
         : decoded.events().stream().map(event -> new InboxEvent(
             fromEncodedValue(new EncodedValue(event.type(), event.value())), event.receivedAt())).toList();
     TreeRef tree = decoded.treeName() == null ? null // states from before fingerprints match no tree
-        : new TreeRef(decoded.treeName(), Objects.requireNonNullElse(decoded.treeFingerprint(), ""));
+        : new TreeRef(decoded.treeName(), Objects.requireNonNullElse(decoded.treeVersion(), 1),
+            Objects.requireNonNullElse(decoded.treeFingerprint(), ""));
     TreeState state = TreeState.restoreWithInbox(new RunId(decoded.runId()), tree, memory, inbox);
     state.restoreFailures(decoded.failure() == null ? null : decoded.failure().decode(),
         decoded.failureCount() == null ? 0 : decoded.failureCount());

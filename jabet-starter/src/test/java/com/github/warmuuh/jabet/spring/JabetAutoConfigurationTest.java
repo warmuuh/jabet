@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.github.warmuuh.jabet.JabetServices;
 import com.github.warmuuh.jabet.core.TickResult;
+import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.jackson.JacksonCodec;
 import com.github.warmuuh.jabet.runtime.InMemoryRunStore;
 import com.github.warmuuh.jabet.runtime.InMemoryTaskExecutor;
@@ -145,6 +146,25 @@ class JabetAutoConfigurationTest {
           assertThat(stored.tree().name()).isEqualTo("greeting");
           assertThat(stored.status()).isEqualTo(RunStatus.ACTIVE);
           assertThat(stored.blackboard()).contains("world");
+        });
+  }
+
+  @Test
+  void registersTreeVersionsAndStartsWithTheLatest() {
+    // given
+    runner.withBean("greetingV1", JabetTreeDefinition.class, () -> Greeting.endless("greeting"))
+        .withBean("greetingV2", JabetTreeDefinition.class, () -> Greeting.tree("greeting").withVersion(2))
+        .run(context -> {
+          JabetRuntime runtime = context.getBean(JabetRuntime.class);
+          Greeting greeting = new Greeting("world");
+
+          // when
+          JabetRun<Greeting> run = runtime.start("greeting", greeting);
+
+          // then
+          assertThat(runtime.registeredTrees()).extracting(TreeRef::version).containsExactlyInAnyOrder(1, 2);
+          assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+          assertThat(greeting.getText()).isEqualTo("hello world");
         });
   }
 

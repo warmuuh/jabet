@@ -23,7 +23,7 @@ public abstract class AbstractRunStoreTest {
 
   private static final Duration LEASE = Duration.ofSeconds(30);
   private static final Duration EXPIRED = Duration.ZERO; // expired as soon as it is granted
-  private static final TreeRef TREE = new TreeRef("investigation", "0123456789abcdef");
+  private static final TreeRef TREE = new TreeRef("investigation", 1, "0123456789abcdef");
 
   private RunStore store;
   private RunId runId;
@@ -153,11 +153,32 @@ public abstract class AbstractRunStoreTest {
     create("pod-a", EXPIRED);
 
     // when / then
-    assertThat(store.findTakeoverCandidates(List.of(new TreeRef("investigation", "fedcba9876543210")), 100))
+    assertThat(store.findTakeoverCandidates(List.of(new TreeRef("investigation", 1, "fedcba9876543210")), 100))
         .doesNotContain(runId);
-    assertThat(store.findTakeoverCandidates(List.of(new TreeRef("other", TREE.fingerprint())), 100))
+    assertThat(store.findTakeoverCandidates(List.of(new TreeRef("other", 1, TREE.fingerprint())), 100))
+        .doesNotContain(runId);
+    assertThat(store.findTakeoverCandidates(List.of(new TreeRef("investigation", 2, TREE.fingerprint())), 100))
         .doesNotContain(runId);
     assertThat(store.findTakeoverCandidates(List.of(), 100)).isEmpty();
+  }
+
+  @Test
+  void countsActiveRunsPerTreeVersion() {
+    // given: a tree name of its own, as other tests' runs may share the store
+    String name = "count-" + runId;
+    TreeRef v1 = new TreeRef(name, 1, "0123456789abcdef");
+    TreeRef v2 = new TreeRef(name, 2, "fedcba9876543210");
+    store.create(new StoredRun(runId, v1, "state-0", "bb-0", 0, RunStatus.ACTIVE), "pod-a", LEASE);
+    store.create(new StoredRun(RunId.random(), v1, "state-0", "bb-0", 0, RunStatus.ACTIVE), "pod-a", LEASE);
+    RunId finished = RunId.random();
+    store.create(new StoredRun(finished, v2, "state-0", "bb-0", 0, RunStatus.ACTIVE), "pod-a", LEASE);
+    store.create(new StoredRun(RunId.random(), v2, "state-0", "bb-0", 0, RunStatus.ACTIVE), "pod-a", LEASE);
+
+    // when
+    store.save(finished, 0, "pod-a", "state-1", "bb-1", RunStatus.SUCCEEDED, LEASE, List.of());
+
+    // then
+    assertThat(store.countActiveRuns()).containsEntry(v1, 2L).containsEntry(v2, 1L);
   }
 
   @Test

@@ -105,6 +105,12 @@ class IncidentTrees {
 }
 ```
 
+Definitions are version 1 of their tree. To change a tree while runs are in progress, declare the
+changed one as a new version next to the old one (`JabetTreeDefinition.of(...).withVersion(2)`):
+new runs start with the latest version, running ones finish with theirs. Remove the old definition
+once `runtime.countActiveRuns()` has no runs of it (see "Changing a tree: versions" in the main
+README).
+
 Build the tree with the services it receives (don't call `Jabet.tree(...)` without services in
 there): otherwise its async nodes run on the default in-memory executor instead of the Postgres
 workers.

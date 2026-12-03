@@ -10,12 +10,14 @@ import com.github.warmuuh.jabet.core.FailureKind;
 import com.github.warmuuh.jabet.core.JabetNode;
 import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.TickResult;
+import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.exception.JabetException;
 import com.github.warmuuh.jabet.exception.JabetExecutionException;
 import com.github.warmuuh.jabet.spi.RunStatus;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -215,7 +217,31 @@ class JabetRuntimeTest {
     // when / then
     assertThatThrownBy(() -> runtime.register("investigation", tree, Investigation.class))
         .isInstanceOf(JabetException.class)
-        .hasMessage("tree investigation is already registered");
+        .hasMessage("version 1 of tree investigation is already registered");
+    assertThatThrownBy(() -> runtime.register("investigation", 0, tree, Investigation.class))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  void startsRunsWithTheLatestVersion() throws Exception {
+    // given: registered out of order
+    runtime.register("investigation", 2, Jabet.tree(services, root -> root
+        .sequence(seq -> seq
+            .action(bb -> bb.log.add("v2"))
+            .awaitEvent(String.class, (bb, event) -> bb.log.add(event)))), Investigation.class);
+    runtime.register("investigation", 1, Jabet.tree(services, root -> root
+        .action(bb -> bb.log.add("v1"))), Investigation.class);
+
+    // when
+    JabetRun<Investigation> run = runtime.start("investigation", investigation);
+    Map<TreeRef, Long> activeRuns = runtime.countActiveRuns();
+    runtime.signal(run.id(), "done");
+
+    // then
+    assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(investigation.log).containsExactly("v2", "done");
+    assertThat(activeRuns).containsOnlyKeys(runtime.registeredTrees().stream()
+        .filter(tree -> tree.version() == 2).toList());
   }
 
   @Test

@@ -67,7 +67,7 @@ class PostgresTaskExecutorTest extends AbstractTaskExecutorTest {
     });
     TaskId done = executor.submit(request("query"), input -> null);
     finished.get(10, TimeUnit.SECONDS);
-    TaskId pending = pod("pod-b", null).submit(new TaskRequest(runId, new TreeRef("other-tree", FINGERPRINT), NODE, "x"), input -> null);
+    TaskId pending = pod("pod-b", null).submit(new TaskRequest(runId, new TreeRef("other-tree", 1, FINGERPRINT), NODE, "x"), input -> null);
 
     // when
     executor.deleteFinishedTasks(Duration.ofHours(1));
@@ -101,7 +101,7 @@ class PostgresTaskExecutorTest extends AbstractTaskExecutorTest {
     // given: a task of the same tree name but another fingerprint, queued before a matching one
     PostgresTaskExecutor submitter = pod("pod-a", null);
     TaskId otherStructure = submitter.submit(
-        new TaskRequest(runId, new TreeRef(tree().name(), "fedcba9876543210"), NODE, "old"), input -> null);
+        new TaskRequest(runId, new TreeRef(tree().name(), 1, "fedcba9876543210"), NODE, "old"), input -> null);
     TaskId matching = submitter.submit(request("query"), input -> null);
 
     // when
@@ -145,9 +145,9 @@ class PostgresTaskExecutorTest extends AbstractTaskExecutorTest {
     // given: a task claimed by a worker whose claim expired
     TaskId taskId = TaskId.random();
     new Jdbc(dataSource).update("""
-        insert into jabet_task (task_id, run_id, tree_name, tree_fingerprint, node_id, input, status, worker,
+        insert into jabet_task (task_id, run_id, tree_name, tree_version, tree_fingerprint, node_id, input, status, worker,
                                 claimed_until, attempts)
-        values (?, ?, ?, ?, ?, ?, 'RUNNING', 'dead-pod', now() - interval '1 second', 1)""",
+        values (?, ?, ?, 1, ?, ?, ?, 'RUNNING', 'dead-pod', now() - interval '1 second', 1)""",
         taskId.id(), runId.id(), tree().name(), FINGERPRINT, NODE.id(), codec.encodeValue("query"));
 
     // when
@@ -166,9 +166,9 @@ class PostgresTaskExecutorTest extends AbstractTaskExecutorTest {
     // given: a task whose worker died on its last allowed attempt
     TaskId taskId = TaskId.random();
     new Jdbc(dataSource).update("""
-        insert into jabet_task (task_id, run_id, tree_name, tree_fingerprint, node_id, input, status, worker,
+        insert into jabet_task (task_id, run_id, tree_name, tree_version, tree_fingerprint, node_id, input, status, worker,
                                 claimed_until, attempts)
-        values (?, ?, ?, ?, ?, ?, 'RUNNING', 'dead-pod', now() - interval '1 second', 3)""",
+        values (?, ?, ?, 1, ?, ?, ?, 'RUNNING', 'dead-pod', now() - interval '1 second', 3)""",
         taskId.id(), runId.id(), tree().name(), FINGERPRINT, NODE.id(), codec.encodeValue("query"));
     AtomicBoolean ran = new AtomicBoolean();
     CountDownLatch notified = new CountDownLatch(1);
@@ -253,7 +253,7 @@ class PostgresTaskExecutorTest extends AbstractTaskExecutorTest {
   }
 
   private TreeRef tree() {
-    return new TreeRef("investigation-" + runId, FINGERPRINT);
+    return new TreeRef("investigation-" + runId, 1, FINGERPRINT);
   }
 
   private TaskRequest request(Object input) {
