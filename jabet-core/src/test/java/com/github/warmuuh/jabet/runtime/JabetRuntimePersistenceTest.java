@@ -363,8 +363,11 @@ class JabetRuntimePersistenceTest {
     store.release(runOnA.id(), "pod-a");
     CompletableFuture<FinishedRun<Investigation>> result = runOnA.awaitResult();
     podB.recoverRuns();
+    runOnA.update(bb -> bb.getLog().add("late message")); // pod A notices on its next save
+    assertThatThrownBy(() -> runOnA.result().get(5, TimeUnit.SECONDS))
+        .hasCauseInstanceOf(RunConflictException.class);
 
-    // when
+    // when: the task finishes, only pod B polls it
     executor.completeAll();
 
     // then
