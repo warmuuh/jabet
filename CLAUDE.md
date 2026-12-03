@@ -110,7 +110,8 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 `jabet-core/src/main/java/com/github/warmuuh/jabet/`
 
 - `Jabet` – entry point: `Jabet.tree(root -> ...)` or `Jabet.tree(services, root -> ...)`.
-- `JabetTrees` – `render(tree)` prints a tree as text with types, labels and kinds.
+- `JabetTrees` – `render(tree)` prints a tree as text with types, labels and kinds;
+  `fingerprint(tree)` hashes its structure (types, nesting, labels, kinds; not lambdas or settings).
 - `JabetServices` – infrastructure the nodes need (`TaskExecutor`, `Clock`), wired in at build time.
 - `builder/` – fluent lambda builder. `NodeBuilder` (sealed) holds one factory method per node type;
   `SingleNodeBuilder` takes exactly one node (tree root or decorator child), `CompositeBuilder`
@@ -128,7 +129,7 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   `JabetOnFailure` (body + handler, binds the body's `Failure` into the blackboard); decorators (sealed base `JabetDecorator`) `JabetInverter`, `JabetForceSuccess`,
   `JabetForceFailure`, `JabetOnce`, `JabetRetry`, `JabetRepeat`, `JabetRepeatWhile`, `JabetForEach`,
   `JabetTimeout`, `JabetCooldown`.
-  `TreeState` carries the run's `RunId`, the tree name and a transient wake-up request for the tick
+  `TreeState` carries the run's `RunId`, its `TreeRef` (registered name + fingerprint) and a transient wake-up request for the tick
   loop, plus the run's event inbox (`addEvent`, `takeEvent`, `expireEvents`; entries are
   `InboxEvent`s with a receive time, which the runtime sets and uses for `eventExpiry`). `JabetAsyncAction.execute(input)` is
   what workers call, also on other pods. `JabetAwaitEvent` (blocking) and `JabetPollEvent` (non-blocking, for guards) consume events from
@@ -232,11 +233,16 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   `JabetCodec`; next: event delivery) with in-memory defaults. Nodes must only use these interfaces, never a concrete
   backend. Backends (Postgres first, more later) are separate Maven modules and must pass a shared
   SPI test suite.
-- **Tasks are data:** `TaskRequest(runId, treeName, nodeId, input)`. A pod that did not submit a
+- **Tasks are data:** `TaskRequest(runId, tree, nodeId, input)`. A pod that did not submit a
   task finds the work function through the `TaskWorkResolver` the runtime attaches to the executor
-  (registered tree name + node ID). So all pods must register the same trees under the same names.
-- **Postgres executor:** workers only claim tasks whose `tree_name` is known to an attached
-  resolver (`TaskWorkResolver.treeNames()`), so pods with different trees can share the table.
+  (registered `TreeRef` + node ID). So all pods must register the same trees under the same names.
+- **Tree fingerprints:** runs (`StoredRun.tree`, `TreeState.tree`) and tasks carry a `TreeRef`
+  (name + `JabetTrees.fingerprint`). Runtimes only take over runs (`findTakeoverCandidates(trees, …)`
+  filters in the store) and resolve tasks of a `TreeRef` they registered, so a pod with a changed
+  tree never misreads an old run's state. Data from before fingerprints has an empty one (Postgres
+  column default), which matches no tree.
+- **Postgres executor:** workers only claim tasks whose `(tree_name, tree_fingerprint)` is known to
+  an attached resolver (`TaskWorkResolver.trees()`), so pods with different trees can share the table.
   Trees using it must therefore be registered in a runtime. A task whose claim expired
   `maxAttempts` times (default 5) is set to `FAILED` by the next claiming worker (poison tasks);
   the in-memory executors never reclaim, so the SPI contract doesn't cover it. Task rows are kept after completion so
@@ -299,7 +305,8 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 
 ## Known limitations
 
-- Changing a tree's structure breaks resuming runs that are in progress (no tree versioning yet).
+- Changing a tree's structure strands runs in progress: pods with the changed tree don't resume
+  them (fingerprint mismatch); no tree versioning yet.
 - Further gaps are tracked as GitHub issues; add new ones there.
 
 ## Tests

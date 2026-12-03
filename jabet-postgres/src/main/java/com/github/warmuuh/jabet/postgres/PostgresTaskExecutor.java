@@ -3,6 +3,7 @@ package com.github.warmuuh.jabet.postgres;
 import com.github.warmuuh.jabet.core.FailureKind;
 import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.RunId;
+import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.spi.JabetCodec;
 import com.github.warmuuh.jabet.spi.TaskCompletionListener;
 import com.github.warmuuh.jabet.spi.TaskContext;
@@ -35,7 +36,9 @@ import org.postgresql.PGNotification;
  * Distributed {@link TaskExecutor} on the {@code jabet_task} table. Tasks are queued as data and
  * executed by worker threads on any pod that runs this executor with a runtime attached. Trees using
  * this executor must be registered in a runtime: workers only claim tasks of trees their runtime
- * knows, so pods with different trees (e.g. during a rolling deployment) can share the table.
+ * knows (same name and {@link com.github.warmuuh.jabet.JabetTrees#fingerprint fingerprint}), so pods
+ * with different trees, or different structures of a tree (e.g. during a rolling deployment), can
+ * share the table.
  * <ul>
  *   <li>Workers claim tasks with {@code FOR UPDATE SKIP LOCKED} and keep their claim alive with
  *       heartbeats. If a worker's pod dies, the claim expires and another worker runs the task again
@@ -96,9 +99,10 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
     TaskId taskId = TaskId.random();
     jdbc.inTransaction(connection -> {
       Jdbc.update(connection, """
-          insert into jabet_task (task_id, run_id, tree_name, node_id, input, status)
-          values (?, ?, ?, ?, ?, 'PENDING')""",
-          taskId.id(), request.runId().id(), request.treeName(), request.nodeId().id(),
+          insert into jabet_task (task_id, run_id, tree_name, tree_fingerprint, node_id, input, status)
+          values (?, ?, ?, ?, ?, ?, 'PENDING')""",
+          taskId.id(), request.runId().id(), request.treeName(),
+          request.tree() == null ? null : request.tree().fingerprint(), request.nodeId().id(),
           codec.encodeValue(request.input()));
       notify(connection, CHANNEL_NEW, taskId.id());
       return null;
@@ -192,13 +196,13 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
 
   // --- workers
 
-  private record ClaimedTask(TaskId taskId, RunId runId, String treeName, NodeId nodeId, String input) {}
+  private record ClaimedTask(TaskId taskId, RunId runId, TreeRef tree, NodeId nodeId, String input) {}
 
   private void work() {
     while (!closed) {
       try {
-        Set<String> treeNames = knownTreeNames();
-        Optional<ClaimedTask> task = treeNames.isEmpty() ? Optional.empty() : claim(treeNames);
+        Set<TreeRef> trees = knownTrees();
+        Optional<ClaimedTask> task = trees.isEmpty() ? Optional.empty() : claim(trees);
         if (task.isPresent()) {
           execute(task.get());
         } else {
@@ -212,31 +216,32 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
     }
   }
 
-  private Set<String> knownTreeNames() {
-    Set<String> names = new HashSet<>();
-    resolvers.forEach(resolver -> names.addAll(resolver.treeNames()));
-    return names;
+  private Set<TreeRef> knownTrees() {
+    Set<TreeRef> trees = new HashSet<>();
+    resolvers.forEach(resolver -> trees.addAll(resolver.trees()));
+    return trees;
   }
 
-  private Optional<ClaimedTask> claim(Set<String> treeNames) {
+  private Optional<ClaimedTask> claim(Set<TreeRef> trees) {
     return jdbc.inTransaction(connection -> {
-      giveUpExhaustedTasks(connection, treeNames);
+      giveUpExhaustedTasks(connection, trees);
       return Jdbc.query(connection, """
           update jabet_task
              set status = 'RUNNING', worker = ?, attempts = attempts + 1,
                  claimed_until = now() + (? * interval '1 millisecond')
            where task_id = (select task_id from jabet_task
-                             where tree_name = any(?)
+                             where (tree_name, tree_fingerprint) in (select * from unnest(?::text[], ?::text[]))
                                and (status = 'PENDING'
                                     or (status = 'RUNNING' and claimed_until < now() and attempts < ?))
                              order by created_at
                              for update skip locked
                              limit 1)
-          returning task_id, run_id, tree_name, node_id, input""",
+          returning task_id, run_id, tree_name, tree_fingerprint, node_id, input""",
           row -> new ClaimedTask(new TaskId(row.getString("task_id")), new RunId(row.getString("run_id")),
-              row.getString("tree_name"), new NodeId(row.getString("node_id")), row.getString("input")),
-          workerName, claimDuration.toMillis(), connection.createArrayOf("text", treeNames.toArray()),
-          maxAttempts)
+              new TreeRef(row.getString("tree_name"), row.getString("tree_fingerprint")),
+              new NodeId(row.getString("node_id")), row.getString("input")),
+          workerName, claimDuration.toMillis(), TreeRefs.names(connection, trees),
+          TreeRefs.fingerprints(connection, trees), maxAttempts)
           .stream().findFirst();
     });
   }
@@ -245,18 +250,18 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
    * Fails tasks whose claim expired after their last allowed attempt, and wakes their runs. The
    * worker that held the claim can't overwrite this anymore ({@link #finish} needs {@code RUNNING}).
    */
-  private void giveUpExhaustedTasks(Connection connection, Set<String> treeNames) throws SQLException {
+  private void giveUpExhaustedTasks(Connection connection, Set<TreeRef> trees) throws SQLException {
     List<String> givenUp = Jdbc.query(connection, """
         update jabet_task
            set status = 'FAILED', error_kind = 'ERROR', finished_at = now(),
                error = 'gave up after ' || attempts || ' attempts: the worker died or stopped its heartbeat every time'
          where task_id in (select task_id from jabet_task
-                            where tree_name = any(?)
+                            where (tree_name, tree_fingerprint) in (select * from unnest(?::text[], ?::text[]))
                               and status = 'RUNNING' and claimed_until < now() and attempts >= ?
                             for update skip locked)
         returning run_id, task_id""",
         row -> row.getString("run_id") + " " + row.getString("task_id"),
-        connection.createArrayOf("text", treeNames.toArray()), maxAttempts);
+        TreeRefs.names(connection, trees), TreeRefs.fingerprints(connection, trees), maxAttempts);
     for (String payload : givenUp) {
       notify(connection, CHANNEL_DONE, payload);
     }
@@ -266,7 +271,7 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
     Optional<Function<Object, ?>> work = resolve(task);
     if (work.isEmpty()) {
       finish(task, null, new TaskStatus.Failed(
-          "no work function for " + task.treeName() + " " + task.nodeId()));
+          "no work function for " + task.tree() + " " + task.nodeId()));
       return;
     }
     runningHere.put(task.taskId(), Thread.currentThread());
@@ -274,7 +279,7 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
     TaskStatus.Failed failed = null;
     try {
       Object input = codec.decodeValue(task.input());
-      TaskRequest request = new TaskRequest(task.runId(), task.treeName(), task.nodeId(), input);
+      TaskRequest request = new TaskRequest(task.runId(), task.tree(), task.nodeId(), input);
       result = codec.encodeValue(TaskContext.callWithin(request, () -> work.get().apply(input)));
     } catch (RuntimeException e) {
       failed = TaskStatus.Failed.of(e);
@@ -287,7 +292,7 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
 
   private Optional<Function<Object, ?>> resolve(ClaimedTask task) {
     for (TaskWorkResolver resolver : resolvers) {
-      Optional<Function<Object, ?>> work = resolver.resolve(task.treeName(), task.nodeId());
+      Optional<Function<Object, ?>> work = resolver.resolve(task.tree(), task.nodeId());
       if (work.isPresent()) {
         return work;
       }

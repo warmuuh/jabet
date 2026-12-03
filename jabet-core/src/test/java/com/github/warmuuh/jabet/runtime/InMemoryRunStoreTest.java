@@ -3,6 +3,7 @@ package com.github.warmuuh.jabet.runtime;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.github.warmuuh.jabet.core.RunId;
+import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.spi.RunStatus;
 import com.github.warmuuh.jabet.spi.RunStore;
 import com.github.warmuuh.jabet.spi.StoredRun;
@@ -24,7 +25,7 @@ class InMemoryRunStoreTest extends AbstractRunStoreTest {
     MutableClock clock = new MutableClock();
     InMemoryRunStore store = new InMemoryRunStore(clock);
     RunId runId = RunId.random();
-    store.create(new StoredRun(runId, "investigation", "state", "bb", 0, RunStatus.ACTIVE),
+    store.create(new StoredRun(runId, new TreeRef("investigation", "0123456789abcdef"), "state", "bb", 0, RunStatus.ACTIVE),
         "pod-a", Duration.ofSeconds(30));
 
     // when

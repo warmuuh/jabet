@@ -1,6 +1,7 @@
 package com.github.warmuuh.jabet.spi;
 
 import com.github.warmuuh.jabet.core.RunId;
+import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.exception.RunConflictException;
 import java.time.Duration;
 import java.util.Collection;
@@ -49,8 +50,11 @@ public interface RunStore extends AutoCloseable {
    */
   void release(RunId runId, String owner);
 
-  /** Active runs whose lease is free or expired. */
-  List<RunId> findTakeoverCandidates(int limit);
+  /**
+   * Active runs of the given trees (same name and fingerprint) whose lease is free or expired. Runs
+   * of other trees are left out, so they can't crowd out the ones the caller can resume.
+   */
+  List<RunId> findTakeoverCandidates(Collection<TreeRef> trees, int limit);
 
   /**
    * Queues an event for an active run and notifies the listeners on all pods.

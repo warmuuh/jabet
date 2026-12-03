@@ -167,9 +167,11 @@ of its duration), node deadlines, retention and event expiry.
 With persistence, every runtime starts a `jabet-recovery-<owner>` virtual thread that calls
 `recoverRuns()` every `leaseDuration / 2`:
 
-1. `findTakeoverCandidates(now, 100)`: active runs with no owner or an expired lease.
-2. Skip runs that are already local, and runs of trees this pod hasn't registered (pods with
-   different trees can share one database, e.g. during a rolling deployment).
+1. `findTakeoverCandidates(trees, 100)`: active runs with no owner or an expired lease, of the
+   trees this pod has registered (`TreeRef`: same name *and* fingerprint). Runs of other trees, or of
+   another structure of a tree, are filtered in the store, so they can't fill the batch; pods with
+   different trees can share one database, e.g. during a rolling deployment.
+2. Skip runs that are already local.
 3. `tryAcquire`: an atomic conditional update of the lease. If two pods race, exactly one wins.
 4. Reload the row (after acquiring, so the state is the latest), decode state and blackboard, and
    start a local loop with the stored version.
@@ -233,13 +235,14 @@ saved with the run's state, so `awaitResult` on any pod can report it.
 
 ### Finding the work on another pod
 
-A worker on pod B gets only data: tree name, node id and the encoded input. To find the function,
+A worker on pod B gets only data: tree name and fingerprint, node id and the encoded input. To find the function,
 it asks the `TaskWorkResolver` that the runtime attaches to the executor. The runtime indexes all
 nodes of each registered tree by `NodeId` and returns `TaskNode.execute` of the node with that id.
 The work therefore runs as pod B's copy of the same lambda, with pod B's services (its LLM client,
 tool clients, `HumanChannel`). This is why all pods must build the same trees under the same names:
 the node id is derived from the tree's structure, and a different structure would resolve a
-different node.
+different node. The resolver therefore only resolves tasks whose `TreeRef` (name and
+`JabetTrees.fingerprint`) equals that of a registered tree.
 
 The executor runs the work inside `TaskContext.callWithin(request, ...)`, a `ScopedValue`, so the
 work can read its `runId` (`Human.*` uses it to tell the channel where the answer must go).
@@ -273,7 +276,7 @@ stateDiagram-v2
 - **Submit** inserts a `PENDING` row and notifies `jabet_task_new` in the same transaction. The
   owner doesn't run the task itself; any worker, including one of its own, may claim it.
 - **Claim:** a worker atomically takes the oldest open task of a tree it knows
-  (`tree_name = any(resolver.treeNames())`), using `FOR UPDATE SKIP LOCKED` so that workers don't
+  (`(tree_name, tree_fingerprint)` in `resolver.trees()`), using `FOR UPDATE SKIP LOCKED` so that workers don't
   block each other. Tasks that are `PENDING`, or `RUNNING` with an expired `claimed_until`, are
   claimable.
 - **Heartbeat:** every `claimDuration / 3` the pod extends the claims of all tasks it is running.
@@ -363,9 +366,12 @@ dies, its runs are gone. Use this mode for tests, demos and single-process apps.
 
 ## Sharp edges
 
-- **Same trees on all pods.** Node ids derive from structure. A pod that builds a different tree
-  under the same name resolves the wrong node for tasks and decodes state that doesn't match its
-  tree. Tree versioning is tracked in [#6](https://github.com/warmuuh/jabet/issues/6).
+- **Same trees on all pods.** Node ids derive from structure. Runs and tasks carry the tree's
+  fingerprint, so a pod that builds a different tree under the same name doesn't take them: it
+  neither resumes the runs nor claims their tasks. Such runs wait until a pod with the tree they
+  started with picks them up; once no pod has it anymore, they are stranded. The fingerprint can't
+  see into lambdas: a changed lambda in the same structure still runs for old runs. Tree versioning
+  is tracked in [#6](https://github.com/warmuuh/jabet/issues/6).
 - **Pod clock skew** doesn't affect leases or task claims (both use database time), but it does
   affect node deadlines (`timeout`, `cooldown`) when a run moves to a pod with another clock.
 - **Lost ticks are repeated.** Side effects outside tasks can run twice, and tasks can run more

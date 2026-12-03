@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.github.warmuuh.jabet.core.FailureKind;
 import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.RunId;
+import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.core.TransientException;
 import com.github.warmuuh.jabet.core.Work;
 import com.github.warmuuh.jabet.spi.TaskContext;
@@ -40,17 +41,17 @@ public abstract class AbstractTaskExecutorTest {
 
   private TaskExecutor executor;
   private RunId runId;
-  private String treeName;
+  private TreeRef tree;
   private volatile Function<Object, ?> work = input -> input;
   private final TaskWorkResolver resolver = new TaskWorkResolver() {
     @Override
-    public Set<String> treeNames() {
-      return Set.of(treeName);
+    public Set<TreeRef> trees() {
+      return Set.of(tree);
     }
 
     @Override
-    public Optional<Function<Object, ?>> resolve(String tree, NodeId nodeId) {
-      return tree.equals(treeName) && nodeId.equals(NODE) ? Optional.of(input -> work.apply(input))
+    public Optional<Function<Object, ?>> resolve(TreeRef requested, NodeId nodeId) {
+      return requested.equals(tree) && nodeId.equals(NODE) ? Optional.of(input -> work.apply(input))
           : Optional.empty();
     }
   };
@@ -61,7 +62,7 @@ public abstract class AbstractTaskExecutorTest {
   @BeforeEach
   void setUp() {
     runId = RunId.random();
-    treeName = "investigation-" + runId;
+    tree = new TreeRef("investigation-" + runId, "0123456789abcdef");
     executor = createExecutor();
     executor.attach(resolver);
   }
@@ -95,7 +96,7 @@ public abstract class AbstractTaskExecutorTest {
     TaskStatus status = awaitTerminal(taskId);
 
     // then
-    assertThat(status).isEqualTo(new TaskStatus.Succeeded(new TaskContext(runId, treeName, NODE)));
+    assertThat(status).isEqualTo(new TaskStatus.Succeeded(new TaskContext(runId, tree.name(), NODE)));
   }
 
   @Test
@@ -197,7 +198,7 @@ public abstract class AbstractTaskExecutorTest {
     TaskId kept = submit("kept", input -> await(release));
     TaskId orphan = submit("orphan", input -> await(release));
     RunId otherRun = RunId.random();
-    TaskId otherRunsTask = executor.submit(new TaskRequest(otherRun, treeName, NODE, "other"),
+    TaskId otherRunsTask = executor.submit(new TaskRequest(otherRun, tree, NODE, "other"),
         input -> await(release));
 
     // when
@@ -218,7 +219,7 @@ public abstract class AbstractTaskExecutorTest {
 
   private TaskId submit(Object input, Function<Object, ?> work) {
     this.work = work;
-    return executor.submit(new TaskRequest(runId, treeName, NODE, input), work);
+    return executor.submit(new TaskRequest(runId, tree, NODE, input), work);
   }
 
   private static boolean await(CountDownLatch latch) {

@@ -142,7 +142,7 @@ class JabetAutoConfigurationTest {
 
           // then
           StoredRun stored = store.load(run.id()).orElseThrow();
-          assertThat(stored.treeName()).isEqualTo("greeting");
+          assertThat(stored.tree().name()).isEqualTo("greeting");
           assertThat(stored.status()).isEqualTo(RunStatus.ACTIVE);
           assertThat(stored.blackboard()).contains("world");
         });

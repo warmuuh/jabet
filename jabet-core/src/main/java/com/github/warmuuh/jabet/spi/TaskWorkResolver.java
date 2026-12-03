@@ -1,6 +1,7 @@
 package com.github.warmuuh.jabet.spi;
 
 import com.github.warmuuh.jabet.core.NodeId;
+import com.github.warmuuh.jabet.core.TreeRef;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
@@ -11,8 +12,12 @@ import java.util.function.Function;
  */
 public interface TaskWorkResolver {
 
-  /** Names of the trees whose tasks can be resolved; workers only claim tasks of these trees. */
-  Set<String> treeNames();
+  /**
+   * The trees whose tasks can be resolved; workers only claim tasks of these trees. A task matches
+   * only a tree of the same name <em>and</em> fingerprint, as its node id may mean another node in a
+   * tree of another shape.
+   */
+  Set<TreeRef> trees();
 
-  Optional<Function<Object, ?>> resolve(String treeName, NodeId nodeId);
+  Optional<Function<Object, ?>> resolve(TreeRef tree, NodeId nodeId);
 }

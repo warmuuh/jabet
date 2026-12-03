@@ -7,6 +7,7 @@ import com.github.warmuuh.jabet.core.FailureKind;
 import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.NodeMemory;
 import com.github.warmuuh.jabet.core.RunId;
+import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.core.TreeState;
 import com.github.warmuuh.jabet.core.TreeState.InboxEvent;
 import com.github.warmuuh.jabet.exception.JabetException;
@@ -19,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Predicate;
@@ -55,7 +57,8 @@ public final class JacksonCodec implements JabetCodec {
 
   /** {@code failure} and {@code failureCount} are missing in states written before failures were kept. */
   @JsonInclude(JsonInclude.Include.NON_NULL)
-  private record EncodedState(String runId, String treeName, Map<String, NodeMemory> memory,
+  private record EncodedState(String runId, String treeName, String treeFingerprint,
+                              Map<String, NodeMemory> memory,
                               List<EncodedEvent> events, EncodedFailure failure, Long failureCount) {}
 
   private record EncodedFailure(String nodeId, FailureKind kind, String type, String message) {
@@ -107,7 +110,8 @@ public final class JacksonCodec implements JabetCodec {
       return new EncodedEvent(value.type(), value.value(), entry.receivedAt());
     }).toList();
     return mapper.writeValueAsString(
-        new EncodedState(state.runId().id(), state.treeName(), memory, events,
+        new EncodedState(state.runId().id(), state.treeName(),
+            state.tree() == null ? null : state.tree().fingerprint(), memory, events,
             state.lastFailure().map(EncodedFailure::of).orElse(null),
             state.failureCount() == 0 ? null : state.failureCount()));
   }
@@ -120,7 +124,9 @@ public final class JacksonCodec implements JabetCodec {
     List<InboxEvent> inbox = decoded.events() == null ? List.of()
         : decoded.events().stream().map(event -> new InboxEvent(
             fromEncodedValue(new EncodedValue(event.type(), event.value())), event.receivedAt())).toList();
-    TreeState state = TreeState.restoreWithInbox(new RunId(decoded.runId()), decoded.treeName(), memory, inbox);
+    TreeRef tree = decoded.treeName() == null ? null // states from before fingerprints match no tree
+        : new TreeRef(decoded.treeName(), Objects.requireNonNullElse(decoded.treeFingerprint(), ""));
+    TreeState state = TreeState.restoreWithInbox(new RunId(decoded.runId()), tree, memory, inbox);
     state.restoreFailures(decoded.failure() == null ? null : decoded.failure().decode(),
         decoded.failureCount() == null ? 0 : decoded.failureCount());
     return state;

@@ -1,12 +1,14 @@
 package com.github.warmuuh.jabet.runtime;
 
 import com.github.warmuuh.jabet.JabetServices;
+import com.github.warmuuh.jabet.JabetTrees;
 import com.github.warmuuh.jabet.core.Failure;
 import com.github.warmuuh.jabet.core.JabetNode;
 import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.core.TaskNode;
 import com.github.warmuuh.jabet.core.TickResult;
+import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.core.TreeState;
 import com.github.warmuuh.jabet.exception.JabetException;
 import com.github.warmuuh.jabet.exception.RunConflictException;
@@ -54,7 +56,9 @@ import java.util.function.Function;
  * <p>Trees are registered under a name and must be built with the same {@link JabetServices} as
  * the runtime. With {@link Builder#persistence persistence}, every run is saved to a
  * {@link RunStore} after each tick, owned through a lease, and taken over by another runtime
- * (pod) if its owner disappears.
+ * (pod) if its owner disappears. Runs and tasks carry the tree's {@link JabetTrees#fingerprint
+ * fingerprint}: a runtime only takes over runs, and runs tasks, of trees with the same structure as
+ * the one it has registered under that name.
  */
 public final class JabetRuntime implements AutoCloseable {
 
@@ -65,7 +69,7 @@ public final class JabetRuntime implements AutoCloseable {
   private static final Duration PURGE_INTERVAL = Duration.ofMinutes(1);
   private static final Duration FIRST_SAVE_RETRY = Duration.ofMillis(50);
 
-  private record Registration<BB>(String name, JabetNode<BB, ?> tree, Class<BB> blackboardType,
+  private record Registration<BB>(TreeRef ref, JabetNode<BB, ?> tree, Class<BB> blackboardType,
                                   Map<NodeId, JabetNode<BB, ?>> nodes) {}
 
   private record Persistence(RunStore store, JabetCodec codec, String owner, Duration leaseDuration,
@@ -85,13 +89,13 @@ public final class JabetRuntime implements AutoCloseable {
   };
   private final TaskWorkResolver workResolver = new TaskWorkResolver() {
     @Override
-    public Set<String> treeNames() {
-      return Set.copyOf(registry.keySet());
+    public Set<TreeRef> trees() {
+      return registeredTrees();
     }
 
     @Override
-    public Optional<Function<Object, ?>> resolve(String treeName, NodeId nodeId) {
-      return resolveWork(treeName, nodeId);
+    public Optional<Function<Object, ?>> resolve(TreeRef tree, NodeId nodeId) {
+      return resolveWork(tree, nodeId);
     }
   };
   private final RunEventListener eventListener = new RunEventListener() {
@@ -155,14 +159,17 @@ public final class JabetRuntime implements AutoCloseable {
 
   /**
    * Registers a tree under a name. Runtimes on all pods must register the same trees under the same
-   * names, so that runs and tasks can move between them. With persistence, the codec checks the
-   * blackboard type first ({@link JabetCodec#checkBlackboardType}).
+   * names, so that runs and tasks can move between them. A run is only resumed, and its tasks only
+   * run, on runtimes whose tree under that name has the same {@link JabetTrees#fingerprint
+   * fingerprint} as the one the run started with. With persistence, the codec checks the blackboard
+   * type first ({@link JabetCodec#checkBlackboardType}).
    */
   public <BB> JabetRuntime register(String name, JabetNode<BB, ?> tree, Class<BB> blackboardType) {
     if (persistence != null) {
       persistence.codec().checkBlackboardType(blackboardType);
     }
-    Registration<BB> registration = new Registration<>(name, tree, blackboardType, indexNodes(tree));
+    Registration<BB> registration = new Registration<>(new TreeRef(name, JabetTrees.fingerprint(tree)),
+        tree, blackboardType, indexNodes(tree));
     if (registry.putIfAbsent(name, registration) != null) {
       throw new JabetException("tree " + name + " is already registered");
     }
@@ -172,11 +179,11 @@ public final class JabetRuntime implements AutoCloseable {
   /** Starts a new run of the tree registered under {@code treeName}. */
   public <BB> JabetRun<BB> start(String treeName, BB blackboard) {
     Registration<BB> registration = registration(treeName);
-    TreeState treeState = new TreeState(RunId.random(), treeName);
+    TreeState treeState = new TreeState(RunId.random(), registration.ref());
     long version = 0;
     if (persistence != null) {
       persistence.store().create(
-          new StoredRun(treeState.runId(), treeName, persistence.codec().encodeState(treeState),
+          new StoredRun(treeState.runId(), registration.ref(), persistence.codec().encodeState(treeState),
               persistence.codec().encodeBlackboard(blackboard), version, RunStatus.ACTIVE),
           persistence.owner(), persistence.leaseDuration());
     }
@@ -268,7 +275,7 @@ public final class JabetRuntime implements AutoCloseable {
       if (stored.isEmpty()) {
         throw new JabetException("run " + runId + " is unknown");
       }
-      Registration<?> registration = registration(stored.get().treeName());
+      Registration<?> registration = registration(stored.get().tree().name());
       RunStatus status = stored.get().status();
       finished = new FinishedRun<>(runId, status,
           persistence.codec().decodeBlackboard(stored.get().blackboard(), registration.blackboardType()),
@@ -299,8 +306,8 @@ public final class JabetRuntime implements AutoCloseable {
   }
 
   /**
-   * Takes over active runs whose lease is free or expired, e.g. because their pod died. Runs
-   * automatically in the background when persistence is enabled; public for tests and manual use.
+   * Takes over active runs of the registered trees whose lease is free or expired, e.g. because
+   * their pod died. Runs automatically in the background when persistence is enabled; public for tests and manual use.
    *
    * @return the number of runs taken over
    */
@@ -309,7 +316,7 @@ public final class JabetRuntime implements AutoCloseable {
       return 0;
     }
     int recovered = 0;
-    for (RunId runId : persistence.store().findTakeoverCandidates(RECOVERY_BATCH)) {
+    for (RunId runId : persistence.store().findTakeoverCandidates(registeredTrees(), RECOVERY_BATCH)) {
       if (!runs.containsKey(runId) && tryRecover(runId)) {
         recovered++;
       }
@@ -391,14 +398,15 @@ public final class JabetRuntime implements AutoCloseable {
 
   private boolean tryRecover(RunId runId) {
     Optional<StoredRun> candidate = persistence.store().load(runId);
-    if (candidate.isEmpty() || !registry.containsKey(candidate.get().treeName())) {
-      return false; // e.g. a tree only other pods know
+    Optional<Registration<?>> registration = candidate.flatMap(run -> registration(run.tree()));
+    if (registration.isEmpty()) {
+      return false; // e.g. a tree only other pods know, or one whose structure changed since
     }
     if (!persistence.store().tryAcquire(runId, persistence.owner(), persistence.leaseDuration())) {
       return false;
     }
     StoredRun stored = persistence.store().load(runId).orElseThrow(); // reload after acquiring
-    resume(registration(stored.treeName()), stored);
+    resume(registration.get(), stored);
     return true;
   }
 
@@ -458,12 +466,23 @@ public final class JabetRuntime implements AutoCloseable {
     return registration;
   }
 
-  private Optional<Function<Object, ?>> resolveWork(String treeName, NodeId nodeId) {
-    Registration<?> registration = registry.get(treeName);
-    if (registration != null && registration.nodes().get(nodeId) instanceof TaskNode taskNode) {
-      return Optional.of(taskNode::execute);
-    }
-    return Optional.empty();
+  /** The registration of exactly this tree: same name and fingerprint. */
+  private Optional<Registration<?>> registration(TreeRef tree) {
+    Registration<?> registration = tree == null ? null : registry.get(tree.name());
+    return registration != null && registration.ref().equals(tree)
+        ? Optional.of(registration) : Optional.empty();
+  }
+
+  private Set<TreeRef> registeredTrees() {
+    Set<TreeRef> trees = new HashSet<>();
+    registry.values().forEach(registration -> trees.add(registration.ref()));
+    return trees;
+  }
+
+  private Optional<Function<Object, ?>> resolveWork(TreeRef tree, NodeId nodeId) {
+    return registration(tree).flatMap(registration ->
+        registration.nodes().get(nodeId) instanceof TaskNode taskNode
+            ? Optional.of(taskNode::execute) : Optional.empty());
   }
 
   private static <BB> Map<NodeId, JabetNode<BB, ?>> indexNodes(JabetNode<BB, ?> tree) {

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.github.warmuuh.jabet.core.RunId;
+import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.exception.RunConflictException;
 import com.github.warmuuh.jabet.spi.RunEventListener;
 import com.github.warmuuh.jabet.spi.RunStatus;
@@ -22,6 +23,7 @@ public abstract class AbstractRunStoreTest {
 
   private static final Duration LEASE = Duration.ofSeconds(30);
   private static final Duration EXPIRED = Duration.ZERO; // expired as soon as it is granted
+  private static final TreeRef TREE = new TreeRef("investigation", "0123456789abcdef");
 
   private RunStore store;
   private RunId runId;
@@ -43,7 +45,7 @@ public abstract class AbstractRunStoreTest {
   @Test
   void loadsCreatedRun() {
     // given
-    StoredRun run = new StoredRun(runId, "investigation", "state-0", "bb-0", 0, RunStatus.ACTIVE);
+    StoredRun run = new StoredRun(runId, TREE, "state-0", "bb-0", 0, RunStatus.ACTIVE);
 
     // when
     store.create(run, "pod-a", LEASE);
@@ -64,7 +66,7 @@ public abstract class AbstractRunStoreTest {
     // then
     assertThat(version).isEqualTo(1);
     assertThat(store.load(runId)).contains(
-        new StoredRun(runId, "investigation", "state-1", "bb-1", 1, RunStatus.ACTIVE));
+        new StoredRun(runId, TREE, "state-1", "bb-1", 1, RunStatus.ACTIVE));
   }
 
   @Test
@@ -104,7 +106,7 @@ public abstract class AbstractRunStoreTest {
     boolean acquired = store.tryAcquire(runId, "pod-b", LEASE);
 
     // then
-    assertThat(store.findTakeoverCandidates(100)).doesNotContain(runId);
+    assertThat(store.findTakeoverCandidates(List.of(TREE), 100)).doesNotContain(runId);
     assertThat(acquired).isTrue();
     assertThatThrownBy(() -> store.save(runId, 0, "pod-a", "state", "bb", RunStatus.ACTIVE, LEASE, List.of()))
         .isInstanceOf(RunConflictException.class);
@@ -121,7 +123,7 @@ public abstract class AbstractRunStoreTest {
 
     // then
     assertThat(acquired).isFalse();
-    assertThat(store.findTakeoverCandidates(100)).doesNotContain(runId);
+    assertThat(store.findTakeoverCandidates(List.of(TREE), 100)).doesNotContain(runId);
   }
 
   @Test
@@ -142,7 +144,20 @@ public abstract class AbstractRunStoreTest {
     create("pod-a", EXPIRED);
 
     // when / then
-    assertThat(store.findTakeoverCandidates(100)).contains(runId);
+    assertThat(store.findTakeoverCandidates(List.of(TREE), 100)).contains(runId);
+  }
+
+  @Test
+  void listsCandidatesOfTheGivenTreesOnly() {
+    // given: same name, but another structure
+    create("pod-a", EXPIRED);
+
+    // when / then
+    assertThat(store.findTakeoverCandidates(List.of(new TreeRef("investigation", "fedcba9876543210")), 100))
+        .doesNotContain(runId);
+    assertThat(store.findTakeoverCandidates(List.of(new TreeRef("other", TREE.fingerprint())), 100))
+        .doesNotContain(runId);
+    assertThat(store.findTakeoverCandidates(List.of(), 100)).isEmpty();
   }
 
   @Test
@@ -154,7 +169,7 @@ public abstract class AbstractRunStoreTest {
     store.release(runId, "pod-a");
 
     // then
-    assertThat(store.findTakeoverCandidates(100)).contains(runId);
+    assertThat(store.findTakeoverCandidates(List.of(TREE), 100)).contains(runId);
     assertThat(store.tryAcquire(runId, "pod-b", LEASE)).isTrue();
   }
 
@@ -167,7 +182,7 @@ public abstract class AbstractRunStoreTest {
     store.release(runId, "pod-b");
 
     // then
-    assertThat(store.findTakeoverCandidates(100)).doesNotContain(runId);
+    assertThat(store.findTakeoverCandidates(List.of(TREE), 100)).doesNotContain(runId);
   }
 
   @Test
@@ -180,7 +195,7 @@ public abstract class AbstractRunStoreTest {
 
     // then
     assertThat(store.load(runId).orElseThrow().status()).isEqualTo(RunStatus.SUCCEEDED);
-    assertThat(store.findTakeoverCandidates(100)).doesNotContain(runId);
+    assertThat(store.findTakeoverCandidates(List.of(TREE), 100)).doesNotContain(runId);
     assertThat(store.tryAcquire(runId, "pod-b", LEASE)).isFalse();
   }
 
@@ -356,7 +371,7 @@ public abstract class AbstractRunStoreTest {
   }
 
   private void create(String owner, Duration lease) {
-    store.create(new StoredRun(runId, "investigation", "state-0", "bb-0", 0, RunStatus.ACTIVE),
+    store.create(new StoredRun(runId, TREE, "state-0", "bb-0", 0, RunStatus.ACTIVE),
         owner, lease);
   }
 }

@@ -1,6 +1,7 @@
 package com.github.warmuuh.jabet.runtime;
 
 import com.github.warmuuh.jabet.core.RunId;
+import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.exception.JabetException;
 import com.github.warmuuh.jabet.exception.RunConflictException;
 import com.github.warmuuh.jabet.spi.RunEventListener;
@@ -81,7 +82,7 @@ public final class InMemoryRunStore implements RunStore {
       throw new RunConflictException("run " + runId + " was changed or taken over");
     }
     long version = expectedVersion + 1;
-    StoredRun saved = new StoredRun(runId, entry.run().treeName(), state, blackboard, version, status);
+    StoredRun saved = new StoredRun(runId, entry.run().tree(), state, blackboard, version, status);
     boolean active = status == RunStatus.ACTIVE;
     runs.put(runId, new Entry(saved, active ? owner : null, active ? leaseUntil : null, clock.instant()));
     List<StoredEvent> pending = events.get(runId);
@@ -119,10 +120,11 @@ public final class InMemoryRunStore implements RunStore {
   }
 
   @Override
-  public synchronized List<RunId> findTakeoverCandidates(int limit) {
+  public synchronized List<RunId> findTakeoverCandidates(Collection<TreeRef> trees, int limit) {
     Instant now = clock.instant();
     return runs.values().stream()
         .filter(entry -> entry.run().status() == RunStatus.ACTIVE && isFree(entry, now))
+        .filter(entry -> trees.contains(entry.run().tree()))
         .map(entry -> entry.run().runId())
         .limit(limit)
         .toList();
