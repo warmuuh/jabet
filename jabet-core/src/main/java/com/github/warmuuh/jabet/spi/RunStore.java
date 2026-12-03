@@ -64,6 +64,13 @@ public interface RunStore extends AutoCloseable {
   Map<TreeRef, Long> countActiveRuns();
 
   /**
+   * Number of active runs per tree whose lease is free or expired, i.e. runs that no runtime ticks
+   * right now and that wait to be taken over. Runs show up here briefly while they move between
+   * pods; a count that stays high means no pod can (or does) take them over.
+   */
+  Map<TreeRef, Long> countUnownedRuns();
+
+  /**
    * Queues an event for an active run and notifies the listeners on all pods.
    *
    * @return false if the run doesn't exist or has finished

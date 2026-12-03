@@ -1,7 +1,9 @@
 package com.github.warmuuh.jabet.spi;
 
 import com.github.warmuuh.jabet.core.RunId;
+import com.github.warmuuh.jabet.core.TreeRef;
 import java.time.Duration;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 
@@ -55,6 +57,14 @@ public interface TaskExecutor {
    */
   default int deleteFinishedTasks(Duration retention) {
     return 0;
+  }
+
+  /**
+   * Open tasks per tree version across all pods, for the cluster metrics. Only executors with a
+   * shared queue (e.g. a database table) implement it; tasks of unregistered trees are left out.
+   */
+  default Map<TreeRef, TaskQueueStats> queueStats() {
+    return Map.of();
   }
 
   /**

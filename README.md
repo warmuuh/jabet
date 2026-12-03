@@ -576,11 +576,32 @@ trees under the same names. Async tasks are described by data
 finds the work function in its own copy of the tree. Task inputs, results and the blackboard must
 be encodable by the codec.
 
+### Metrics and health
+
+The runtime reports [Micrometer](https://micrometer.io) metrics to the services' registry: runs,
+ticks and wake-ups, saves, state sizes, leases and takeovers, events, failures (by kind, exception
+and node kind) and tasks (by node kind). Cluster gauges (unowned runs, pending tasks, age of the
+oldest pending task) query the store and are opt-in. `runtime.health()` checks the store and finds
+stuck runs.
+
+```java
+JabetServices services = JabetServices.defaults()
+    .withTaskExecutor(executor)
+    .withMeterRegistry(meterRegistry);
+JabetRuntime runtime = JabetRuntime.builder(services)
+    .persistence(store, codec)
+    .clusterMetrics(Duration.ofSeconds(30))     // on one pod: every pod would report the same values
+    .build();
+```
+
+All meters and tags: [docs/metrics.md](docs/metrics.md).
+
 ### Spring Boot
 
 With [`jabet-starter`](jabet-starter/README.md), all of the above is auto-configured: declare
 trees as `JabetTreeDefinition` beans and inject `JabetRuntime`. Postgres, Jackson and the Spring AI
 `LlmClient` are picked up from the classpath, the runtime settings are `jabet.*` properties.
+Metrics go to the application's `MeterRegistry`, and there is a `jabet` health indicator.
 
 ```java
 @Bean
@@ -736,7 +757,7 @@ from its own knowledge; pass e.g. a web search with Spring AI `@Tool` methods as
 
 | Module | Contents | Dependencies |
 |---|---|---|
-| `jabet-core` | engine, builder, SPIs, in-memory runtime, store and executor | none |
+| `jabet-core` | engine, builder, SPIs, in-memory runtime, store and executor, metrics | Micrometer |
 | `jabet-jackson` | `JacksonCodec` (JSON) | Jackson 3 |
 | `jabet-postgres` | `PostgresRunStore`, `PostgresTaskExecutor`, schema | PostgreSQL JDBC driver |
 | `jabet-agentic` | LLM and human-in-the-loop fragments, `InMemoryHumanChannel`, `SpringAiLlmClient` | Spring AI (optional) |

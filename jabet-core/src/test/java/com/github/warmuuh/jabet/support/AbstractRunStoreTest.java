@@ -182,6 +182,27 @@ public abstract class AbstractRunStoreTest {
   }
 
   @Test
+  void countsActiveRunsWithoutOwnerPerTreeVersion() {
+    // given: a tree name of its own, as other tests' runs may share the store
+    TreeRef tree = new TreeRef("unowned-" + runId, 1, "0123456789abcdef");
+    store.create(new StoredRun(runId, tree, "state-0", "bb-0", 0, RunStatus.ACTIVE), "pod-a", LEASE);
+    RunId expired = RunId.random();
+    store.create(new StoredRun(expired, tree, "state-0", "bb-0", 0, RunStatus.ACTIVE), "dead-pod", Duration.ZERO);
+    RunId released = RunId.random();
+    store.create(new StoredRun(released, tree, "state-0", "bb-0", 0, RunStatus.ACTIVE), "pod-a", LEASE);
+    RunId finished = RunId.random();
+    store.create(new StoredRun(finished, tree, "state-0", "bb-0", 0, RunStatus.ACTIVE), "pod-a", LEASE);
+
+    // when
+    store.release(released, "pod-a");
+    store.save(finished, 0, "pod-a", "state-1", "bb-1", RunStatus.SUCCEEDED, LEASE, List.of());
+
+    // then
+    assertThat(store.countUnownedRuns()).containsEntry(tree, 2L);
+    assertThat(store.countActiveRuns()).containsEntry(tree, 3L);
+  }
+
+  @Test
   void releasedRunCanBeTakenOverRightAway() {
     // given
     create("pod-a", LEASE);

@@ -139,6 +139,14 @@ public final class InMemoryRunStore implements RunStore {
   }
 
   @Override
+  public synchronized Map<TreeRef, Long> countUnownedRuns() {
+    Instant now = clock.instant();
+    return runs.values().stream()
+        .filter(entry -> entry.run().status() == RunStatus.ACTIVE && isFree(entry, now))
+        .collect(Collectors.groupingBy(entry -> entry.run().tree(), Collectors.counting()));
+  }
+
+  @Override
   public boolean appendEvent(RunId runId, String encodedEvent) {
     synchronized (this) {
       Entry entry = runs.get(runId);

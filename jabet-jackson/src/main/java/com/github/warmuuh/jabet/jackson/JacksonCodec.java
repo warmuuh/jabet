@@ -55,11 +55,15 @@ public final class JacksonCodec implements JabetCodec {
   @JsonTypeInfo(use = JsonTypeInfo.Id.CLASS, property = "@type")
   private interface NodeMemoryMixin {}
 
-  /** {@code failure} and {@code failureCount} are missing in states written before failures were kept. */
+  /**
+   * {@code failure} and {@code failureCount} are missing in states written before failures were
+   * kept, {@code startedAt} in states written before metrics.
+   */
   @JsonInclude(JsonInclude.Include.NON_NULL)
   private record EncodedState(String runId, String treeName, Integer treeVersion, String treeFingerprint,
                               Map<String, NodeMemory> memory,
-                              List<EncodedEvent> events, EncodedFailure failure, Long failureCount) {}
+                              List<EncodedEvent> events, EncodedFailure failure, Long failureCount,
+                              Instant startedAt) {}
 
   private record EncodedFailure(String nodeId, FailureKind kind, String type, String message) {
 
@@ -114,7 +118,8 @@ public final class JacksonCodec implements JabetCodec {
             state.tree() == null ? null : state.tree().version(),
             state.tree() == null ? null : state.tree().fingerprint(), memory, events,
             state.lastFailure().map(EncodedFailure::of).orElse(null),
-            state.failureCount() == 0 ? null : state.failureCount()));
+            state.failureCount() == 0 ? null : state.failureCount(),
+            state.startedAt().orElse(null)));
   }
 
   @Override
@@ -131,6 +136,7 @@ public final class JacksonCodec implements JabetCodec {
     TreeState state = TreeState.restoreWithInbox(new RunId(decoded.runId()), tree, memory, inbox);
     state.restoreFailures(decoded.failure() == null ? null : decoded.failure().decode(),
         decoded.failureCount() == null ? 0 : decoded.failureCount());
+    state.startedAt(decoded.startedAt());
     return state;
   }
 

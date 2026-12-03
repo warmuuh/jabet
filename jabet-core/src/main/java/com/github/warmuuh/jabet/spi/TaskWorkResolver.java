@@ -1,6 +1,7 @@
 package com.github.warmuuh.jabet.spi;
 
 import com.github.warmuuh.jabet.core.NodeId;
+import com.github.warmuuh.jabet.core.NodeMetadata;
 import com.github.warmuuh.jabet.core.TreeRef;
 import java.util.Optional;
 import java.util.Set;
@@ -20,4 +21,9 @@ public interface TaskWorkResolver {
   Set<TreeRef> trees();
 
   Optional<Function<Object, ?>> resolve(TreeRef tree, NodeId nodeId);
+
+  /** Metadata of the node, e.g. its kind for metrics; empty if unknown. */
+  default Optional<NodeMetadata> metadata(TreeRef tree, NodeId nodeId) {
+    return Optional.empty();
+  }
 }

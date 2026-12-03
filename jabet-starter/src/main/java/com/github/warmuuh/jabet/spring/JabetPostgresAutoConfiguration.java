@@ -1,11 +1,13 @@
 package com.github.warmuuh.jabet.spring;
 
+import com.github.warmuuh.jabet.metrics.JabetMetrics;
 import com.github.warmuuh.jabet.postgres.JabetPostgresSchema;
 import com.github.warmuuh.jabet.postgres.PostgresRunStore;
 import com.github.warmuuh.jabet.postgres.PostgresTaskExecutor;
 import com.github.warmuuh.jabet.spi.JabetCodec;
 import com.github.warmuuh.jabet.spi.RunStore;
 import com.github.warmuuh.jabet.spi.TaskExecutor;
+import io.micrometer.core.instrument.MeterRegistry;
 import javax.sql.DataSource;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -54,7 +56,8 @@ public class JabetPostgresAutoConfiguration {
   @Bean(destroyMethod = "close")
   @ConditionalOnMissingBean(TaskExecutor.class)
   PostgresTaskExecutor jabetTaskExecutor(DataSource dataSource, JabetCodec codec,
-      JabetProperties properties, ObjectProvider<SchemaInitializer> schema) {
+      JabetProperties properties, ObjectProvider<SchemaInitializer> schema,
+      ObjectProvider<MeterRegistry> meterRegistry) {
     schema.ifAvailable(initialized -> { });
     JabetProperties.Postgres postgres = properties.postgres();
     return PostgresTaskExecutor.builder(dataSource, codec)
@@ -63,6 +66,7 @@ public class JabetPostgresAutoConfiguration {
         .claimDuration(postgres.claimDuration())
         .pollInterval(postgres.pollInterval())
         .maxAttempts(postgres.maxAttempts())
+        .meterRegistry(meterRegistry.getIfUnique(JabetMetrics::none))
         .build();
   }
 }

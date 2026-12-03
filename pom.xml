@@ -58,6 +58,7 @@
         <testcontainers.version>2.0.5</testcontainers.version>
         <spring-ai.version>2.0.1</spring-ai.version>
         <spring-boot.version>4.1.1</spring-boot.version>
+        <micrometer.version>1.17.1</micrometer.version>
     </properties>
 
     <dependencyManagement>
@@ -129,6 +130,16 @@
                 <groupId>org.springframework.ai</groupId>
                 <artifactId>spring-ai-autoconfigure-model-chat-client</artifactId>
                 <version>${spring-ai.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.micrometer</groupId>
+                <artifactId>micrometer-core</artifactId>
+                <version>${micrometer.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-health</artifactId>
+                <version>${spring-boot.version}</version>
             </dependency>
             <dependency>
                 <groupId>org.springframework.boot</groupId>

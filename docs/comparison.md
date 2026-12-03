@@ -240,7 +240,8 @@ evaluation, LangGraph Studio for visual debugging, streaming of tokens and inter
 prebuilt agents. Embabel brings the Spring world: Spring AI models, MCP tools, tool groups, RAG,
 chatbot support, mixing local and hosted LLMs, an interactive shell and test support. jabet has an
 `LlmClient` SPI with a Spring AI adapter, Spring AI `@Tool` objects, a Spring Boot starter and a
-text renderer for trees (`JabetTrees.render`); tracing and a live tree view are open (#10).
+text renderer for trees (`JabetTrees.render`) and Micrometer metrics with a health indicator;
+tracing and a live tree view are open (#10).
 
 ## jabet: strengths and weaknesses
 

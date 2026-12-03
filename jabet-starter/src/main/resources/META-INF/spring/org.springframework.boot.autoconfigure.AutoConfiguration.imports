@@ -2,3 +2,4 @@ com.github.warmuuh.jabet.spring.JabetJacksonAutoConfiguration
 com.github.warmuuh.jabet.spring.JabetPostgresAutoConfiguration
 com.github.warmuuh.jabet.spring.JabetAutoConfiguration
 com.github.warmuuh.jabet.spring.JabetAgenticAutoConfiguration
+com.github.warmuuh.jabet.spring.JabetHealthAutoConfiguration

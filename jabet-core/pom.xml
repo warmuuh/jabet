@@ -12,7 +12,14 @@
 
     <artifactId>jabet-core</artifactId>
     <name>jabet-core</name>
-    <description>Behavior tree engine, SPIs and in-memory runtime. No runtime dependencies.</description>
+    <description>Behavior tree engine, SPIs and in-memory runtime. Its only runtime dependency is Micrometer.</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-core</artifactId>
+        </dependency>
+    </dependencies>
 
     <build>
         <plugins>

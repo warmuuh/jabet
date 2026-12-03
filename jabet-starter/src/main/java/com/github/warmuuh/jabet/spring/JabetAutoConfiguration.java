@@ -1,12 +1,14 @@
 package com.github.warmuuh.jabet.spring;
 
 import com.github.warmuuh.jabet.JabetServices;
+import com.github.warmuuh.jabet.metrics.JabetMetrics;
 import com.github.warmuuh.jabet.runtime.InMemoryTaskExecutor;
 import com.github.warmuuh.jabet.runtime.JabetRuntime;
 import com.github.warmuuh.jabet.runtime.JavaSerializationCodec;
 import com.github.warmuuh.jabet.spi.JabetCodec;
 import com.github.warmuuh.jabet.spi.RunStore;
 import com.github.warmuuh.jabet.spi.TaskExecutor;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -21,7 +23,8 @@ import org.springframework.context.annotation.Bean;
  * <p>Backends come from the more specific auto-configurations ({@link JabetJacksonAutoConfiguration},
  * {@link JabetPostgresAutoConfiguration}) or from the application's own beans; without them, tasks
  * run on an in-memory executor and runs are not persisted. Runs are persisted whenever there is a
- * {@link RunStore} bean. Every bean backs off if the application defines one of the same type.
+ * {@link RunStore} bean. Metrics go to the application's {@link MeterRegistry}, if it has one.
+ * Every bean backs off if the application defines one of the same type.
  */
 @AutoConfiguration
 @EnableConfigurationProperties(JabetProperties.class)
@@ -40,11 +43,16 @@ public class JabetAutoConfiguration {
     return new InMemoryTaskExecutor();
   }
 
-  /** Uses a {@link Clock} bean if there is one (e.g. a fixed clock in tests), else UTC. */
+  /**
+   * Uses a {@link Clock} bean if there is one (e.g. a fixed clock in tests), else UTC, and the
+   * {@link MeterRegistry} if there is one (Spring Boot's, with actuator), else no metrics.
+   */
   @Bean
   @ConditionalOnMissingBean
-  JabetServices jabetServices(TaskExecutor taskExecutor, ObjectProvider<Clock> clock) {
-    return new JabetServices(taskExecutor, clock.getIfUnique(Clock::systemUTC));
+  JabetServices jabetServices(TaskExecutor taskExecutor, ObjectProvider<Clock> clock,
+      ObjectProvider<MeterRegistry> meterRegistry) {
+    return new JabetServices(taskExecutor, clock.getIfUnique(Clock::systemUTC),
+        meterRegistry.getIfUnique(JabetMetrics::none));
   }
 
   /**
@@ -67,6 +75,9 @@ public class JabetAutoConfiguration {
     }
     if (properties.eventExpiry() != null) {
       builder.eventExpiry(properties.eventExpiry());
+    }
+    if (properties.metrics().cluster().enabled()) {
+      builder.clusterMetrics(properties.metrics().cluster().interval());
     }
     RunStore store = runStore.getIfUnique();
     if (store != null) {
