@@ -463,6 +463,63 @@ pod. The response carries the request's id, so a late answer or a second click o
 question (e.g. after a `timeout`, or in the previous `retry` attempt) is ignored. Spring AI is an optional dependency: add `org.springframework.ai:spring-ai-client-chat` to use
 `SpringAiLlmClient`, or implement `LlmClient` yourself.
 
+### State machines (`jabet-fsm`)
+
+Some processes are easier to read as phases with transitions than as a tree. `StateMachine`
+declares them as data and compiles them into core nodes, so the result is a fragment like any
+other. The current state is an enum on the blackboard:
+
+```java
+StateMachine<Incident, Phase> incident = StateMachine
+    .over(Incident::getPhase, Incident::setPhase)
+    .initial(Phase.TRIAGE)
+    .finalStates(Phase.DONE, Phase.ABORTED)
+    .maxTransitions(20)
+    .state(Phase.TRIAGE, s -> s
+        .run(llm.call(Prompts::triage).thenApply(Incident::setSeverity))
+        .goTo("severe", Phase.INVESTIGATE, Incident::isSevere)    // guarded, first match wins
+        .goTo(Phase.DONE))                                        // unguarded = else
+    .state(Phase.INVESTIGATE, s -> s
+        .run(llm.withTools(grafana).call(Prompts::investigate).thenApply(Incident::setFindings))
+        .onFailure(Phase.ESCALATE)                                // body failed -> ESCALATE
+        .goTo(Phase.AWAIT_APPROVAL))
+    .state(Phase.AWAIT_APPROVAL, s -> s                           // no body: waits for its events
+        .on(Approval.class, (bb, a) -> a.approved(), Phase.REMEDIATE)
+        .on(Approval.class, (bb, a) -> !a.approved(), Phase.ABORTED))
+    .state(Phase.ESCALATE, s -> s
+        .run(page(pager))
+        .goToOneOf(Set.of(Phase.INVESTIGATE, Phase.ABORTED), Incident::getProposedPhase))
+    .state(Phase.REMEDIATE, s -> s.run(remediate()).goTo(Phase.DONE))
+    .interrupt(Cancel.class, Phase.ABORTED)                       // preempts whatever state runs
+    .onTransition((bb, from, to) -> bb.history().add(from + " -> " + to));
+
+Jabet.tree(services, root -> root.subtree("incident", incident.fragment()));
+```
+
+| Declaration | Behavior |
+|---|---|
+| `state(s, def)` with `run(body)` | the state's work, any fragment; without a body the state only evaluates its transitions or waits for its events |
+| `goTo(target[, guard])`, `goTo(label, target, guard)` | after the body: the first matching transition is taken, an unguarded one is the else |
+| `goToOneOf(targets, choose)` | goes to the state `choose` returns (e.g. proposed by an LLM); anything outside `targets` fails with `IllegalTransitionException` |
+| `onFailure(target[, bind])` | a failing body goes to `target` (the failure is cleared); without it the machine fails |
+| `on(eventType[, matches][, apply], target)` | an event (`runtime.signal`) that arrives while in the state cancels its body and goes to `target`; if no `goTo` matches after the body, the state waits for its events |
+| `interrupt(eventType[, matches][, apply], target)` | the same for every state of the machine |
+| `onTransition((bb, from, to) -> ...)` | called for every transition, including entering `initial` (`from` is null) |
+
+`fragment()` validates the definition first and throws a `JabetException` that names the
+problem: transitions to undeclared states, unreachable states, no reachable final state, guarded
+transitions after an unconditional one, states without transitions, and so on. `states()`,
+`transitions()` and `toMermaid()` describe the machine for docs and tooling.
+
+At run time the machine enters `initial` if the blackboard holds no state, otherwise it resumes in
+the one it holds. It succeeds in a final state and otherwise fails with a recorded `Failure`:
+`NoTransitionException`, `IllegalTransitionException`, `StateFailedException` (a body failed
+without an error), the body's own error, or `TooManyTransitionsException` after `maxTransitions`
+(default 100). A state that is waiting (e.g. for a human) keeps its memory in the run's state, so
+it survives restarts and takeovers. Changing the machine changes the tree's structure: register
+it as a new tree version, as for any other tree change. Each visit of a state starts clean, and
+`once` caches inside a body don't carry over to the next visit.
+
 ### Persistence and several pods
 
 With persistence, the runtime saves `TreeState` and blackboard to a `RunStore` after every tick
@@ -588,6 +645,11 @@ demo prints each proposal and verdict with its token usage. In your own setup, p
 `SpringAiLlmClient` instead of the `ScriptedIncidentLlm`, and signal new chat messages with
 `runtime.signal(runId, new ChatMessage(author, text))`.
 
+`IncidentStateMachineAgent` is the same investigation as a `jabet-fsm` state machine (LOAD,
+HYPOTHESIZE, GATHER_EVIDENCE, EVALUATE, CONFIRM, REPORT, plus ESCALATE when the human rejects
+or the hypotheses run out, and a false-alarm interrupt). `IncidentStateMachineAgentTest` runs it
+with the same fakes and checks its Mermaid diagram.
+
 ### On two pods
 
 `MultiPodDemo` runs the same agent on two pods (`IncidentPod`: a `JabetRuntime` with a
@@ -675,8 +737,9 @@ from its own knowledge; pass e.g. a web search with Spring AI `@Tool` methods as
 | `jabet-jackson` | `JacksonCodec` (JSON) | Jackson 3 |
 | `jabet-postgres` | `PostgresRunStore`, `PostgresTaskExecutor`, schema | PostgreSQL JDBC driver |
 | `jabet-agentic` | LLM and human-in-the-loop fragments, `InMemoryHumanChannel`, `SpringAiLlmClient` | Spring AI (optional) |
+| `jabet-fsm` | `StateMachine`: declarative state machines compiled into fragments | none (`jabet-core`) |
 | [`jabet-starter`](jabet-starter/README.md) | Spring Boot auto-configuration: runtime, backends and LLM client by classpath, `jabet.*` properties | Spring Boot 4; the other modules and Spring AI optional |
-| `jabet-examples` | example agents (not published) | `jabet-agentic`, `jabet-postgres`, `jabet-jackson`, Testcontainers |
+| `jabet-examples` | example agents (not published) | `jabet-agentic`, `jabet-fsm`, `jabet-postgres`, `jabet-jackson`, Testcontainers |
 
 ## Build
 

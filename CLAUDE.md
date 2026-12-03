@@ -75,6 +75,20 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   Fragments set a `kind` (and `Human.*` a label = question name). `llm.withTools(...)` passes tools
   to `LlmClient.withTools(...)` and gives its calls kind `llm-agent`; for Spring AI tools are
   objects with `@Tool` methods.
+- `jabet-fsm` – `StateMachine` in `com.github.warmuuh.jabet.fsm` (#29): enum states on the
+  blackboard (`over(get, set)`), declared with `state(s, StateBuilder)` (`run`, `goTo`,
+  `goToOneOf`, `onFailure`, `on(eventType, ...)`), plus `interrupt`s and `onTransition`; immutable,
+  `validate()` / `fragment()` / `transitions()` / `toMermaid()`. Compiled from core nodes only (no
+  new node class): `onFailure` (records `TooManyTransitionsException` when the inner loop fails
+  without a failure) → `repeatWhile` (enters `initial` in its condition) → optional
+  `reactiveSelector` of interrupt `pollEvent`s → `selector "dispatch"` with one `sequence` per state
+  (`condition`, optional `reactiveSelector "events"`, body wrapped in `onFailure`, `selector
+  "transitions"`) and a trailing "unknown state" leaf. Every state body is wrapped in `onFailure`
+  so that plain `FAILURE`s get recorded (`StateFailedException`); that is how the machine tells a
+  failed state from too many transitions. Event and interrupt `pollEvent`s match only while the
+  machine is in the state / not in the target, so one event triggers one transition. Runtime errors
+  extend `StateMachineException` (a `JabetExecutionException`), definition errors are
+  `JabetException`s. Changing a machine changes the tree's fingerprint (a new tree version).
 - `jabet-starter` – Spring Boot 4 auto-configuration in `com.github.warmuuh.jabet.spring` (usage and
   all properties in `jabet-starter/README.md`). `JabetAutoConfiguration` (services, runtime,
   fallback in-memory executor and `JavaSerializationCodec`), `JabetJacksonAutoConfiguration`,
@@ -101,6 +115,9 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   shuts down while waiting for the human, pod B takes over). This is where codec problems of the
   agent show up: blackboard fields must not be final (Jackson 3 can't set them;
   `JacksonCodec.checkBlackboardType` rejects such blackboards at `register`).
+  `examples/incident/IncidentStateMachineAgent` is the same investigation on `jabet-fsm`
+  (blackboard `PhasedInvestigation extends Investigation`, reuses `evidence` / `post` of
+  `IncidentInvestigationAgent`), tested by `IncidentStateMachineAgentTest` with the same fakes.
   `examples/bookwriter/BookWriterAgent` ports Embabel's BookWriter (research, outline, chapters,
   publish). The chapters run in a sequential `forEach` over the outline's chapter indexes, which
   binds `BookProject.currentChapter` (no parallel fan-out over a dynamic list yet, #22); the test
