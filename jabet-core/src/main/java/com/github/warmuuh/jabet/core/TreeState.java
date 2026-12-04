@@ -45,6 +45,7 @@ public class TreeState implements Serializable {
   private long failureCount;
   private Instant startedAt;
   private transient Instant wakeUpAt;
+  private transient boolean polling;
   private transient List<Failure> recordedFailures;
 
   /** State for a new run of an unregistered tree with a random {@link RunId}, e.g. for manual ticking. */
@@ -242,6 +243,21 @@ public class TreeState implements Serializable {
   public Instant takeWakeUpRequest() {
     Instant result = wakeUpAt;
     wakeUpAt = null;
+    return result;
+  }
+
+  /**
+   * Tells the tick loop that a leaf returned RUNNING without waiting for a task, an event or a
+   * deadline, so it only makes progress through the runtime's idle ticks (the run must stay loaded).
+   */
+  public void requestPolling() {
+    polling = true;
+  }
+
+  /** Returns and clears whether a leaf {@link #requestPolling polled} during the last tick. */
+  public boolean takePollingRequest() {
+    boolean result = polling;
+    polling = false;
     return result;
   }
 }

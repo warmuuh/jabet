@@ -60,7 +60,8 @@ loop:
   result = tree.onTick(blackboard, treeState)
   terminal?             → save SUCCEEDED/FAILED (ends the lease), stop
   persist(ACTIVE)       → save if changed or the lease needs renewal
-  awaitNextTick(wakeUpRequest)
+  unload due?           → park in the store, stop (see Unloading waiting runs)
+  awaitNextTick(wakeUpRequest, unloadAt)
 ```
 
 Only this thread touches the run's `TreeState` and blackboard (`TreeState` is not thread-safe).
@@ -75,7 +76,8 @@ notifications add empty entries that only wake the thread.
 ```
 min( idleInterval,               // default 1 s, for leaves that poll by returning RUNNING
      leaseDuration / 3,          // with persistence: keep renewing the lease
-     requestedWakeUp - now )     // e.g. a Timeout deadline (TreeState.requestWakeUpAt)
+     requestedWakeUp - now,      // e.g. a Timeout deadline (TreeState.requestWakeUpAt)
+     unloadAt - now )            // with unloadAfter: when the run may be unloaded
 ```
 
 and then applies **all** mailbox entries before the next tick. Ten notifications that arrive close
@@ -92,7 +94,9 @@ together therefore cause one tick, not ten. A run wakes up for these reasons:
 A wake-up is only a hint and carries no information. The run always re-ticks the **whole tree**,
 and the nodes find out from their own memory what changed. An `asyncAction`, for example, polls its
 `TaskId` on every tick. This is why a lost notification is never fatal: the next idle tick polls the
-task and finds it finished. Events behave the same way: an idle wake-up also rechecks the store.
+task and finds it finished. Events behave the same way: an idle wake-up also rechecks the store for
+pending events, but at most every `notificationRecheck` (default 30 s), since lost notifications
+are rare and the query would otherwise run on every idle tick.
 
 ### What a waiting run costs
 
@@ -103,14 +107,58 @@ absolute deadline). If the pod dies, another pod takes the run over and keeps wa
 that arrives in between waits in the store (see [Takeover and recovery](#takeover-and-recovery)).
 With Postgres, every idle tick runs roughly these queries:
 
-- one `pendingEvents` query (idle wake-ups recheck the store for events),
 - one `poll` query per pending async task,
+- one `pendingEvents` query every `notificationRecheck` (30 s by default),
 - one `save` every `leaseDuration / 3` (10 s by default) for the lease renewal; between renewals
   `persist` compares the encoded state with the last saved one and skips unchanged writes.
 
-That's about one query per second per waiting run. With many long-waiting runs, raise
-`idleInterval`. The notifications keep event and task wake-ups immediate, so a longer interval only
-delays recovery from lost notifications. Runs are not unloaded from memory while they wait.
+A run waiting for a human (no pending task) therefore costs little more than its lease renewals,
+but it still holds its thread, state and blackboard on its pod, until it is
+[unloaded](#unloading-waiting-runs).
+
+### Unloading waiting runs
+
+With persistence, a run that got no wake-up for `unloadAfter` (`Builder.unloadAfter`, default 3 × `leaseDuration` = 90 s; `keepRunsLoaded()`
+turns it off) is unloaded: saved, *parked* in the store and dropped from memory. It is loaded
+again, by any pod, when something happens to it. Hot runs (e.g. a quick sequence of LLM calls)
+keep waking up and stay loaded, so they don't pay for a reload on every task.
+
+A run stays loaded while
+
+- a leaf polls: an `actionWithResult` returned `RUNNING` in the last tick
+  (`TreeState.requestPolling`), so only idle ticks tell when it is done;
+- its next deadline (`requestWakeUpAt`) is less than `unloadAfter` away;
+- a wake-up is already waiting in its mailbox.
+
+Every other `RUNNING` comes from a node that waits for something with a notification or a deadline
+(task, event, timer), so nothing is missed while the run is unloaded. Conditions are not
+re-evaluated periodically, though: a reactive guard that reads external state instead of the
+blackboard only notices changes when the run wakes up.
+
+`RunStore.park(runId, owner, wakeAt, waitingTasks)` releases the lease **without** the
+`leaseReleased` notification (it isn't up for takeover) and records the next deadline (`wake_at`)
+and the tasks the run waits for. Parked runs are neither takeover candidates nor counted as unowned;
+`tryAcquire` unparks them. The `JabetRun` handle stops working (`result()` fails with "unloaded",
+`update` fails, `wakeUp` / `cancel` have no effect); `signal` and `awaitResult(runId)` work as
+before. Making handles stateless, with a `cancel` that works for unloaded runs, is #51.
+
+Loading it again:
+
+| Wake-up | Who loads the run |
+|---|---|
+| Task finished / event signalled | the pod that parked it (it keeps the run id in `parkedRuns`); the notification reaches every pod, the others ignore it, so there is no race |
+| Deadline (`wake_at`) | the pod that parked it, through a local timer (`DelayQueue`) |
+| Lost notification, or the parking pod is gone | the recovery loop of every pod (`reloadParkedRuns`, every `leaseDuration / 2`): `findParkedRuns` returns parked runs that are due (`wake_at` passed, pending events) or wait for tasks; `TaskExecutor.finishedTasks` tells which of those tasks are done; `tryAcquire` decides between pods |
+
+Reloading is a takeover without cancelling orphaned tasks (the run was saved right before parking).
+The parking pod registers the run in `parkedRuns` *before* parking and looks at the mailbox *after*
+detaching, so a notification that arrives during unloading is either in the mailbox or finds the
+parked run. Deadlines are compared with the store's time by the sweep and with the runtime's clock
+by the local timer; a sweep that loads a run slightly early just finds the deadline not yet due and
+keeps the run loaded until then.
+
+Metrics: `jabet.runs.unloaded`, `jabet.runs.reloaded` (tag `reason`: `task`, `event`, `deadline`,
+`sweep`); `jabet.runs.active` counts loaded runs only.
 
 ## Ownership and leases
 
@@ -321,7 +369,7 @@ and a periodic poll covers lost notifications.
 | `jabet_task_cancel` | `cancel` | task id | the pod running the task interrupts it | none: the task finishes, and its result is discarded |
 | `jabet_run_event` | `appendEvent` | run id | the run's owner fetches events | idle wake-up rechecks the store |
 | `jabet_run_released` | `release` | run id | pods with automatic recovery try to take the run over | the recovery poll |
-| `jabet_run_finished` | `save` with a terminal status | run id | pods waiting in `awaitResult` read the run's status and blackboard | `awaitResult` polls every idle interval |
+| `jabet_run_finished` | `save` with a terminal status | run id | pods waiting in `awaitResult` read the run's status and blackboard | `awaitResult` polls every `notificationRecheck` |
 
 Takeovers after a crash are found by polling (`recoverRuns`). A run's `result()` future is local to
 the pod that finishes the run; `runtime.awaitResult(runId)` works on any pod.
@@ -388,8 +436,8 @@ dies, its runs are gone. Use this mode for tests, demos and single-process apps.
   crash it takes up to `leaseDuration + leaseDuration / 2`, as the lease has to expire first.
 - **`InMemoryTaskExecutor` with persistence** survives restarts of the run, but not of its tasks:
   after a takeover, pending tasks are `Unknown` and their nodes fail.
-- **Waiting runs aren't free.** Each one ticks every idle interval and costs a few queries. Size
-  `idleInterval` for the number of long-waiting runs you expect.
+- **Waiting runs aren't free unless unloaded.** A loaded run ticks every idle interval (polling its
+  tasks) and renews its lease until it is unloaded (`unloadAfter`, 90 s by default).
 - **`run.result()` and `run.update()` are pod-local.** If the run moves, its handle on the old pod
   completes exceptionally. Use the run row's status for results and `signal` for input across
   pods.

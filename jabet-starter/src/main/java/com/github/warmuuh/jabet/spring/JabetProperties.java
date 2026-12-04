@@ -18,6 +18,11 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  *     not set (only with persistence)
  * @param eventExpiry drop events that waited longer than this in a run's inbox; kept until the run
  *     ends if not set
+ * @param notificationRecheck how often an idle run rechecks the store for events whose notification
+ *     got lost (only with persistence)
+ * @param unloadAfter unload runs that only waited this long (e.g. for a human), loading them again
+ *     when something happens to them (only with persistence); 3 lease durations if not set, {@code 0}
+ *     keeps runs loaded
  * @param postgres settings of the Postgres backend
  * @param metrics settings of the metrics
  */
@@ -29,6 +34,8 @@ public record JabetProperties(
     @DefaultValue("true") boolean recoverAutomatically,
     Duration retention,
     Duration eventExpiry,
+    @DefaultValue("30s") Duration notificationRecheck,
+    Duration unloadAfter,
     @DefaultValue Postgres postgres,
     @DefaultValue Metrics metrics) {
 

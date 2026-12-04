@@ -17,6 +17,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tags;
 import io.micrometer.core.instrument.Timer;
 import java.time.Duration;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -67,6 +68,11 @@ public final class MeteredTaskExecutor implements TaskExecutor {
   @Override
   public void cancel(TaskId taskId) {
     delegate.cancel(taskId);
+  }
+
+  @Override
+  public Set<TaskId> finishedTasks(Collection<TaskId> taskIds) {
+    return delegate.finishedTasks(taskIds);
   }
 
   @Override

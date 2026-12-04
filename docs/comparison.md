@@ -279,8 +279,7 @@ tracing and a live tree view are open (#10).
   LangGraph (state keyed by node name) and Embabel (snapshots of domain objects) are more forgiving
   here.
 - **Gaps:** no dynamic parallel fan-out over a list (#22, `forEach` is sequential), no streaming of
-  tokens, no tracing or live view yet (#10), no ready-made Slack / web UI `HumanChannel`, idle cost of many
-  waiting runs (#15), Postgres as the only distributed backend (#7).
+  tokens, no tracing or live view yet (#10), no ready-made Slack / web UI `HumanChannel`, Postgres as the only distributed backend (#7).
 - **Behavior tree semantics to learn.** `RUNNING`, reactive re-ticking and `once` for side effects in
   reactive branches are unfamiliar to most developers, and the builder of a large tree gets dense.
 - **At-least-once tasks.** Task work must be idempotent, and everything a task needs must be in its

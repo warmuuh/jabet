@@ -7,6 +7,7 @@ import com.github.warmuuh.jabet.spi.TaskExecutor;
 import com.github.warmuuh.jabet.spi.TaskId;
 import com.github.warmuuh.jabet.spi.TaskRequest;
 import com.github.warmuuh.jabet.spi.TaskStatus;
+import java.util.Collection;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -17,6 +18,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /** Runs every task on its own virtual thread in this JVM. Cancelling interrupts the thread. */
 public final class InMemoryTaskExecutor implements TaskExecutor, AutoCloseable {
@@ -81,6 +83,16 @@ public final class InMemoryTaskExecutor implements TaskExecutor, AutoCloseable {
     if (entry != null) {
       entry.future().cancel(true);
     }
+  }
+
+  @Override
+  public Set<TaskId> finishedTasks(Collection<TaskId> taskIds) {
+    return taskIds.stream()
+        .filter(taskId -> {
+          Entry entry = tasks.get(taskId);
+          return entry == null || entry.future().isDone();
+        })
+        .collect(Collectors.toSet());
   }
 
   @Override

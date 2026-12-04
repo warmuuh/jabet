@@ -154,6 +154,8 @@ persistence they are cancelled.
 | `jabet.recover-automatically` | `true` | Take over runs whose lease expired or was released (checked every half lease duration). |
 | `jabet.retention` | not set (keep forever) | Delete finished runs and tasks once they are older than this. Keep it well above the longest time an instance may be down. Without persistence: how long `awaitResult(runId)` still finds a finished run in memory. |
 | `jabet.event-expiry` | not set (until the run ends) | Drop events that waited longer than this in a run's inbox. |
+| `jabet.notification-recheck` | `30s` | How often an idle run rechecks the store for events whose notification got lost (e.g. while the store's notification connection reconnects), and how often `awaitResult(runId)` polls as a fallback. |
+| `jabet.unload-after` | 3 × `lease-duration` | Unload runs that got no wake-up for this long (e.g. waiting for a human) and load them again on a notification or their deadline (only with persistence). `0` keeps runs loaded. See [unloading](../docs/runtime-and-distribution.md#unloading-waiting-runs). |
 | `jabet.postgres.enabled` | `true` | Use Postgres when `jabet-postgres` is on the classpath and there is a `DataSource`. |
 | `jabet.postgres.initialize-schema` | `true` | Create the jabet tables at startup if they are missing. Turn off if Flyway or Liquibase manages the schema (`JabetPostgresSchema.sql()` has the DDL). |
 | `jabet.postgres.concurrency` | `4` | Number of tasks this instance runs at the same time. |

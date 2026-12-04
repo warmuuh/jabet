@@ -146,6 +146,24 @@ public abstract class AbstractTaskExecutorTest {
   }
 
   @Test
+  void reportsTasksThatAreNotRunningAnymoreWithoutForgettingThem() throws Exception {
+    // given
+    CountDownLatch release = new CountDownLatch(1);
+    TaskId taskId = submit("input", input -> await(release));
+    TaskId unknown = TaskId.random();
+    Set<TaskId> whileRunning = executor.finishedTasks(List.of(taskId, unknown));
+
+    // when
+    release.countDown();
+    Set<TaskId> afterwards = awaitFinished(taskId);
+
+    // then
+    assertThat(whileRunning).containsExactly(unknown);
+    assertThat(afterwards).containsExactly(taskId);
+    assertThat(executor.poll(taskId)).isEqualTo(new TaskStatus.Succeeded(true));
+  }
+
+  @Test
   void notifiesListenerAfterTaskFinished() throws Exception {
     // given
     CompletableFuture<TaskStatus> statusSeenByListener = new CompletableFuture<>();
@@ -258,6 +276,18 @@ public abstract class AbstractTaskExecutorTest {
       Thread.currentThread().interrupt();
       throw new IllegalStateException(e);
     }
+  }
+
+  private Set<TaskId> awaitFinished(TaskId taskId) throws InterruptedException {
+    Instant deadline = Instant.now().plus(TIMEOUT);
+    while (Instant.now().isBefore(deadline)) {
+      Set<TaskId> finished = executor.finishedTasks(List.of(taskId));
+      if (!finished.isEmpty()) {
+        return finished;
+      }
+      Thread.sleep(5);
+    }
+    throw new AssertionError("task " + taskId + " did not finish");
   }
 
   private TaskStatus awaitTerminal(TaskId taskId) throws InterruptedException {

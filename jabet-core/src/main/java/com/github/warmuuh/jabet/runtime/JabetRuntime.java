@@ -15,6 +15,7 @@ import com.github.warmuuh.jabet.exception.JabetException;
 import com.github.warmuuh.jabet.exception.RunConflictException;
 import com.github.warmuuh.jabet.metrics.JabetMetrics;
 import com.github.warmuuh.jabet.spi.JabetCodec;
+import com.github.warmuuh.jabet.spi.ParkedRun;
 import com.github.warmuuh.jabet.spi.RunEventListener;
 import com.github.warmuuh.jabet.spi.RunStatus;
 import com.github.warmuuh.jabet.spi.RunStore;
@@ -44,6 +45,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ConcurrentNavigableMap;
 import java.util.concurrent.ConcurrentSkipListMap;
+import java.util.concurrent.DelayQueue;
+import java.util.concurrent.Delayed;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -59,6 +62,8 @@ import java.util.stream.Collectors;
  *   <li>{@link JabetRun#update} or {@link JabetRun#wakeUp} was called, or</li>
  *   <li>the idle interval passed, for leaves that poll by returning RUNNING.</li>
  * </ul>
+ * After an idle wake-up the run rechecks the store for events whose notification got lost, at most
+ * every {@link Builder#notificationRecheck notification recheck interval}.
  *
  * <p>Trees are registered under a name and must be built with the same {@link JabetServices} as
  * the runtime. With {@link Builder#persistence persistence}, every run is saved to a
@@ -68,6 +73,11 @@ import java.util.stream.Collectors;
  * runs tasks, of a tree version it has registered with the same structure. Several versions of a
  * tree can be registered side by side: new runs start with the latest, running ones stay on theirs.
  *
+ * <p>With {@link Builder#unloadAfter unloadAfter}, runs that only wait (e.g. for a human) are
+ * unloaded after a while: saved and parked in the store, without lease, thread or memory. The
+ * runtime that parked a run loads it again on a notification or when its deadline is due; the
+ * recovery loop of every runtime picks up the rest ({@link #reloadParkedRuns}).
+ *
  * <p>The runtime reports metrics to the services' {@link JabetServices#meterRegistry() registry}
  * (see {@link com.github.warmuuh.jabet.metrics.JabetMetrics}); use one registry per runtime. Cluster
  * gauges, which query the store, are opt-in ({@link Builder#clusterMetrics}).
@@ -76,6 +86,11 @@ public final class JabetRuntime implements AutoCloseable {
 
   private static final Duration DEFAULT_IDLE_INTERVAL = Duration.ofSeconds(1);
   private static final Duration DEFAULT_LEASE_DURATION = Duration.ofSeconds(30);
+  private static final Duration DEFAULT_NOTIFICATION_RECHECK = Duration.ofSeconds(30);
+  /** Default of {@link Builder#unloadAfter}, in lease durations. */
+  private static final int DEFAULT_UNLOAD_AFTER_LEASES = 3;
+  /** Value in {@link #parkedRuns} for runs without a wake-up time. */
+  private static final Instant NO_WAKE_UP = Instant.MAX;
   private static final Duration CLOSE_TIMEOUT = Duration.ofSeconds(10);
   private static final int RECOVERY_BATCH = 100;
   private static final Duration PURGE_INTERVAL = Duration.ofMinutes(1);
@@ -89,6 +104,7 @@ public final class JabetRuntime implements AutoCloseable {
   private static final String WAKE_DEADLINE = "deadline";
   private static final String WAKE_IDLE = "idle";
   private static final String WAKE_START = "start";
+  private static final String WAKE_SWEEP = "sweep";
 
   private record Registration<BB>(TreeRef ref, JabetNode<BB, ?> tree, Class<BB> blackboardType,
                                   Map<NodeId, JabetNode<BB, ?>> nodes) {}
@@ -98,8 +114,23 @@ public final class JabetRuntime implements AutoCloseable {
   /** Without persistence: outcome of a run that finished in this runtime. */
   private record LocalOutcome(CompletableFuture<FinishedRun<?>> outcome, Instant finishedAt) {}
 
+  /** Wake-up of a run this runtime parked; stale once the run left {@link #parkedRuns}. */
+  private record ParkedWakeUp(RunId runId, Instant wakeAt, long dueNanos) implements Delayed {
+    @Override
+    public long getDelay(TimeUnit unit) {
+      return unit.convert(dueNanos - System.nanoTime(), TimeUnit.NANOSECONDS);
+    }
+
+    @Override
+    public int compareTo(Delayed other) {
+      return Long.compare(dueNanos, ((ParkedWakeUp) other).dueNanos);
+    }
+  }
+
   private final JabetServices services;
   private final Duration idleInterval;
+  private final Duration notificationRecheck;
+  private final Duration unloadAfter;
   private final Duration eventExpiry;
   private final Persistence persistence;
   private final Duration retention;
@@ -112,10 +143,15 @@ public final class JabetRuntime implements AutoCloseable {
   private final ConcurrentMap<RunId, Run<?>> runs = new ConcurrentHashMap<>();
   /** Without persistence: finished runs, so that {@link #awaitResult} still finds them. */
   private final ConcurrentMap<RunId, LocalOutcome> finishedRuns = new ConcurrentHashMap<>();
+  /** Runs this runtime parked (unloaded) and loads again first, with their wake-up time. */
+  private final ConcurrentMap<RunId, Instant> parkedRuns = new ConcurrentHashMap<>();
+  private final DelayQueue<ParkedWakeUp> parkedWakeUps = new DelayQueue<>();
   private final TaskCompletionListener completionListener = (runId, taskId) -> {
     Run<?> run = runs.get(runId);
     if (run != null) {
       run.wakeUp(WAKE_TASK);
+    } else {
+      wakeParked(runId, WAKE_TASK);
     }
   };
   private final TaskWorkResolver workResolver = new TaskWorkResolver() {
@@ -141,11 +177,14 @@ public final class JabetRuntime implements AutoCloseable {
       Run<?> run = runs.get(runId);
       if (run != null) {
         run.eventsArrived();
+      } else {
+        wakeParked(runId, WAKE_EVENT);
       }
     }
 
     @Override
     public void runFinished(RunId runId) {
+      parkedRuns.remove(runId); // e.g. loaded and finished by another runtime
       if (resultWaiters.containsKey(runId)) {
         completeIfFinished(runId);
       }
@@ -163,6 +202,7 @@ public final class JabetRuntime implements AutoCloseable {
   private final ConcurrentMap<RunId, Set<CompletableFuture<FinishedRun<?>>>> resultWaiters =
       new ConcurrentHashMap<>();
   private final Thread recoveryThread;
+  private final Thread parkedWakeUpThread;
 
   /** In-memory runtime without persistence. */
   public JabetRuntime(JabetServices services) {
@@ -175,8 +215,15 @@ public final class JabetRuntime implements AutoCloseable {
   }
 
   private JabetRuntime(Builder builder) {
+    if (builder.unloadAfter != null && builder.store == null) {
+      throw new JabetException("unloadAfter needs persistence: unloaded runs are kept in the store");
+    }
     this.services = builder.services;
     this.idleInterval = builder.idleInterval;
+    this.notificationRecheck = builder.notificationRecheck;
+    this.unloadAfter = builder.store == null || builder.keepRunsLoaded ? null
+        : builder.unloadAfter != null ? builder.unloadAfter
+        : builder.leaseDuration.multipliedBy(DEFAULT_UNLOAD_AFTER_LEASES);
     this.eventExpiry = builder.eventExpiry;
     this.persistence = builder.store == null ? null
         : new Persistence(builder.store, builder.codec, builder.owner, builder.leaseDuration);
@@ -190,6 +237,8 @@ public final class JabetRuntime implements AutoCloseable {
     }
     this.recoveryThread = persistence == null || !builder.recoverAutomatically ? null
         : Thread.ofVirtual().name("jabet-recovery-" + builder.owner).start(this::recoveryLoop);
+    this.parkedWakeUpThread = unloadAfter == null ? null
+        : Thread.ofVirtual().name("jabet-parked-" + builder.owner).start(this::parkedWakeUpLoop);
     this.clusterMetricsThread = builder.clusterMetricsInterval == null ? null
         : Thread.ofVirtual().name("jabet-cluster-metrics-" + builder.owner)
             .start(() -> clusterMetricsLoop(builder.clusterMetricsInterval));
@@ -292,8 +341,8 @@ public final class JabetRuntime implements AutoCloseable {
 
   /**
    * Waits for a run to finish, on any pod: with persistence, the run's status is read from the store
-   * when the owner saves it as finished (the store notifies all pods; an idle-interval poll is the
-   * fallback), and the blackboard is decoded with the registered tree's type. Without persistence,
+   * when the owner saves it as finished (the store notifies all pods; a poll every
+   * {@link Builder#notificationRecheck notification recheck interval} is the fallback), and the blackboard is decoded with the registered tree's type. Without persistence,
    * only runs of this runtime are known: active ones and those that finished less than the
    * {@link Builder#retention retention} ago (all, if no retention is set, until the runtime closes).
    *
@@ -331,7 +380,7 @@ public final class JabetRuntime implements AutoCloseable {
   private void pollResult(RunId runId, CompletableFuture<FinishedRun<?>> future) {
     while (!future.isDone() && !closed) {
       try {
-        Thread.sleep(idleInterval);
+        Thread.sleep(notificationRecheck); // only for lost notifications
         completeIfFinished(runId);
       } catch (InterruptedException e) {
         return;
@@ -418,11 +467,42 @@ public final class JabetRuntime implements AutoCloseable {
     }
     int recovered = 0;
     for (RunId runId : persistence.store().findTakeoverCandidates(registeredTrees(), RECOVERY_BATCH)) {
-      if (!runs.containsKey(runId) && tryRecover(runId, "recovered")) {
+      if (!runs.containsKey(runId) && tryRecover(runId, "recovered", false)) {
         recovered++;
       }
     }
     return recovered;
+  }
+
+  /**
+   * Loads parked runs of the registered trees again whose wake-up time has come, that have pending
+   * events, or whose tasks have finished. It is the fallback for runs whose notification got lost or
+   * whose parking runtime is gone; runs automatically together with {@link #recoverRuns}; public for
+   * tests and manual use.
+   *
+   * @return the number of runs loaded
+   */
+  public int reloadParkedRuns() {
+    if (persistence == null) {
+      return 0;
+    }
+    List<ParkedRun> parked = persistence.store().findParkedRuns(registeredTrees(), RECOVERY_BATCH);
+    Set<TaskId> waiting = parked.stream()
+        .filter(run -> !run.due())
+        .flatMap(run -> run.waitingTasks().stream())
+        .collect(Collectors.toSet());
+    Set<TaskId> finished = waiting.isEmpty() ? Set.of() : services.taskExecutor().finishedTasks(waiting);
+    int reloaded = 0;
+    for (ParkedRun run : parked) {
+      boolean wake = run.due() || run.waitingTasks().stream().anyMatch(finished::contains);
+      if (wake && !runs.containsKey(run.runId())) {
+        parkedRuns.remove(run.runId());
+        if (tryRecover(run.runId(), WAKE_SWEEP, true)) {
+          reloaded++;
+        }
+      }
+    }
+    return reloaded;
   }
 
   /**
@@ -459,6 +539,10 @@ public final class JabetRuntime implements AutoCloseable {
     if (recoveryThread != null) {
       recoveryThread.interrupt();
     }
+    if (parkedWakeUpThread != null) {
+      parkedWakeUpThread.interrupt();
+    }
+    parkedRuns.clear(); // they are in the store; other runtimes pick them up
     if (clusterMetricsThread != null) {
       clusterMetricsThread.interrupt();
     }
@@ -507,14 +591,54 @@ public final class JabetRuntime implements AutoCloseable {
   private void recoverReleased(RunId runId) {
     try {
       if (!closed && !runs.containsKey(runId)) {
-        tryRecover(runId, "released");
+        tryRecover(runId, "released", false);
       }
     } catch (RuntimeException e) {
       metrics.storeError("takeover"); // the recovery poll will try again
     }
   }
 
-  private boolean tryRecover(RunId runId, String reason) {
+  /** Loads a parked run that this runtime parked, if no other runtime loaded it meanwhile. */
+  private void wakeParked(RunId runId, String reason) {
+    if (parkedRuns.remove(runId) != null) {
+      startReload(runId, reason);
+    }
+  }
+
+  private void startReload(RunId runId, String reason) {
+    if (closed) {
+      return;
+    }
+    Thread.ofVirtual().name("jabet-reload-" + runId).start(() -> {
+      try {
+        if (!closed && !runs.containsKey(runId)) {
+          tryRecover(runId, reason, true);
+        }
+      } catch (RuntimeException e) {
+        metrics.storeError("reload"); // the next sweep finds it again
+      }
+    });
+  }
+
+  private void parkedWakeUpLoop() {
+    while (!Thread.currentThread().isInterrupted()) {
+      try {
+        ParkedWakeUp due = parkedWakeUps.take();
+        if (parkedRuns.remove(due.runId(), due.wakeAt())) {
+          startReload(due.runId(), WAKE_DEADLINE);
+        }
+      } catch (InterruptedException e) {
+        return;
+      }
+    }
+  }
+
+  /**
+   * Acquires and loads a run.
+   *
+   * @param parked whether the run is parked (loaded again) rather than taken over from another runtime
+   */
+  private boolean tryRecover(RunId runId, String reason, boolean parked) {
     Optional<StoredRun> candidate = persistence.store().load(runId);
     Optional<Registration<?>> registration = candidate.flatMap(run -> registration(run.tree()));
     if (registration.isEmpty()) {
@@ -524,17 +648,27 @@ public final class JabetRuntime implements AutoCloseable {
       return false;
     }
     StoredRun stored = persistence.store().load(runId).orElseThrow(); // reload after acquiring
-    resume(registration.get(), stored);
-    metrics.takeover(stored.tree(), reason);
+    resume(registration.get(), stored, !parked);
+    if (parked) {
+      metrics.reloaded(stored.tree(), reason);
+    } else {
+      metrics.takeover(stored.tree(), reason);
+    }
     return true;
   }
 
-  private <BB> void resume(Registration<BB> registration, StoredRun stored) {
+  /**
+   * @param cancelOrphans whether the owner may have submitted tasks after its last save; not the case
+   *     for parked runs, which were saved right before parking
+   */
+  private <BB> void resume(Registration<BB> registration, StoredRun stored, boolean cancelOrphans) {
     Timer.Sample decoding = metrics.startTimer();
     TreeState treeState = persistence.codec().decodeState(stored.state());
     BB blackboard = persistence.codec().decodeBlackboard(stored.blackboard(), registration.blackboardType());
     metrics.codec(stored.tree(), decoding, "decode");
-    cancelOrphanedTasks(stored.runId(), pendingTasks(registration.nodes(), treeState));
+    if (cancelOrphans) {
+      cancelOrphanedTasks(stored.runId(), pendingTasks(registration.nodes(), treeState));
+    }
     launch(new Run<>(registration, blackboard, treeState, stored.version()));
   }
 
@@ -565,6 +699,7 @@ public final class JabetRuntime implements AutoCloseable {
       try {
         Thread.sleep(interval);
         recoverRuns();
+        reloadParkedRuns();
         Instant now = services.clock().instant();
         if (!now.isBefore(nextPurge)) {
           nextPurge = now.plus(PURGE_INTERVAL);
@@ -654,6 +789,9 @@ public final class JabetRuntime implements AutoCloseable {
 
     private final JabetServices services;
     private Duration idleInterval = DEFAULT_IDLE_INTERVAL;
+    private Duration notificationRecheck = DEFAULT_NOTIFICATION_RECHECK;
+    private Duration unloadAfter;
+    private boolean keepRunsLoaded;
     private RunStore store;
     private JabetCodec codec;
     private String owner = "jabet-" + UUID.randomUUID();
@@ -671,6 +809,52 @@ public final class JabetRuntime implements AutoCloseable {
     public Builder idleInterval(Duration idleInterval) {
       this.idleInterval = idleInterval;
       return this;
+    }
+
+    /**
+     * How often an idle run rechecks the store for events whose notification got lost (default 30
+     * seconds), also the poll interval of {@link JabetRuntime#awaitResult} on other pods. Lost
+     * notifications are rare (e.g. while the store's notification connection reconnects), so this
+     * only bounds how long such an event waits.
+     */
+    public Builder notificationRecheck(Duration notificationRecheck) {
+      requirePositive("notification recheck", notificationRecheck);
+      this.notificationRecheck = notificationRecheck;
+      return this;
+    }
+
+    /**
+     * Unloads runs that only wait (with persistence by default after 3 lease durations, 90 seconds
+     * with the default lease; see {@link #keepRunsLoaded} to turn it off). A run is unloaded once it got
+     * no wake-up (task, event, deadline, ...) for {@code unloadAfter}, unless a leaf polls (an action
+     * returned RUNNING) or its next deadline is less than {@code unloadAfter} away. Unloading saves
+     * the run and parks it in the store with its deadline and the tasks it waits for, without lease,
+     * thread or memory; {@link JabetRun} handles of it stop working. This runtime loads it again on
+     * a notification (task finished, event signalled) or at its deadline; every runtime's recovery
+     * loop loads parked runs that are due, as a fallback (e.g. if this runtime is gone). Conditions
+     * are only re-evaluated when the run wakes up, not periodically.
+     */
+    public Builder unloadAfter(Duration unloadAfter) {
+      requirePositive("unloadAfter", unloadAfter);
+      this.unloadAfter = unloadAfter;
+      this.keepRunsLoaded = false;
+      return this;
+    }
+
+    /**
+     * Never unloads runs: they stay loaded on their owner until they finish or move to another
+     * runtime, so their {@link JabetRun} handles keep working.
+     */
+    public Builder keepRunsLoaded() {
+      this.keepRunsLoaded = true;
+      this.unloadAfter = null;
+      return this;
+    }
+
+    private static void requirePositive(String name, Duration duration) {
+      if (duration.isNegative() || duration.isZero()) {
+        throw new IllegalArgumentException(name + " must be positive, was " + duration);
+      }
     }
 
     /** Saves runs to {@code store} after every tick, encoded with {@code codec}. */
@@ -770,6 +954,10 @@ public final class JabetRuntime implements AutoCloseable {
     private String savedState;
     private String savedBlackboard;
     private Instant leaseRenewedAt;
+    /** When the store was last checked for pending events; null before the first check. */
+    private Instant eventsCheckedAt;
+    /** When the run last woke up for a reason other than its idle interval (for unloading). */
+    private Instant lastActivityAt;
     private final Set<Long> unsavedEventIds = new HashSet<>();
     private Set<TaskId> savedTasks;
     /** Why the run woke up for the current tick, and why it lost its ownership (metrics). */
@@ -783,6 +971,7 @@ public final class JabetRuntime implements AutoCloseable {
       this.treeState = treeState;
       this.version = version;
       this.leaseRenewedAt = services.clock().instant();
+      this.lastActivityAt = leaseRenewedAt;
       this.savedTasks = pendingTasks(nodes, treeState);
       this.outcome = result.handle((tickResult, error) -> {
         if (error != null && !(error instanceof CancellationException)) {
@@ -893,7 +1082,12 @@ public final class JabetRuntime implements AutoCloseable {
           if (!persist(RunStatus.ACTIVE)) {
             metrics.tickUnchanged(treeState.tree(), wakeReason);
           }
-          awaitNextTick(treeState.takeWakeUpRequest());
+          Instant wakeUpAt = treeState.takeWakeUpRequest();
+          Instant unloadAt = unloadAt(wakeUpAt, treeState.takePollingRequest());
+          if (unloadAt != null && !services.clock().instant().isBefore(unloadAt) && unload(wakeUpAt)) {
+            return;
+          }
+          awaitNextTick(wakeUpAt, unloadAt);
         }
       } catch (RunConflictException e) {
         // another runtime owns the run now; leave the saved tasks running for the new owner, but
@@ -990,6 +1184,7 @@ public final class JabetRuntime implements AutoCloseable {
       List<StoredEvent> pending;
       try {
         pending = persistence.store().pendingEvents(id());
+        eventsCheckedAt = services.clock().instant();
       } catch (RuntimeException e) {
         eventsPending = true; // store unavailable: tick without them and try again next tick
         metrics.storeError("pending-events");
@@ -1098,8 +1293,61 @@ public final class JabetRuntime implements AutoCloseable {
       }
     }
 
+    /**
+     * When the run may be unloaded, or null if it must stay loaded: unloading is off, a leaf polls,
+     * or its next deadline is too close to be worth it.
+     */
+    private Instant unloadAt(Instant wakeUpAt, boolean polling) {
+      if (unloadAfter == null || polling || cancelRequested || handOverRequested) {
+        return null;
+      }
+      if (wakeUpAt != null && wakeUpAt.isBefore(services.clock().instant().plus(unloadAfter))) {
+        return null;
+      }
+      return lastActivityAt.plus(unloadAfter);
+    }
+
+    /**
+     * Parks the saved run in the store and lets it go. Registers it in {@link #parkedRuns} before
+     * parking and checks the mailbox after detaching: wake-ups before the detach land in the mailbox,
+     * later ones find the parked run, so none is lost.
+     *
+     * @return false if the run stays loaded (something is about to wake it, or the store failed)
+     */
+    private boolean unload(Instant wakeUpAt) {
+      if (!mailbox.isEmpty() || eventsPending) {
+        return false;
+      }
+      parkedRuns.put(id(), wakeUpAt == null ? NO_WAKE_UP : wakeUpAt);
+      boolean parked;
+      try {
+        parked = persistence.store().park(id(), persistence.owner(), wakeUpAt, savedTasks);
+      } catch (RuntimeException e) {
+        parkedRuns.remove(id());
+        metrics.storeError("park"); // stay loaded and try again later
+        return false;
+      }
+      if (!parked) {
+        parkedRuns.remove(id());
+        lostReason = "conflict";
+        throw new RunConflictException("run " + id() + " was taken over before it could be unloaded");
+      }
+      if (wakeUpAt != null) {
+        Duration delay = Duration.between(services.clock().instant(), wakeUpAt);
+        parkedWakeUps.add(new ParkedWakeUp(id(), wakeUpAt, System.nanoTime() + delay.toNanos()));
+      }
+      metrics.unloaded(treeState.tree());
+      detach();
+      result.completeExceptionally(new JabetException("run " + id() + " was unloaded"));
+      Event<BB> pending = mailbox.peek();
+      if (pending != null || eventsPending) {
+        wakeParked(id(), pending != null ? pending.reason() : WAKE_EVENT);
+      }
+      return true;
+    }
+
     /** Sleeps until an event arrives or the wake-up time is reached, then applies all events. */
-    private void awaitNextTick(Instant requestedWakeUp) throws InterruptedException {
+    private void awaitNextTick(Instant requestedWakeUp, Instant unloadAt) throws InterruptedException {
       Duration wait = idleInterval;
       if (persistence != null) {
         wait = min(wait, persistence.leaseDuration().dividedBy(3)); // keep renewing the lease
@@ -1111,12 +1359,25 @@ public final class JabetRuntime implements AutoCloseable {
         deadline = untilRequested.compareTo(wait) <= 0;
         wait = min(wait, untilRequested);
       }
+      if (unloadAt != null) {
+        Duration untilUnload = Duration.between(services.clock().instant(), unloadAt);
+        if (untilUnload.compareTo(wait) < 0) {
+          deadline = false;
+          wait = untilUnload.isNegative() ? Duration.ZERO : untilUnload;
+        }
+      }
       Event<BB> event = mailbox.poll(wait.toNanos(), TimeUnit.NANOSECONDS);
+      Instant now = services.clock().instant();
       if (event == null) {
-        eventsPending = true; // woke up without an event: recheck the store in case a notification was lost
+        if (eventsCheckedAt == null || !now.isBefore(eventsCheckedAt.plus(notificationRecheck))) {
+          eventsPending = true; // recheck the store from time to time in case a notification was lost
+        }
         wakeReason = deadline ? WAKE_DEADLINE : WAKE_IDLE;
       } else {
         wakeReason = event.reason();
+      }
+      if (event != null || deadline) {
+        lastActivityAt = now;
       }
       metrics.wakeUp(treeState.tree(), wakeReason);
       while (event != null) {

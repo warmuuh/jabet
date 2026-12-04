@@ -15,7 +15,10 @@ public interface JabetRun<BB> {
 
   /**
    * Completes with {@code SUCCESS} or {@code FAILURE} when the tree finishes, is cancelled when the
-   * run is cancelled, and completes exceptionally if the library detects a misuse while ticking.
+   * run is cancelled, and completes exceptionally if the library detects a misuse while ticking. With
+   * persistence it also completes exceptionally when the run leaves this runtime (handed over, taken
+   * over, or {@link JabetRuntime.Builder#unloadAfter unloaded}); use {@link #awaitResult()} to wait
+   * for the outcome wherever the run finishes.
    */
   CompletableFuture<TickResult> result();
 
@@ -30,11 +33,16 @@ public interface JabetRun<BB> {
 
   /**
    * Applies {@code change} to the blackboard on the run's thread before the next tick, e.g. for a
-   * new Slack message or a human's answer. The returned future completes once the change is applied.
+   * new Slack message or a human's answer. The returned future completes once the change is applied,
+   * and fails if the run is not loaded in this runtime anymore. Prefer
+   * {@link JabetRuntime#signal}, which works on any pod and for unloaded runs.
    */
   CompletableFuture<Void> update(Consumer<BB> change);
 
-  /** Ticks the tree again as soon as possible, e.g. after an external system changed. */
+  /**
+   * Ticks the tree again as soon as possible, e.g. after an external system changed. No effect once
+   * the run is not loaded in this runtime anymore.
+   */
   void wakeUp();
 
   /** Cancels whatever is running in the tree and ends the run. */

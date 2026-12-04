@@ -136,9 +136,11 @@ move with the state.
 
 `LISTEN/NOTIFY` is not durable: events that are signalled while the listener connection
 reconnects produce no notification. The runtime covers this case. When `awaitNextTick` times out
-without a mailbox entry, it sets `eventsPending = true`, so the next iteration reads the store
-anyway. A waiting run wakes at least every `min(idleInterval, leaseDuration / 3)`, so a lost
-notification only **delays** an event, by up to that interval (1 s by default).
+without a mailbox entry and the last check is at least `notificationRecheck` (default 30 s) ago,
+it sets `eventsPending = true`, so the next iteration reads the store anyway. A lost notification
+therefore only **delays** an event, by up to that interval. For an
+[unloaded](runtime-and-distribution.md#unloading-waiting-runs) run, the recovery loop of every pod
+finds parked runs with pending events (`findParkedRuns`, every `leaseDuration / 2`).
 
 ## Without persistence
 
@@ -272,7 +274,8 @@ These follow directly from the design. Keep them in mind when you build trees wi
 - **Same trees everywhere.** The pod that decodes an event must have the event class on its
   classpath, like every other value that moves between pods.
 - **Latency is bounded by notifications.** In the normal case an event is processed right after
-  its `NOTIFY`. If the notification is lost, it is processed at the next idle wake-up (at most
-  `min(idleInterval, leaseDuration / 3)`). If the run has no owner (pod died), it waits until
+  its `NOTIFY`. If the notification is lost, it is processed at the next recheck (at most
+  `notificationRecheck` plus an idle interval later; for an unloaded run, at the next sweep of the
+  recovery loops). If the run has no owner (pod died), it waits until
   another pod takes the run over (up to the lease duration plus half a lease for the recovery
   loop).

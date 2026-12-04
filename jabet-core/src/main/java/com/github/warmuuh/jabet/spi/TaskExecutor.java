@@ -3,6 +3,7 @@ package com.github.warmuuh.jabet.spi;
 import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.core.TreeRef;
 import java.time.Duration;
+import java.util.Collection;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
@@ -30,6 +31,16 @@ public interface TaskExecutor {
 
   /** Cancels the task if it is still running (best-effort) and forgets it. */
   void cancel(TaskId taskId);
+
+  /**
+   * The given tasks that are not pending or running anymore (finished, cancelled or unknown), without
+   * changing them: {@link #poll} still returns their status afterwards. The runtime uses it to find
+   * parked runs whose completion notification got lost. Executors that can't tell return an empty
+   * set; parked runs waiting for their tasks then only wake up through completion listeners.
+   */
+  default Set<TaskId> finishedTasks(Collection<TaskId> taskIds) {
+    return Set.of();
+  }
 
   /**
    * Registers a listener that is called (on any thread) after a task has finished, so that the run

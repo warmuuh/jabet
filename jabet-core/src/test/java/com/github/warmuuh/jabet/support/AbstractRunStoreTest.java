@@ -6,13 +6,17 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.exception.RunConflictException;
+import com.github.warmuuh.jabet.spi.ParkedRun;
 import com.github.warmuuh.jabet.spi.RunEventListener;
 import com.github.warmuuh.jabet.spi.RunStatus;
 import com.github.warmuuh.jabet.spi.RunStore;
 import com.github.warmuuh.jabet.spi.StoredEvent;
 import com.github.warmuuh.jabet.spi.StoredRun;
+import com.github.warmuuh.jabet.spi.TaskId;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -242,6 +246,83 @@ public abstract class AbstractRunStoreTest {
   }
 
   @Test
+  void parkedRunIsNeitherTakeoverCandidateNorUnowned() {
+    // given: a tree of its own, as stores may be shared between tests
+    TreeRef tree = new TreeRef("parked-" + runId, 1, TREE.fingerprint());
+    store.create(new StoredRun(runId, tree, "state-0", "bb-0", 0, RunStatus.ACTIVE), "pod-a", LEASE);
+
+    // when
+    boolean parked = store.park(runId, "pod-a", null, Set.of());
+
+    // then
+    assertThat(parked).isTrue();
+    assertThat(store.findTakeoverCandidates(List.of(tree), 100)).doesNotContain(runId);
+    assertThat(store.countUnownedRuns()).doesNotContainKey(tree);
+    assertThat(store.countActiveRuns()).containsEntry(tree, 1L);
+    assertThatThrownBy(() -> store.save(runId, 0, "pod-a", "state", "bb", RunStatus.ACTIVE, LEASE, List.of()))
+        .isInstanceOf(RunConflictException.class);
+  }
+
+  @Test
+  void onlyTheLeaseOwnerCanPark() {
+    // given
+    create("pod-a", LEASE);
+    RunId expired = RunId.random();
+    store.create(new StoredRun(expired, TREE, "state-0", "bb-0", 0, RunStatus.ACTIVE), "pod-a", EXPIRED);
+
+    // when
+    boolean byOther = store.park(runId, "pod-b", null, Set.of());
+    boolean afterExpiry = store.park(expired, "pod-a", null, Set.of());
+
+    // then
+    assertThat(byOther).isFalse();
+    assertThat(afterExpiry).isFalse();
+    assertThat(store.findTakeoverCandidates(List.of(TREE), 100)).contains(expired);
+  }
+
+  @Test
+  void listsParkedRunsThatAreDueOrWaitForTasks() {
+    // given
+    RunId later = runId;
+    create("pod-a", LEASE);
+    RunId due = createRun();
+    RunId withEvent = createRun();
+    RunId withTask = createRun();
+    TaskId task = TaskId.random();
+    store.park(later, "pod-a", Instant.now().plus(Duration.ofHours(1)), Set.of());
+    store.park(due, "pod-a", Instant.now().minus(Duration.ofMinutes(1)), Set.of());
+    store.park(withEvent, "pod-a", null, Set.of());
+    store.appendEvent(withEvent, "answer");
+    store.park(withTask, "pod-a", Instant.now().plus(Duration.ofHours(1)), Set.of(task));
+
+    // when
+    List<ParkedRun> parked = store.findParkedRuns(List.of(TREE), 100).stream()
+        .filter(run -> List.of(later, due, withEvent, withTask).contains(run.runId()))
+        .toList();
+
+    // then
+    assertThat(parked).containsExactlyInAnyOrder(new ParkedRun(due, true, Set.of()), new ParkedRun(withEvent, true, Set.of()),
+            new ParkedRun(withTask, false, Set.of(task)));
+    assertThat(parked.getLast()).isEqualTo(new ParkedRun(withTask, false, Set.of(task))); // due ones first
+    assertThat(store.findParkedRuns(List.of(new TreeRef("other", 1, TREE.fingerprint())), 100)).isEmpty();
+  }
+
+  @Test
+  void acquiringParkedRunUnparksIt() {
+    // given
+    create("pod-a", LEASE);
+    store.park(runId, "pod-a", Instant.now().minus(Duration.ofMinutes(1)), Set.of());
+
+    // when
+    boolean acquired = store.tryAcquire(runId, "pod-b", EXPIRED);
+
+    // then: not parked anymore, so a takeover candidate once its lease expired
+    assertThat(acquired).isTrue();
+    assertThat(store.findParkedRuns(List.of(TREE), 100)).extracting(ParkedRun::runId).doesNotContain(runId);
+    assertThat(store.findTakeoverCandidates(List.of(TREE), 100)).contains(runId);
+  }
+
+  @Test
   void queuesEventsForActiveRunInOrder() {
     // given
     create("pod-a", LEASE);
@@ -410,6 +491,12 @@ public abstract class AbstractRunStoreTest {
 
     // then
     assertThat(store.load(runId)).isPresent();
+  }
+
+  private RunId createRun() {
+    RunId other = RunId.random();
+    store.create(new StoredRun(other, TREE, "state-0", "bb-0", 0, RunStatus.ACTIVE), "pod-a", LEASE);
+    return other;
   }
 
   private void create(String owner, Duration lease) {

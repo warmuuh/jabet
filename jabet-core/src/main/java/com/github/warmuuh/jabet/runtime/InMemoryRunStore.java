@@ -4,22 +4,26 @@ import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.exception.JabetException;
 import com.github.warmuuh.jabet.exception.RunConflictException;
+import com.github.warmuuh.jabet.spi.ParkedRun;
 import com.github.warmuuh.jabet.spi.RunEventListener;
 import com.github.warmuuh.jabet.spi.RunStatus;
 import com.github.warmuuh.jabet.spi.RunStore;
 import com.github.warmuuh.jabet.spi.StoredEvent;
 import com.github.warmuuh.jabet.spi.StoredRun;
+import com.github.warmuuh.jabet.spi.TaskId;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Collectors;
 
@@ -29,11 +33,14 @@ import java.util.stream.Collectors;
  */
 public final class InMemoryRunStore implements RunStore {
 
-  private record Entry(StoredRun run, String owner, Instant leaseUntil, Instant updatedAt) {
-    Entry(StoredRun run, String owner, Instant leaseUntil) {
-      this(run, owner, leaseUntil, null);
+  /** {@code parking} is null unless the run is parked. */
+  private record Entry(StoredRun run, String owner, Instant leaseUntil, Instant updatedAt, Parking parking) {
+    Entry(StoredRun run, String owner, Instant leaseUntil, Instant updatedAt) {
+      this(run, owner, leaseUntil, updatedAt, null);
     }
   }
+
+  private record Parking(Instant wakeAt, Set<TaskId> waitingTasks) {}
 
   private final Map<RunId, Entry> runs = new LinkedHashMap<>();
   private final Map<RunId, List<StoredEvent>> events = new HashMap<>();
@@ -121,10 +128,42 @@ public final class InMemoryRunStore implements RunStore {
   }
 
   @Override
+  public synchronized boolean park(RunId runId, String owner, Instant wakeAt, Set<TaskId> waitingTasks) {
+    Entry entry = runs.get(runId);
+    if (entry == null || entry.run().status() != RunStatus.ACTIVE || !owner.equals(entry.owner())
+        || isFree(entry, clock.instant())) {
+      return false;
+    }
+    runs.put(runId, new Entry(entry.run(), null, null, entry.updatedAt(),
+        new Parking(wakeAt, Set.copyOf(waitingTasks))));
+    return true;
+  }
+
+  @Override
+  public synchronized List<ParkedRun> findParkedRuns(Collection<TreeRef> trees, int limit) {
+    Instant now = clock.instant();
+    return runs.values().stream()
+        .filter(entry -> entry.parking() != null && entry.run().status() == RunStatus.ACTIVE)
+        .filter(entry -> trees.contains(entry.run().tree()))
+        .map(entry -> {
+          Parking parking = entry.parking();
+          RunId runId = entry.run().runId();
+          boolean due = parking.wakeAt() != null && !parking.wakeAt().isAfter(now)
+              || !events.getOrDefault(runId, List.of()).isEmpty();
+          return new ParkedRun(runId, due, parking.waitingTasks());
+        })
+        .filter(parked -> parked.due() || !parked.waitingTasks().isEmpty())
+        .sorted(Comparator.comparing(parked -> !parked.due()))
+        .limit(limit)
+        .toList();
+  }
+
+  @Override
   public synchronized List<RunId> findTakeoverCandidates(Collection<TreeRef> trees, int limit) {
     Instant now = clock.instant();
     return runs.values().stream()
         .filter(entry -> entry.run().status() == RunStatus.ACTIVE && isFree(entry, now))
+        .filter(entry -> entry.parking() == null)
         .filter(entry -> trees.contains(entry.run().tree()))
         .map(entry -> entry.run().runId())
         .limit(limit)
@@ -143,6 +182,7 @@ public final class InMemoryRunStore implements RunStore {
     Instant now = clock.instant();
     return runs.values().stream()
         .filter(entry -> entry.run().status() == RunStatus.ACTIVE && isFree(entry, now))
+        .filter(entry -> entry.parking() == null)
         .collect(Collectors.groupingBy(entry -> entry.run().tree(), Collectors.counting()));
   }
 

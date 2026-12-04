@@ -4,10 +4,12 @@ import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.exception.RunConflictException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Persists runs and decides which runtime (pod) owns a run: only the holder of a run's lease ticks
@@ -17,6 +19,10 @@ import java.util.Optional;
  *
  * <p>It also queues events signalled to runs: any pod appends them, the owner reads them with
  * {@link #pendingEvents} and deletes them atomically with the save that contains them.
+ *
+ * <p>Runs that only wait can be <em>parked</em> ({@link #park}): saved and without owner, but not up
+ * for takeover. Runtimes load them again when something happens to them; {@link #findParkedRuns}
+ * is the fallback for notifications that got lost or reached no pod that cares.
  */
 public interface RunStore extends AutoCloseable {
 
@@ -39,7 +45,7 @@ public interface RunStore extends AutoCloseable {
 
   /**
    * Takes the lease of an active run for {@code lease} if it is free, expired or already held by
-   * {@code owner}.
+   * {@code owner}. A parked run is not parked anymore afterwards.
    *
    * @return whether {@code owner} holds the lease now
    */
@@ -52,10 +58,30 @@ public interface RunStore extends AutoCloseable {
   void release(RunId runId, String owner);
 
   /**
+   * Parks a run that only waits: gives up {@code owner}'s lease like {@link #release}, but without
+   * notifying anyone, and keeps the run out of {@link #findTakeoverCandidates} until a runtime
+   * {@link #tryAcquire acquires} it again. Records what the run waits for, for
+   * {@link #findParkedRuns}. Save the run's state before parking it.
+   *
+   * @param wakeAt when the run wants to tick again (e.g. a timeout), or null; compared with the
+   *     store's own time
+   * @param waitingTasks the tasks the run waits for
+   * @return false if {@code owner} doesn't hold the lease (anymore)
+   */
+  boolean park(RunId runId, String owner, Instant wakeAt, Set<TaskId> waitingTasks);
+
+  /**
    * Active runs of the given trees (same name and fingerprint) whose lease is free or expired. Runs
    * of other trees are left out, so they can't crowd out the ones the caller can resume.
    */
   List<RunId> findTakeoverCandidates(Collection<TreeRef> trees, int limit);
+
+  /**
+   * Parked runs of the given trees that may have to be loaded again: those whose wake-up time has
+   * come or that have pending events ({@link ParkedRun#due}), and those that wait for tasks. Due
+   * runs come first.
+   */
+  List<ParkedRun> findParkedRuns(Collection<TreeRef> trees, int limit);
 
   /**
    * Number of active runs per tree (name, version and fingerprint), e.g. to see when no run uses an
@@ -65,7 +91,7 @@ public interface RunStore extends AutoCloseable {
 
   /**
    * Number of active runs per tree whose lease is free or expired, i.e. runs that no runtime ticks
-   * right now and that wait to be taken over. Runs show up here briefly while they move between
+   * right now and that wait to be taken over; parked runs don't count. Runs show up here briefly while they move between
    * pods; a count that stays high means no pod can (or does) take them over.
    */
   Map<TreeRef, Long> countUnownedRuns();

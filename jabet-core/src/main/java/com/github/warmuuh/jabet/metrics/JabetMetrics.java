@@ -53,6 +53,8 @@ public final class JabetMetrics {
   public static final String RUNS_LOST = "jabet.runs.lost";
   public static final String RUNS_TAKEOVERS = "jabet.runs.takeovers";
   public static final String RUNS_HANDOVERS = "jabet.runs.handovers";
+  public static final String RUNS_UNLOADED = "jabet.runs.unloaded";
+  public static final String RUNS_RELOADED = "jabet.runs.reloaded";
 
   // events
   public static final String EVENTS_SIGNALLED = "jabet.events.signalled";
