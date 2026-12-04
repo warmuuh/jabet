@@ -1,6 +1,6 @@
 # jabet – Java Behavior Trees for agents
 
-jabet runs LLM agents as behavior trees on the JVM. LLM calls, tool queries and human approvals
+jabet runs LLM agents as behavior trees on the JVM ([introduction to behavior trees](https://www.behaviortree.dev/docs/learn-the-basics/BT_basics/)). LLM calls, tool queries and human approvals
 are ordinary tree nodes that you combine with `retry`, `timeout`, `parallel` and reactive guards.
 
 The catch: jabet is not only agentic logic in a behavior tree structure, it is also built to run
