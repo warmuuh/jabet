@@ -8,7 +8,9 @@ import java.util.function.Function;
 /**
  * Stateless leaf: runs the action on every tick and returns its result. An exception thrown by the
  * action results in {@link TickResult#FAILURE} and is recorded as {@link Failure}. Wrap it in a {@code Once} decorator if the side
- * effect must not be repeated when a parent (e.g. a reactive composite) re-ticks it.
+ * effect must not be repeated when a parent (e.g. a reactive composite) re-ticks it. An action that
+ * returns RUNNING polls: it is ticked again after the runtime's idle interval, and its run is never
+ * unloaded meanwhile.
  */
 public final class JabetAction<BB> extends JabetAbstractNode<BB, EmptyNodeMemory> {
 
@@ -34,6 +36,9 @@ public final class JabetAction<BB> extends JabetAbstractNode<BB, EmptyNodeMemory
     }
     if (result == null) {
       throw new JabetExecutionException("action " + getNodeId() + " returned null");
+    }
+    if (result == TickResult.RUNNING) {
+      treeState.requestPolling(); // only idle ticks tell when it is done
     }
     return result;
   }

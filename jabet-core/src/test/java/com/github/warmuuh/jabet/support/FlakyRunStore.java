@@ -2,16 +2,20 @@ package com.github.warmuuh.jabet.support;
 
 import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.core.TreeRef;
+import com.github.warmuuh.jabet.spi.ParkedRun;
 import com.github.warmuuh.jabet.spi.RunEventListener;
 import com.github.warmuuh.jabet.spi.RunStatus;
 import com.github.warmuuh.jabet.spi.RunStore;
 import com.github.warmuuh.jabet.spi.StoredEvent;
 import com.github.warmuuh.jabet.spi.StoredRun;
+import com.github.warmuuh.jabet.spi.TaskId;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -84,8 +88,18 @@ public final class FlakyRunStore implements RunStore {
   }
 
   @Override
+  public boolean park(RunId runId, String owner, Instant wakeAt, Set<TaskId> waitingTasks) {
+    return delegate.park(runId, owner, wakeAt, waitingTasks);
+  }
+
+  @Override
   public List<RunId> findTakeoverCandidates(Collection<TreeRef> trees, int limit) {
     return delegate.findTakeoverCandidates(trees, limit);
+  }
+
+  @Override
+  public List<ParkedRun> findParkedRuns(Collection<TreeRef> trees, int limit) {
+    return delegate.findParkedRuns(trees, limit);
   }
 
   @Override

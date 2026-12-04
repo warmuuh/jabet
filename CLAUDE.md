@@ -184,7 +184,8 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 - `runtime/` – `JabetRuntime` / `JabetRun` (`awaitResult(runId)` → `FinishedRun` from any pod; without persistence
   from finished runs kept in memory for the `retention`; `run.awaitResult()` on the handle; named tree registry, event-driven tick loop with one
   virtual thread per run, mailbox for `update`/`wakeUp`, optional persistence with leases and
-  recovery) and dependency-free SPI implementations: `InMemoryTaskExecutor`, `InMemoryRunStore`,
+  recovery, optional unloading of waiting runs (`unloadAfter`, see Architecture decisions); idle
+  wake-ups recheck pending events at most every `notificationRecheck`) and dependency-free SPI implementations: `InMemoryTaskExecutor`, `InMemoryRunStore`,
   `JavaSerializationCodec`.
 - `exception/` – `JabetException` (runtime) and subtypes.
 
@@ -241,7 +242,15 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 - `RunStore` implementations: `appendEvent` only for active runs; `save` deletes the consumed
   events in the same transaction; once `addEventListener` returns, notifications must arrive
   (the Postgres store waits until `LISTEN` is active). The runtime still rechecks pending events
-  after every idle wake-up, so a lost notification only delays an event.
+  on idle wake-ups (every `notificationRecheck`), so a lost notification only delays an event.
+  `park` releases without notifying and keeps the run out of takeover candidates / unowned counts
+  until `tryAcquire` unparks it; `findParkedRuns` lists due ones (store time) first.
+- `TaskExecutor.finishedTasks(ids)` must not change the tasks (`poll` still returns their
+  status afterwards) and counts unknown tasks as finished; the default (empty set) means "can't
+  tell", parked runs then only wake up through listeners.
+- `JabetAction` calls `treeState.requestPolling()` when it returns `RUNNING`: it is the only leaf
+  that relies on idle ticks, and such runs are never unloaded. A new node that returns `RUNNING`
+  must wait for a task, an event or a `requestWakeUpAt` deadline, or request polling.
 - Reusable fragments (e.g. from `jabet-agentic`) are `Fragment<BB>`s that users add with
   `.subtree(fragment)` or `.subtree("label", fragment)`; fragments get the tree's services via
   `builder.services()`. Builder methods keep taking `Consumer<...>` parameters, factories return
@@ -310,6 +319,16 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   tick submitted. Taking a run over cancels the run's other open tasks
   (`TaskExecutor.cancelOrphanedTasks`, keeping `TaskNode.pendingTask` of the loaded state). `close()` with persistence hands runs over
   (save + release) instead of cancelling.
+- **Unloading waiting runs** (#15, with persistence by default after `unloadAfter` = 3 × lease, `keepRunsLoaded()` /
+  `jabet.unload-after=0` turns it off): after a tick, a run
+  that got no wake-up (other than idle) for `unloadAfter`, doesn't poll and has no deadline within
+  `unloadAfter` is saved, then `RunStore.park`ed (lease released without notification, `wake_at`
+  and waiting task ids recorded) and detached; its handle stops working. The parking runtime keeps
+  it in `parkedRuns` (registered before parking, mailbox checked after detaching, so no wake-up is
+  lost) and reloads it on task / event notifications and at `wake_at` (local `DelayQueue`). Other
+  runtimes ignore those notifications (no thundering herd); the recovery loop of every runtime
+  calls `reloadParkedRuns` (`findParkedRuns` + `TaskExecutor.finishedTasks`) as the fallback.
+  Reloading skips `cancelOrphanedTasks`. Postgres columns `parked`, `wake_at`, `waiting_tasks`.
 - **Store errors are transient:** any non-conflict exception of `RunStore.save` is retried with
   backoff while the lease lasts (local clock from the last successful save); then the run stops
   like on a conflict. A failing `pendingEvents` only delays events. Only tree and codec errors

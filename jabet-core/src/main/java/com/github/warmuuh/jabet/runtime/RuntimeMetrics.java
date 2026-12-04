@@ -151,6 +151,14 @@ final class RuntimeMetrics {
     registry.counter(RUNS_HANDOVERS, treeTags(tree)).increment();
   }
 
+  void unloaded(TreeRef tree) {
+    registry.counter(RUNS_UNLOADED, treeTags(tree)).increment();
+  }
+
+  void reloaded(TreeRef tree, String reason) {
+    registry.counter(RUNS_RELOADED, treeTags(tree).and(TAG_REASON, reason)).increment();
+  }
+
   // --- events
 
   void signalled(Object event, boolean accepted) {

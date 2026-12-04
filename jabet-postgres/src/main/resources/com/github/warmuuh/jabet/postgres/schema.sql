@@ -11,11 +11,12 @@ create table if not exists jabet_run (
     status      text        not null,
     lease_owner text,
     lease_until timestamptz,
+    parked      boolean     not null default false,
+    wake_at     timestamptz,
+    waiting_tasks text[]    not null default '{}',
     created_at  timestamptz not null default now(),
     updated_at  timestamptz not null default now()
 );
-
-create index if not exists jabet_run_takeover on jabet_run (lease_until) where status = 'ACTIVE';
 
 create index if not exists jabet_run_finished on jabet_run (updated_at) where status <> 'ACTIVE';
 
@@ -49,6 +50,16 @@ alter table jabet_task add column if not exists tree_fingerprint text;
 alter table jabet_run add column if not exists tree_version int not null default 1;
 alter table jabet_task add column if not exists tree_version int;
 alter table jabet_task add column if not exists skip_notify boolean not null default false;
+alter table jabet_run add column if not exists parked boolean not null default false;
+alter table jabet_run add column if not exists wake_at timestamptz;
+alter table jabet_run add column if not exists waiting_tasks text[] not null default '{}';
+
+-- parked runs aren't takeover candidates
+drop index if exists jabet_run_takeover;
+create index if not exists jabet_run_takeover_unparked on jabet_run (lease_until)
+    where status = 'ACTIVE' and not parked;
+
+create index if not exists jabet_run_parked on jabet_run (wake_at) where status = 'ACTIVE' and parked;
 
 create index if not exists jabet_task_open on jabet_task (created_at) where status in ('PENDING', 'RUNNING');
 

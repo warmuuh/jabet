@@ -37,7 +37,7 @@ These describe what this runtime (pod) does. Sum them across pods for the cluste
 | Meter | Type | Tags | Meaning |
 |---|---|---|---|
 | `jabet.trees.registered` | gauge | `fingerprint` | 1 per registered tree version. Differing fingerprints of a version across pods mean a forgotten version bump. |
-| `jabet.runs.active` | gauge | | Runs loaded in this runtime. |
+| `jabet.runs.active` | gauge | | Runs loaded in this runtime (unloaded runs don't count). |
 | `jabet.runs.started` | counter | | Runs started here. |
 | `jabet.runs.finished` | counter | `status` (`succeeded`, `failed`, `cancelled`) | Runs that ended here. |
 | `jabet.run.duration` | timer | `status` | Start to end of a run, also if it moved between pods (the start time is stored with the run). |
@@ -68,6 +68,8 @@ These describe what this runtime (pod) does. Sum them across pods for the cluste
 | `jabet.runs.lost` | counter | `reason` (`conflict`, `store-unavailable`) | Runs this pod stopped because another pod owns them now, or because the store was unavailable until the lease expired. |
 | `jabet.runs.takeovers` | counter | `reason` (`released`, `recovered`) | Runs taken over from another pod: right after it released them, or found by the recovery (expired lease). |
 | `jabet.runs.handovers` | counter | | Runs saved and released on `close()`. |
+| `jabet.runs.unloaded` | counter | | Runs unloaded and parked in the store because they only waited (`unloadAfter`). |
+| `jabet.runs.reloaded` | counter | `reason` (`task`, `event`, `deadline`, `sweep`) | Parked runs loaded again: by the pod that parked them on a notification or at their deadline, or by the recovery loop of any pod (`sweep`). A high share of `sweep` points to lost notifications or pods that went away. Unloads far above reloads plus finished runs mean runs stay parked. |
 
 ### Events
 
@@ -116,7 +118,7 @@ query the store.
 | Meter | Tags | Meaning |
 |---|---|---|
 | `jabet.cluster.runs.active` | | Active runs of all pods. |
-| `jabet.cluster.runs.unowned` | | Active runs whose lease is free or expired. Runs show up briefly while they move between pods; a value that stays up means no pod takes them over. |
+| `jabet.cluster.runs.unowned` | | Active runs whose lease is free or expired; parked (unloaded) runs don't count. Runs show up briefly while they move between pods; a value that stays up means no pod takes them over. |
 | `jabet.cluster.tasks.pending` | | Tasks waiting for a worker (distributed executors only). |
 | `jabet.cluster.tasks.running` | | Tasks claimed by a worker. |
 | `jabet.cluster.tasks.oldest.pending` | | How long the oldest pending task has been waiting; the saturation signal for workers. |

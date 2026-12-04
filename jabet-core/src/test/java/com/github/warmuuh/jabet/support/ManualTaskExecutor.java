@@ -10,6 +10,7 @@ import com.github.warmuuh.jabet.spi.TaskRequest;
 import com.github.warmuuh.jabet.spi.TaskWorkResolver;
 import com.github.warmuuh.jabet.spi.TaskStatus;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -18,6 +19,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * Test executor: tasks only run when the test calls {@link #complete(TaskId)}. Thread-safe, so it
@@ -70,6 +72,11 @@ public final class ManualTaskExecutor implements TaskExecutor {
     if (pending.remove(taskId) != null) {
       cancelled.add(taskId);
     }
+  }
+
+  @Override
+  public synchronized Set<TaskId> finishedTasks(Collection<TaskId> taskIds) {
+    return taskIds.stream().filter(taskId -> !pending.containsKey(taskId)).collect(Collectors.toSet());
   }
 
   @Override

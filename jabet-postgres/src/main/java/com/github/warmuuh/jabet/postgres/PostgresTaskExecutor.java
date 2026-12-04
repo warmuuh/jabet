@@ -19,6 +19,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -158,6 +159,19 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
       }
       return null;
     });
+  }
+
+  /** The given tasks whose row is not pending or running, or gone. */
+  @Override
+  public Set<TaskId> finishedTasks(Collection<TaskId> taskIds) {
+    Set<TaskId> open = new HashSet<>(jdbc.inTransaction(connection -> Jdbc.query(connection, """
+        select task_id from jabet_task
+         where task_id = any(?) and status in ('PENDING', 'RUNNING')""",
+        row -> new TaskId(row.getString("task_id")),
+        connection.createArrayOf("text", taskIds.stream().map(TaskId::id).toArray()))));
+    Set<TaskId> finished = new HashSet<>(taskIds);
+    finished.removeAll(open);
+    return finished;
   }
 
   @Override

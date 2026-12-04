@@ -69,12 +69,18 @@ public class JabetAutoConfiguration {
         .idleInterval(properties.idleInterval())
         .owner(properties.owner())
         .leaseDuration(properties.leaseDuration())
+        .notificationRecheck(properties.notificationRecheck())
         .recoverAutomatically(properties.recoverAutomatically());
     if (properties.retention() != null) {
       builder.retention(properties.retention());
     }
     if (properties.eventExpiry() != null) {
       builder.eventExpiry(properties.eventExpiry());
+    }
+    if (properties.unloadAfter() != null && properties.unloadAfter().isZero()) {
+      builder.keepRunsLoaded();
+    } else if (properties.unloadAfter() != null) {
+      builder.unloadAfter(properties.unloadAfter()); // fails without persistence
     }
     if (properties.metrics().cluster().enabled()) {
       builder.clusterMetrics(properties.metrics().cluster().interval());

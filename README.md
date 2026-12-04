@@ -384,7 +384,8 @@ pods; a version that no pod registers anymore but still has runs points to runs 
 `JabetRuntime` runs each tree run on its own virtual thread and only ticks when something can
 change the outcome: a task of the run finished, a node's deadline is reached (e.g. `timeout`), or
 an external event arrived. There is no busy polling; leaves that poll by returning `RUNNING` are
-ticked again after an idle interval (default 1 second).
+ticked again after an idle interval (default 1 second). With persistence, waiting runs are
+unloaded after a while (see [Persistence and several pods](#persistence-and-several-pods)).
 
 ```java
 JabetServices services = JabetServices.defaults();
@@ -612,6 +613,23 @@ once, so make task work idempotent). `LISTEN/NOTIFY` wakes the run's owner when 
 another pod.
 See [docs/runtime-and-distribution.md](docs/runtime-and-distribution.md) for ownership, leases,
 wake-ups, takeover and how pods communicate.
+
+Runs that wait for a long time (e.g. hours for a human) are unloaded, so that they hold no
+thread, memory or lease meanwhile. By default this happens once a run got no wake-up for three
+lease durations (90 s with the default lease):
+
+```java
+JabetRuntime runtime = JabetRuntime.builder(services)
+    .persistence(new PostgresRunStore(dataSource), codec)
+    .unloadAfter(Duration.ofSeconds(30))   // sooner; or .keepRunsLoaded() to turn it off
+    .build();
+```
+
+An unloaded run is parked in the store and loaded again, on any pod, when one of its tasks
+finishes, an event is signalled to it or its deadline (`timeout`, `delay`, ...) is due. Runs whose
+leaves poll (`actionWithResult` returning `RUNNING`) stay loaded. Once a run is unloaded, its
+`JabetRun` handle stops working; use `signal` and `awaitResult(runId)`, which work for any run
+(cancelling an unloaded run isn't possible yet, #51).
 
 Task values are encoded with their class name, and so are properties declared as `Object` or as a
 type variable (e.g. `T value` of a generic result record), so `List<MyRecord>` or `Result<T>` task
