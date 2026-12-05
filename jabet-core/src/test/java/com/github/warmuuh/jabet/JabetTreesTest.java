@@ -36,6 +36,22 @@ class JabetTreesTest {
   }
 
   @Test
+  void rendersLocalWithItsName() {
+    // given
+    JabetNode<Object, ?> tree = Jabet.tree(root -> root
+        .withLocal("round", () -> 0, (round, b) -> b.action(bb -> round.set(1))));
+
+    // when
+    String rendered = JabetTrees.render(tree);
+
+    // then
+    assertThat(rendered).isEqualTo("""
+        WithLocal "round"
+        └── Action
+        """);
+  }
+
+  @Test
   void fingerprintStaysTheSameForTheSameStructure() {
     // given: same shape, different lambdas
     JabetNode<Object, ?> tree = Jabet.tree(root -> root
@@ -61,7 +77,11 @@ class JabetTreesTest {
         Jabet.tree(root -> root.sequence(seq -> seq.action("loaded", bb -> {}).action(bb -> {}))),
         Jabet.tree(root -> root.sequence(seq -> seq.action("load", bb -> {}).kind("llm").action(bb -> {}))),
         Jabet.tree(root -> root.sequence(seq -> seq.action("load", bb -> {})
-            .sequence(inner -> inner.action(bb -> {})))));
+            .sequence(inner -> inner.action(bb -> {})))),
+        Jabet.tree(root -> root.withLocal("round", () -> 0, (round, b) -> b
+            .sequence(seq -> seq.action("load", bb -> {}).action(bb -> {})))),
+        Jabet.tree(root -> root.withLocal("cycle", () -> 0, (round, b) -> b
+            .sequence(seq -> seq.action("load", bb -> {}).action(bb -> {})))));
 
     // when / then
     assertThat(changed).extracting(JabetTrees::fingerprint)

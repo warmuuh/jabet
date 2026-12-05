@@ -213,6 +213,27 @@ class JabetDecoratorTest {
   }
 
   @Test
+  void repeatWhilePassesIterationCountToCondition() {
+    // given
+    List<Integer> seen = new ArrayList<>();
+    AtomicBoolean done = new AtomicBoolean(false);
+    JabetNode<Object, ?> tree = Jabet.tree(root -> root
+        .repeatWhile((bb, i) -> seen.add(i) && i < 3, 10, c -> c.actionWithResult(bb ->
+            seen.size() == 2 && !done.get() ? TickResult.RUNNING : TickResult.SUCCESS)));
+    TreeState treeState = new TreeState();
+
+    // when
+    TickResult first = tree.onTick(null, treeState);
+    done.set(true);
+    TickResult second = tree.onTick(null, treeState);
+
+    // then: the running iteration 1 is resumed without checking the condition again
+    assertThat(List.of(first, second)).containsExactly(TickResult.RUNNING, TickResult.SUCCESS);
+    assertThat(seen).containsExactly(0, 1, 2, 3);
+    assertThat(treeState.isEmpty()).isTrue();
+  }
+
+  @Test
   void repeatWhileSucceedsWithoutRunningChildIfConditionIsFalse() {
     // given
     JabetNode<Object, ?> tree = Jabet.tree(root -> root

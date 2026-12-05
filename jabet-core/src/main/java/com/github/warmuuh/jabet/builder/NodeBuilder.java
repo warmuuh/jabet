@@ -33,6 +33,8 @@ import com.github.warmuuh.jabet.core.JabetRetry;
 import com.github.warmuuh.jabet.core.JabetSelector;
 import com.github.warmuuh.jabet.core.JabetSequence;
 import com.github.warmuuh.jabet.core.JabetTimeout;
+import com.github.warmuuh.jabet.core.JabetWithLocal;
+import com.github.warmuuh.jabet.core.Local;
 import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.NodeMetadata;
 import com.github.warmuuh.jabet.core.ParallelPolicy;
@@ -49,6 +51,7 @@ import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * Shared node factory methods of the fluent builder. Each method creates one node at the next
@@ -408,8 +411,37 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
    */
   public SELF repeatWhile(Predicate<BB> condition, int maxIterations,
       Consumer<SingleNodeBuilder<BB>> child) {
+    return repeatWhile((blackboard, iteration) -> condition.test(blackboard), maxIterations, child);
+  }
+
+  /**
+   * Like {@link #repeatWhile(Predicate, int, Consumer)}, but the condition also gets the number of
+   * iterations that already ran (0 before the first), e.g.
+   * {@code repeatWhile((bb, i) -> i < bb.getMaxRounds(), 10, ...)}.
+   */
+  public SELF repeatWhile(BiPredicate<BB, Integer> condition, int maxIterations,
+      Consumer<SingleNodeBuilder<BB>> child) {
     return decorator("repeatWhile", child,
         (id, node) -> new JabetRepeatWhile<>(id, condition, maxIterations, node));
+  }
+
+  /**
+   * Gives {@code body} a local value instead of a blackboard field, e.g. a loop counter:
+   * {@code withLocal("round", () -> 0, (round, b) -> b.repeatWhile(bb -> round.get() < 3, 10, r -> r
+   * .action(bb -> round.update(i -> i + 1))))}. The value is kept in the node's memory (persisted
+   * with the run, so it must be codec-friendly) and dropped when the body finishes or is
+   * cancelled. Only nodes inside {@code body} can use the handle, and only on the ticking thread,
+   * not in work that runs as a task. {@code name} is also the node's label.
+   *
+   * @param initial creates the value when the body starts; may return null
+   */
+  public <T> SELF withLocal(String name, Supplier<? extends T> initial,
+      BiConsumer<Local<T>, SingleNodeBuilder<BB>> body) {
+    NodeId id = nextId();
+    Local<T> local = new Local<>(name);
+    JabetNode<BB, ?> child = SingleNodeBuilder.buildChild(id, "withLocal", services,
+        builder -> body.accept(local, builder));
+    return labeled(name, add(new JabetWithLocal<>(id, local, initial, child)));
   }
 
   /**
@@ -585,6 +617,11 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
   }
 
   public SELF repeatWhile(String label, Predicate<BB> condition, int maxIterations,
+      Consumer<SingleNodeBuilder<BB>> child) {
+    return labeled(label, repeatWhile(condition, maxIterations, child));
+  }
+
+  public SELF repeatWhile(String label, BiPredicate<BB, Integer> condition, int maxIterations,
       Consumer<SingleNodeBuilder<BB>> child) {
     return labeled(label, repeatWhile(condition, maxIterations, child));
   }
