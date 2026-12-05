@@ -20,6 +20,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -111,6 +112,24 @@ class JabetRuntimeTest {
     // then
     assertThat(finished.status()).isEqualTo(RunStatus.SUCCEEDED);
     assertThat(finished.blackboard().log).containsExactly("hypothesis for incident");
+  }
+
+  @Test
+  void failsToAwaitResultAfterClose() throws Exception {
+    // given
+    JabetNode<Investigation, ?> tree = Jabet.tree(services, root -> root
+        .action(bb -> bb.log.add("done")));
+    JabetRun<Investigation> run = start(tree);
+    run.awaitResult().get(5, TimeUnit.SECONDS);
+    runtime.close();
+
+    // when
+    CompletableFuture<FinishedRun<Investigation>> result = runtime.awaitResult(run.id());
+
+    // then
+    assertThatThrownBy(() -> result.get(5, TimeUnit.SECONDS))
+        .isInstanceOf(ExecutionException.class)
+        .cause().isInstanceOf(JabetException.class).hasMessage("runtime closed");
   }
 
   @Test

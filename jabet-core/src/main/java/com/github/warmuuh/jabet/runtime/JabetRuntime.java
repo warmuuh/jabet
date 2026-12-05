@@ -391,11 +391,14 @@ public final class JabetRuntime implements AutoCloseable {
    * {@link Builder#retention retention} ago (all, if no retention is set, until the runtime closes).
    *
    * @return completes with the outcome; fails if the run is unknown, its tree isn't registered here,
-   *     or the runtime closes first
+   *     or the runtime is or gets closed
    * @see JabetRun#awaitResult()
    */
   @SuppressWarnings("unchecked")
   public <BB> CompletableFuture<FinishedRun<BB>> awaitResult(RunId runId) {
+    if (closed) {
+      return CompletableFuture.failedFuture(new JabetException("runtime closed"));
+    }
     if (persistence == null) {
       Run<BB> run = (Run<BB>) runs.get(runId);
       if (run != null) {
@@ -415,6 +418,9 @@ public final class JabetRuntime implements AutoCloseable {
       return set;
     });
     completeIfFinished(runId); // it may have finished already
+    if (closed) { // close() ran meanwhile and may have swept the waiters before this one was added
+      failWaiters(runId, new JabetException("runtime closed"));
+    }
     if (!future.isDone()) {
       Thread.ofVirtual().name("jabet-await-" + runId).start(() -> pollResult(runId, future));
     }
@@ -431,6 +437,21 @@ public final class JabetRuntime implements AutoCloseable {
       } catch (RuntimeException e) {
         // store temporarily unavailable: try again
       }
+    }
+    if (!future.isDone()) { // closed: no exit path may leave the future pending
+      resultWaiters.computeIfPresent(runId, (id, waiters) -> {
+        waiters.remove(future);
+        return waiters.isEmpty() ? null : waiters;
+      });
+      future.completeExceptionally(new JabetException("runtime closed"));
+    }
+  }
+
+  /** Removes the waiters of the run and fails them. */
+  private void failWaiters(RunId runId, Throwable error) {
+    Set<CompletableFuture<FinishedRun<?>>> waiters = resultWaiters.remove(runId);
+    if (waiters != null) {
+      waiters.forEach(waiter -> waiter.completeExceptionally(error));
     }
   }
 
@@ -459,10 +480,7 @@ public final class JabetRuntime implements AutoCloseable {
               ? failureOf(status, persistence.codec().decodeState(stored.get().state()))
               : Optional.empty());
     } catch (RuntimeException e) {
-      Set<CompletableFuture<FinishedRun<?>>> waiters = resultWaiters.remove(runId);
-      if (waiters != null) {
-        waiters.forEach(waiter -> waiter.completeExceptionally(e));
-      }
+      failWaiters(runId, e);
       return;
     }
     Set<CompletableFuture<FinishedRun<?>>> waiters = resultWaiters.remove(runId);
@@ -599,12 +617,7 @@ public final class JabetRuntime implements AutoCloseable {
     } catch (Exception e) {
       // best effort; leases expire anyway
     }
-    resultWaiters.keySet().forEach(runId -> {
-      Set<CompletableFuture<FinishedRun<?>>> waiters = resultWaiters.remove(runId);
-      if (waiters != null) {
-        waiters.forEach(waiter -> waiter.completeExceptionally(new JabetException("runtime closed")));
-      }
-    });
+    resultWaiters.keySet().forEach(runId -> failWaiters(runId, new JabetException("runtime closed")));
     finishedRuns.clear();
     services.taskExecutor().detach(workResolver);
     services.taskExecutor().removeCompletionListener(completionListener);
