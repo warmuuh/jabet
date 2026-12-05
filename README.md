@@ -447,19 +447,22 @@ JabetRuntime runtime = new JabetRuntime(services)                   // same serv
 
 JabetRun<Incident> run = runtime.start("incident-investigation", incident);
 
-// from a Slack webhook: applied on the run's thread, then the tree is ticked
-runtime.<Incident>find(runId).ifPresent(r -> r.update(bb -> bb.addChatMessage(message)));
-
-TickResult result = run.result().get();   // SUCCESS or FAILURE; cancelled by run.cancel()
-FinishedRun<Incident> outcome = run.awaitResult().get();   // also if the run moved to another pod
-
-// from any pod (with persistence), e.g. an API that started the run elsewhere
-FinishedRun<Incident> finished = runtime.<Incident>awaitResult(runId).get();
+FinishedRun<Incident> finished = run.awaitResult().get();   // also if the run moved to another pod
 // finished.status(): SUCCEEDED, FAILED or CANCELLED; finished.blackboard(): the final blackboard
 // finished.failure(): for FAILED runs, the error that made a node fail (see "Errors")
+
+// a handle for any run id, e.g. rebuilt from a REST request on another pod
+JabetRun<Incident> same = runtime.run(runId);
+same.signal(new ChatMessage("carol", "false alarm"));   // = runtime.signal(runId, event), see "Events"
+same.cancel();                                          // = runtime.cancel(runId); false if unknown or finished
 ```
 
-Only the run's thread touches the blackboard: change it from outside through `run.update(...)`.
+A `JabetRun` is only a reference (runtime + run id): every method goes through the runtime, so a
+handle works on any pod, whether the run is loaded there, parked or owned by another pod. Only the
+run's thread touches the blackboard: change it from outside by signalling an event the tree
+consumes. `cancel` cancels whatever runs in the tree and ends the run as `CANCELLED`; with
+persistence it is stored with the run like an event, so it also reaches unloaded runs and runs on
+other pods. `runtime.isLoaded(runId)` tells whether the run is loaded in this runtime right now.
 
 ### Events
 
@@ -477,7 +480,6 @@ runtime.signal(runId, new Approval("deploy-fix", true));   // from any pod
 Events wait in the run's inbox (part of `TreeState`) until an `awaitEvent` takes them, so an event
 that arrives early is not lost. With persistence, `signal` stores the event in the `RunStore` and the
 owning pod picks it up; it is removed in the same transaction that saves the state containing it.
-Use `signal` for anything that must work across pods; `run.update(...)` only reaches local runs.
 Events nobody consumes stay until the run ends, or until they are older than the runtime's
 `eventExpiry(Duration)`.
 See [docs/event-handling.md](docs/event-handling.md) for how events travel to the run and why
@@ -679,9 +681,8 @@ JabetRuntime runtime = JabetRuntime.builder(services)
 
 An unloaded run is parked in the store and loaded again, on any pod, when one of its tasks
 finishes, an event is signalled to it or its deadline (`timeout`, `delay`, ...) is due. Runs whose
-leaves poll (`actionWithResult` returning `RUNNING`) stay loaded. Once a run is unloaded, its
-`JabetRun` handle stops working; use `signal` and `awaitResult(runId)`, which work for any run
-(cancelling an unloaded run isn't possible yet, #51).
+leaves poll (`actionWithResult` returning `RUNNING`) stay loaded. `JabetRun` handles keep working
+for unloaded runs: `signal`, `cancel` and `awaitResult` go through the store.
 
 Task values are encoded with their class name, and so are properties declared as `Object` or as a
 type variable (e.g. `T value` of a generic result record), so `List<MyRecord>` or `Result<T>` task
@@ -869,7 +870,6 @@ from its own knowledge; pass e.g. a web search with Spring AI `@Tool` methods as
 - Runs in progress can't move to a new tree version: the old version stays registered until they
   are done (no migration of a run's state between versions).
 - Open work and known gaps are tracked in [GitHub issues](https://github.com/warmuuh/jabet/issues).
-- `run.update(...)` only reaches runs owned by the same pod; use `runtime.signal(...)` across pods.
 
 ## Modules
 

@@ -225,7 +225,7 @@ class IncidentInvestigationTest {
     JabetRun<Investigation> run = runtime.start("incident-investigation", new Investigation("INC-7"));
     // wait until the question was sent, then:
     humans.approve(runtime, humans.requests().getLast(), "alice");
-    assertThat(run.result().get(5, SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(run.awaitResult().get(5, SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
   }
 }
 ```

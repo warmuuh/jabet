@@ -2,7 +2,6 @@ package com.github.warmuuh.jabet.spring;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.github.warmuuh.jabet.core.TickResult;
 import com.github.warmuuh.jabet.postgres.PostgresRunStore;
 import com.github.warmuuh.jabet.postgres.PostgresTaskExecutor;
 import com.github.warmuuh.jabet.runtime.InMemoryTaskExecutor;
@@ -64,7 +63,7 @@ class JabetPostgresAutoConfigurationTest {
           JabetRun<Greeting> run = runtime.start(treeName, greeting);
 
           // then
-          assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+          assertThat(run.awaitResult().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
           assertThat(greeting.getText()).isEqualTo("hello world");
           assertThat(context.getBean(RunStore.class)).isInstanceOf(PostgresRunStore.class);
           assertThat(context.getBean(TaskExecutor.class)).isInstanceOf(PostgresTaskExecutor.class);

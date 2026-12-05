@@ -7,10 +7,10 @@ import com.github.warmuuh.jabet.JabetServices;
 import com.github.warmuuh.jabet.agentic.HumanRequest.Kind;
 import com.github.warmuuh.jabet.core.JabetNode;
 import com.github.warmuuh.jabet.core.NodeMetadata;
-import com.github.warmuuh.jabet.core.TickResult;
 import com.github.warmuuh.jabet.runtime.InMemoryTaskExecutor;
 import com.github.warmuuh.jabet.runtime.JabetRun;
 import com.github.warmuuh.jabet.runtime.JabetRuntime;
+import com.github.warmuuh.jabet.spi.RunStatus;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -87,7 +87,7 @@ class HumanTest {
     assertThat(request).isEqualTo(new HumanRequest(run.id(), request.requestId(), "apply-fix",
         Kind.APPROVAL, "Apply fix: roll back deploy 42?", new InMemoryConversation("incident-42")));
     assertThat(request.requestId()).isNotBlank();
-    assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(run.awaitResult().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
     assertThat(incident.log).containsExactly("decided by alice");
   }
 
@@ -102,7 +102,7 @@ class HumanTest {
     channel.reject(runtime, awaitRequest(1), "bob", "too risky");
 
     // then
-    assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.FAILURE);
+    assertThat(run.awaitResult().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.FAILED);
     assertThat(incident.log).containsExactly("rejected: too risky");
   }
 
@@ -119,7 +119,7 @@ class HumanTest {
 
     // then
     assertThat(request.kind()).isEqualTo(Kind.INPUT);
-    assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(run.awaitResult().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
     assertThat(incident.log).containsExactly("service: checkout");
   }
 
@@ -135,7 +135,7 @@ class HumanTest {
     channel.approve(runtime, awaitRequest(2), "alice");
 
     // then
-    assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(run.awaitResult().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
     assertThat(channel.requests()).hasSize(2);
   }
 
@@ -149,12 +149,12 @@ class HumanTest {
     // when
     runtime.signal(run.id(), new HumanResponse("other-request", true, null, "mallory"));
     Thread.sleep(50);
-    boolean doneAfterWrongAnswer = run.result().isDone();
+    boolean doneAfterWrongAnswer = run.awaitResult().isDone();
     channel.reject(runtime, request, "alice", "no");
 
     // then
     assertThat(doneAfterWrongAnswer).isFalse();
-    assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.FAILURE);
+    assertThat(run.awaitResult().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.FAILED);
   }
 
   @Test
@@ -171,13 +171,13 @@ class HumanTest {
     // when: the answer to the first question arrives late, then the second one is rejected
     channel.approve(runtime, first, "bob");
     Thread.sleep(50);
-    boolean doneAfterLateAnswer = run.result().isDone();
+    boolean doneAfterLateAnswer = run.awaitResult().isDone();
     channel.reject(runtime, second, "alice", "no");
 
     // then
     assertThat(first.requestId()).isNotEqualTo(second.requestId());
     assertThat(doneAfterLateAnswer).isFalse();
-    assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.FAILURE);
+    assertThat(run.awaitResult().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.FAILED);
     assertThat(incident.log).containsExactly("decided by alice");
   }
 
@@ -188,10 +188,10 @@ class HumanTest {
         .subtree(Human.notify(channel, "fix-applied", bb -> "Applied: " + bb.fix))));
 
     // when
-    TickResult result = run.result().get(5, TimeUnit.SECONDS);
+    RunStatus status = run.awaitResult().get(5, TimeUnit.SECONDS).status();
 
     // then
-    assertThat(result).isEqualTo(TickResult.SUCCESS);
+    assertThat(status).isEqualTo(RunStatus.SUCCEEDED);
     assertThat(channel.notifications()).containsExactly(new HumanNotification(run.id(), "fix-applied",
         "Applied: roll back deploy 42", new InMemoryConversation("incident-42")));
   }
@@ -208,10 +208,10 @@ class HumanTest {
             .subtree(Human.notify(routed, "fix-applied", bb -> "Applied: " + bb.fix)))));
 
     // when
-    TickResult result = run.result().get(5, TimeUnit.SECONDS);
+    RunStatus status = run.awaitResult().get(5, TimeUnit.SECONDS).status();
 
     // then
-    assertThat(result).isEqualTo(TickResult.SUCCESS);
+    assertThat(status).isEqualTo(RunStatus.SUCCEEDED);
     assertThat(threads.postedTo).containsExactly(new ChatThread("#incidents", null),
         new ChatThread("#incidents", "ts-1"));
     assertThat(incident.conversation).isEqualTo(new ChatThread("#incidents", "ts-1"));
@@ -225,10 +225,10 @@ class HumanTest {
         .subtree(Human.approval(channel, "apply-fix", bb -> "Apply?", (bb, response) -> { }))));
 
     // when
-    TickResult result = run.result().get(5, TimeUnit.SECONDS);
+    RunStatus status = run.awaitResult().get(5, TimeUnit.SECONDS).status();
 
     // then
-    assertThat(result).isEqualTo(TickResult.FAILURE);
+    assertThat(status).isEqualTo(RunStatus.FAILED);
     assertThat(run.awaitResult().get(5, TimeUnit.SECONDS).failure())
         .hasValueSatisfying(failure -> assertThat(failure.message()).contains("no human conversation"));
     assertThat(channel.requests()).isEmpty();
@@ -262,10 +262,10 @@ class HumanTest {
             .subtree(Human.approval(channel, "apply-fix", bb -> "Apply?", (bb, response) -> { })))));
 
     // when
-    TickResult result = run.result().get(5, TimeUnit.SECONDS);
+    RunStatus status = run.awaitResult().get(5, TimeUnit.SECONDS).status();
 
     // then
-    assertThat(result).isEqualTo(TickResult.FAILURE);
+    assertThat(status).isEqualTo(RunStatus.FAILED);
   }
 
   private JabetRun<Incident> start(JabetNode<Incident, ?> tree) {

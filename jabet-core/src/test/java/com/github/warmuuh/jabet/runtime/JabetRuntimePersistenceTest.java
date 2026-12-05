@@ -11,10 +11,8 @@ import com.github.warmuuh.jabet.core.JabetNode;
 import com.github.warmuuh.jabet.core.JabetSequence.SequenceMemory;
 import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.RunId;
-import com.github.warmuuh.jabet.core.TickResult;
 import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.core.TreeState;
-import com.github.warmuuh.jabet.exception.RunConflictException;
 import com.github.warmuuh.jabet.spi.JabetCodec;
 import com.github.warmuuh.jabet.spi.RunStatus;
 import com.github.warmuuh.jabet.spi.StoredRun;
@@ -31,7 +29,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterEach;
@@ -84,10 +81,10 @@ class JabetRuntimePersistenceTest {
     // when
     StoredRun whileRunning = store.load(run.id()).orElseThrow();
     executor.completeAll();
-    TickResult result = run.result().get(5, TimeUnit.SECONDS);
+    RunStatus status = run.awaitResult().get(5, TimeUnit.SECONDS).status();
 
     // then
-    assertThat(result).isEqualTo(TickResult.SUCCESS);
+    assertThat(status).isEqualTo(RunStatus.SUCCEEDED);
     assertThat(whileRunning.status()).isEqualTo(RunStatus.ACTIVE);
     assertThat(blackboard(whileRunning).getLog()).containsExactly("loaded INC-1");
     StoredRun finished = store.load(run.id()).orElseThrow();
@@ -106,15 +103,14 @@ class JabetRuntimePersistenceTest {
     // when: pod A shuts down, pod B takes over and the task finishes
     podA.close();
     int recovered = podB.recoverRuns();
-    JabetRun<Investigation> runOnB = podB.<Investigation>find(runOnA.id()).orElseThrow();
+    JabetRun<Investigation> runOnB = podB.<Investigation>run(runOnA.id());
     executor.completeAll();
 
     // then
-    assertThatThrownBy(() -> runOnA.result().get(5, TimeUnit.SECONDS))
-        .isInstanceOf(ExecutionException.class)
-        .hasMessageContaining("handed over");
+    assertThat(podA.isLoaded(runOnA.id())).isFalse();
+    assertThat(podB.isLoaded(runOnA.id())).isTrue();
     assertThat(recovered).isEqualTo(1);
-    assertThat(runOnB.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(runOnB.awaitResult().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
     StoredRun finished = store.load(runOnA.id()).orElseThrow();
     assertThat(blackboard(finished).getLog())
         .containsExactly("loaded INC-1", "hypothesis for INC-1"); // load step not repeated
@@ -131,13 +127,13 @@ class JabetRuntimePersistenceTest {
 
     // when
     int recovered = pod.recoverRuns();
-    JabetRun<Investigation> run = pod.<Investigation>find(runId).orElseThrow();
+    JabetRun<Investigation> run = pod.<Investigation>run(runId);
     await(() -> executor.pendingTasks().size() == 1);
     executor.completeAll();
 
     // then
     assertThat(recovered).isEqualTo(1);
-    assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(run.awaitResult().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
     assertThat(blackboard(store.load(runId).orElseThrow()).getLog())
         .containsExactly("loaded INC-2", "hypothesis for INC-2");
   }
@@ -160,12 +156,12 @@ class JabetRuntimePersistenceTest {
 
     // when
     pod.recoverRuns();
-    JabetRun<Investigation> run = pod.<Investigation>find(runId).orElseThrow();
+    JabetRun<Investigation> run = pod.<Investigation>run(runId);
     executor.complete(saved);
 
     // then
     assertThat(executor.cancelledTasks()).containsExactly(orphan);
-    assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(run.awaitResult().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
     assertThat(blackboard(store.load(runId).orElseThrow()).getLog()).containsExactly("saved");
   }
 
@@ -180,7 +176,7 @@ class JabetRuntimePersistenceTest {
         .build()
         .register(TREE, Jabet.tree(services, root -> root
             .sequence(seq -> seq
-                .actionWithResult(bb -> bb.isAbortRequested() ? TickResult.SUCCESS : TickResult.RUNNING)
+                .awaitEvent(String.class, (bb, go) -> { })
                 .asyncAction(Investigation::getIncidentId, id -> "hypothesis", (bb, h) -> { }))),
             Investigation.class);
     runtimes.add(podA);
@@ -190,11 +186,10 @@ class JabetRuntimePersistenceTest {
     store.tryAcquire(run.id(), "pod-b", Duration.ofSeconds(30));
 
     // when: pod A's next tick submits a task, then its save fails
-    run.update(bb -> bb.setAbortRequested(true));
+    run.signal("go");
 
     // then
-    assertThatThrownBy(() -> run.result().get(5, TimeUnit.SECONDS))
-        .hasCauseInstanceOf(RunConflictException.class);
+    await(() -> !podA.isLoaded(run.id()));
     assertThat(executor.cancelledTasks()).hasSize(1);
     assertThat(executor.pendingTasks()).isEmpty();
   }
@@ -208,17 +203,17 @@ class JabetRuntimePersistenceTest {
     await(() -> store.load(run.id()).orElseThrow().version() > 0); // saved with the task
     flaky.failNextSaves(2);
 
-    // when
-    run.update(bb -> bb.getLog().add("note"));
+    // when: a stray event changes the inbox, so the run saves
+    run.signal("note");
     await(() -> flaky.failedSaves() == 2);
     executor.completeAll();
 
     // then: the run goes on as if nothing happened
-    assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(run.awaitResult().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
     assertThat(executor.cancelledTasks()).isEmpty();
     StoredRun finished = store.load(run.id()).orElseThrow();
     assertThat(finished.status()).isEqualTo(RunStatus.SUCCEEDED);
-    assertThat(blackboard(finished).getLog()).containsExactly("loaded INC-1", "note", "hypothesis for INC-1");
+    assertThat(blackboard(finished).getLog()).containsExactly("loaded INC-1", "hypothesis for INC-1");
   }
 
   @Test
@@ -231,9 +226,8 @@ class JabetRuntimePersistenceTest {
     flaky.down(true);
 
     // when: pod A stops, the store comes back and pod B takes over
-    run.update(bb -> bb.getLog().add("note"));
-    assertThatThrownBy(() -> run.result().get(5, TimeUnit.SECONDS))
-        .hasCauseInstanceOf(RunConflictException.class);
+    run.signal("note");
+    await(() -> !podA.isLoaded(run.id()));
     flaky.down(false);
     JabetRuntime podB = pod("pod-b");
     await(() -> podB.recoverRuns() == 1); // pod A gave up shortly before its lease expired
@@ -243,7 +237,7 @@ class JabetRuntimePersistenceTest {
     assertThat(executor.cancelledTasks()).isEmpty();
     await(() -> store.load(run.id()).orElseThrow().status() == RunStatus.SUCCEEDED);
     assertThat(blackboard(store.load(run.id()).orElseThrow()).getLog())
-        .containsExactly("loaded INC-1", "hypothesis for INC-1"); // the unsaved note is lost
+        .containsExactly("loaded INC-1", "hypothesis for INC-1");
   }
 
   private JabetRuntime flakyPod(String name, FlakyRunStore flaky, Duration lease) {
@@ -271,7 +265,7 @@ class JabetRuntimePersistenceTest {
     podA.close();
 
     // then
-    await(() -> podB.find(run.id()).isPresent());
+    await(() -> podB.isLoaded(run.id()));
     executor.completeAll();
     await(() -> store.load(run.id()).orElseThrow().status() == RunStatus.SUCCEEDED);
   }
@@ -363,9 +357,8 @@ class JabetRuntimePersistenceTest {
     store.release(runOnA.id(), "pod-a");
     CompletableFuture<FinishedRun<Investigation>> result = runOnA.awaitResult();
     podB.recoverRuns();
-    runOnA.update(bb -> bb.getLog().add("late message")); // pod A notices on its next save
-    assertThatThrownBy(() -> runOnA.result().get(5, TimeUnit.SECONDS))
-        .hasCauseInstanceOf(RunConflictException.class);
+    runOnA.signal("late message"); // pod A notices on its next save
+    await(() -> !podA.isLoaded(runOnA.id()));
 
     // when: the task finishes, only pod B polls it
     executor.completeAll();
@@ -387,12 +380,10 @@ class JabetRuntimePersistenceTest {
     store.tryAcquire(run.id(), "pod-b", Duration.ofSeconds(30));
 
     // when: pod A's next save fails
-    run.update(bb -> bb.getLog().add("late message"));
+    run.signal("late message");
 
     // then: pod A stops without cancelling the task, which pod B will poll
-    assertThatThrownBy(() -> run.result().get(5, TimeUnit.SECONDS))
-        .isInstanceOf(ExecutionException.class)
-        .hasCauseInstanceOf(RunConflictException.class);
+    await(() -> !podA.isLoaded(run.id()));
     assertThat(executor.cancelledTasks()).isEmpty();
   }
 
@@ -410,7 +401,7 @@ class JabetRuntimePersistenceTest {
 
     // then
     assertThat(delivered).isTrue();
-    assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(run.awaitResult().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
     StoredRun finished = store.load(run.id()).orElseThrow();
     assertThat(blackboard(finished).getLog()).containsExactly("approved by alice");
     assertThat(store.pendingEvents(run.id())).isEmpty();
@@ -434,13 +425,70 @@ class JabetRuntimePersistenceTest {
     // when
     podA.close();
     podB.recoverRuns();
-    JabetRun<Investigation> moved = podB.<Investigation>find(run.id()).orElseThrow();
+    JabetRun<Investigation> moved = podB.<Investigation>run(run.id());
     podA.signal(run.id(), "second"); // a closed runtime can still signal through the store
 
     // then
-    assertThat(moved.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(moved.awaitResult().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
     assertThat(blackboard(store.load(run.id()).orElseThrow()).getLog())
         .containsExactly("first", "second");
+  }
+
+  @Test
+  void cancelsRunFromAnotherPod() throws Exception {
+    // given: a run on pod A waiting for its task
+    JabetRuntime podA = pod("pod-a");
+    JabetRuntime podB = pod("pod-b");
+    JabetRun<Investigation> run = podA.start(TREE, new Investigation("INC-1"));
+    await(() -> executor.pendingTasks().size() == 1);
+    TaskId task = executor.pendingTasks().getFirst();
+
+    // when: e.g. a REST request hits pod B
+    boolean cancelled = podB.<Investigation>run(run.id()).cancel();
+
+    // then
+    assertThat(cancelled).isTrue();
+    assertThat(run.awaitResult().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.CANCELLED);
+    assertThat(executor.cancelledTasks()).containsExactly(task);
+    assertThat(store.pendingEvents(run.id())).isEmpty();
+    assertThat(podA.isLoaded(run.id())).isFalse();
+    assertThat(run.cancel()).isFalse();
+  }
+
+  @Test
+  void cancelRequestNeverReachesTheInbox() throws Exception {
+    // given: a run that would take any event
+    JabetRuntime pod = pod("pod-a");
+    pod.register("any-event", Jabet.tree(services, root -> root
+        .awaitEvent(Object.class, (bb, event) -> bb.getLog().add("got " + event))), Investigation.class);
+    JabetRun<Investigation> run = pod.start("any-event", new Investigation("INC-1"));
+
+    // when
+    run.cancel();
+
+    // then
+    FinishedRun<Investigation> finished = run.awaitResult().get(5, TimeUnit.SECONDS);
+    assertThat(finished.status()).isEqualTo(RunStatus.CANCELLED);
+    assertThat(finished.blackboard().getLog()).isEmpty();
+  }
+
+  @Test
+  void cancelsRunWithoutOwnerWhenItIsTakenOver() throws Exception {
+    // given: a run of a pod that died without releasing its lease
+    RunId runId = RunId.random();
+    store.create(new StoredRun(runId, ref, codec.encodeState(new TreeState(runId, ref)),
+        codec.encodeBlackboard(new Investigation("INC-2")), 0, RunStatus.ACTIVE),
+        "dead-pod", Duration.ZERO);
+    JabetRuntime pod = pod("pod-b");
+
+    // when
+    boolean cancelled = pod.cancel(runId);
+    pod.recoverRuns();
+
+    // then
+    assertThat(cancelled).isTrue();
+    assertThat(pod.awaitResult(runId).get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.CANCELLED);
+    assertThat(executor.pendingTasks()).isEmpty(); // cancelled before its first tick
   }
 
   @Test
@@ -493,7 +541,7 @@ class JabetRuntimePersistenceTest {
 
     // when
     int recovered = podB.recoverRuns();
-    JabetRun<Investigation> resumed = podB.<Investigation>find(oldRun.id()).orElseThrow();
+    JabetRun<Investigation> resumed = podB.<Investigation>run(oldRun.id());
     JabetRun<Investigation> newRun = podB.start(TREE, new Investigation("INC-2"));
     await(() -> executor.pendingTasks().size() == 2);
     Map<TreeRef, Long> activeRuns = podB.countActiveRuns();
@@ -503,8 +551,8 @@ class JabetRuntimePersistenceTest {
     assertThat(recovered).isEqualTo(1);
     assertThat(podB.registeredTrees()).containsExactlyInAnyOrder(ref, v2);
     assertThat(activeRuns).containsExactlyInAnyOrderEntriesOf(Map.of(ref, 1L, v2, 1L));
-    assertThat(resumed.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
-    assertThat(newRun.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(resumed.awaitResult().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
+    assertThat(newRun.awaitResult().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
     assertThat(blackboard(store.load(oldRun.id()).orElseThrow()).getLog())
         .containsExactly("loaded INC-1", "hypothesis for INC-1");
     assertThat(blackboard(store.load(newRun.id()).orElseThrow()).getLog())
@@ -525,13 +573,13 @@ class JabetRuntimePersistenceTest {
     // when
     int recoveredByB = podB.recoverRuns();
     int recoveredByC = podC.recoverRuns();
-    JabetRun<Investigation> resumed = podC.<Investigation>find(run.id()).orElseThrow();
+    JabetRun<Investigation> resumed = podC.<Investigation>run(run.id());
     executor.completeAll();
 
     // then
     assertThat(recoveredByB).isZero();
     assertThat(recoveredByC).isEqualTo(1);
-    assertThat(resumed.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(resumed.awaitResult().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
     assertThat(blackboard(store.load(run.id()).orElseThrow()).getLog())
         .containsExactly("loaded INC-1", "hypothesis for INC-1");
   }
@@ -551,7 +599,7 @@ class JabetRuntimePersistenceTest {
         .register(TREE, Jabet.tree(clocked, root -> root.action(bb -> { })), Investigation.class);
     runtimes.add(pod);
     JabetRun<Investigation> run = pod.start(TREE, new Investigation("INC-1"));
-    run.result().get(5, TimeUnit.SECONDS);
+    run.awaitResult().get(5, TimeUnit.SECONDS);
 
     // when
     int withinRetention = pod.purgeFinished();
@@ -582,14 +630,14 @@ class JabetRuntimePersistenceTest {
     pod.signal(run.id(), "stray message");
     await(() -> inbox(run.id()).contains("stray message"));
 
-    // when
+    // when: a fresh event wakes the run up
     clock.advance(Duration.ofMinutes(10));
-    run.wakeUp();
+    pod.signal(run.id(), "fresh message");
 
-    // then
-    await(() -> inbox(run.id()).isEmpty());
+    // then: only the old one expired
+    await(() -> inbox(run.id()).equals(List.of("fresh message")));
     pod.signal(run.id(), 7);
-    assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(run.awaitResult().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
   }
 
   private List<Object> inbox(RunId runId) {

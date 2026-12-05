@@ -54,9 +54,9 @@ version 0 and a lease for this pod (`RunStore.create`), and starts a virtual thr
 
 ```
 loop:
-  cancel requested?     → tree.cancel, save CANCELLED, stop
+  fetchEvents()         → move pending store events into the inbox; a cancel request sets cancel requested
+  cancel requested?     → tree.cancel, save CANCELLED (deletes the request), stop
   handover requested?   → save ACTIVE, release lease, stop
-  fetchEvents()         → move pending store events into the inbox
   result = tree.onTick(blackboard, treeState)
   terminal?             → save SUCCEEDED/FAILED (ends the lease), stop
   persist(ACTIVE)       → save if changed or the lease needs renewal
@@ -65,9 +65,12 @@ loop:
 ```
 
 Only this thread touches the run's `TreeState` and blackboard (`TreeState` is not thread-safe).
-Everything from outside goes through the run's **mailbox**, a `LinkedBlockingQueue`:
-`update(change)` adds a blackboard change, while `wakeUp()`, `cancel()`, `handOver()` and
-notifications add empty entries that only wake the thread.
+Everything from outside goes through the run's **mailbox**, a `LinkedBlockingQueue`. Without
+persistence, `signal` adds an entry that puts the event into the inbox on the run's thread; a local
+`cancel`, `handOver()` and notifications add empty entries that only wake the thread. With
+persistence, `signal` and `cancel` go through the store (see [Event handling](event-handling.md)),
+whose notification wakes the owner. `JabetRun` handles hold no reference to this loop, only the run
+id, so they work wherever the run is loaded.
 
 ### Wake-ups
 
@@ -87,7 +90,7 @@ together therefore cause one tick, not ten. A run wakes up for these reasons:
 |---|---|
 | A task of the run finished (on any pod), unless it is fire-and-forget (`skipNotify`) | `TaskCompletionListener` → `run.wakeUp()` |
 | An event was signalled (from any pod) | `RunEventListener` → `run.eventsArrived()` |
-| Local `update` / `wakeUp` / `cancel` / `handOver` | mailbox entry |
+| Without persistence: `signal` / `cancel`; on close: `handOver` | mailbox entry |
 | A node's deadline (`Timeout`, `Retry` backoff, end of a `Cooldown` or `Delay`) | `requestWakeUpAt` shortens the wait |
 | Nothing happened | idle interval / lease renewal timeout |
 
@@ -138,9 +141,9 @@ blackboard only notices changes when the run wakes up.
 `RunStore.park(runId, owner, wakeAt, waitingTasks)` releases the lease **without** the
 `leaseReleased` notification (it isn't up for takeover) and records the next deadline (`wake_at`)
 and the tasks the run waits for. Parked runs are neither takeover candidates nor counted as unowned;
-`tryAcquire` unparks them. The `JabetRun` handle stops working (`result()` fails with "unloaded",
-`update` fails, `wakeUp` / `cancel` have no effect); `signal` and `awaitResult(runId)` work as
-before. Making handles stateless, with a `cancel` that works for unloaded runs, is #51.
+`tryAcquire` unparks them. `JabetRun` handles keep working: `signal` and `cancel` append to the
+store, whose notification makes the parking pod load the run again (or the sweep, see below), and
+`awaitResult` reads the store.
 
 Loading it again:
 
@@ -185,7 +188,8 @@ update jabet_run set state = ?, blackboard = ?, version = version + 1, lease_unt
 If a save fails with `RunConflictException`, another pod has taken the run over in the meantime. The
 local run stops **without cancelling the tasks of its last saved state**: they belong to the run, not
 the pod, and the new owner polls them. Tasks that the failed tick submitted are cancelled, as the new
-owner doesn't know them. The local `result()` future completes exceptionally.
+owner doesn't know them. `awaitResult` and the run's handles are unaffected: they follow the run to
+its new owner.
 
 ### Store outages
 
@@ -371,8 +375,8 @@ and a periodic poll covers lost notifications.
 | `jabet_run_released` | `release` | run id | pods with automatic recovery try to take the run over | the recovery poll |
 | `jabet_run_finished` | `save` with a terminal status | run id | pods waiting in `awaitResult` read the run's status and blackboard | `awaitResult` polls every `notificationRecheck` |
 
-Takeovers after a crash are found by polling (`recoverRuns`). A run's `result()` future is local to
-the pod that finishes the run; `runtime.awaitResult(runId)` works on any pod.
+Takeovers after a crash are found by polling (`recoverRuns`). `runtime.awaitResult(runId)` (and
+`JabetRun.awaitResult()`) works on any pod.
 
 A full round trip in which pod A owns the run and pod B runs its task:
 
@@ -438,6 +442,3 @@ dies, its runs are gone. Use this mode for tests, demos and single-process apps.
   after a takeover, pending tasks are `Unknown` and their nodes fail.
 - **Waiting runs aren't free unless unloaded.** A loaded run ticks every idle interval (polling its
   tasks) and renews its lease until it is unloaded (`unloadAfter`, 90 s by default).
-- **`run.result()` and `run.update()` are pod-local.** If the run moves, its handle on the old pod
-  completes exceptionally. Use the run row's status for results and `signal` for input across
-  pods.

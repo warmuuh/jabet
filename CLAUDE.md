@@ -186,8 +186,10 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   gauges: `RunStore.countUnownedRuns()` (active runs with free / expired lease) and
   `TaskExecutor.queueStats()` (`TaskQueueStats` per tree; default empty, Postgres implements it).
 - `runtime/` – `JabetRuntime` / `JabetRun` (`awaitResult(runId)` → `FinishedRun` from any pod; without persistence
-  from finished runs kept in memory for the `retention`; `run.awaitResult()` on the handle; named tree registry, event-driven tick loop with one
-  virtual thread per run, mailbox for `update`/`wakeUp`, optional persistence with leases and
+  from finished runs kept in memory for the `retention`; `JabetRun` is a stateless handle (runtime + `RunId`, #51:
+  `awaitResult`, `signal`, `cancel`), `runtime.run(runId)` makes one for any id, `isLoaded(runId)` tells whether the
+  run is loaded here; named tree registry, event-driven tick loop with one
+  virtual thread per run, an internal mailbox (local events, wake-ups), optional persistence with leases and
   recovery, optional unloading of waiting runs (`unloadAfter`, see Architecture decisions); idle
   wake-ups recheck pending events at most every `notificationRecheck`) and dependency-free SPI implementations: `InMemoryTaskExecutor`, `InMemoryRunStore`,
   `JavaSerializationCodec`.
@@ -351,7 +353,13 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   the `RunStore`, so it works from any pod) and wakes the owner, which moves it into the
   `TreeState` inbox; `awaitEvent` nodes consume matching events. Each event is processed exactly
   once: it is deleted from the store in the same transaction that saves the state containing it.
-  This replaces `run.update(lambda)` for anything that must work across pods. HITL is built on it.
+  There is no `run.update(lambda)`: a lambda can't travel through the store. HITL is built on it.
+- **Stateless run handles** (#51): `JabetRun` holds no link to the in-memory run, every method goes
+  through the runtime, so it works on any pod, for parked runs and with or without persistence.
+  `cancel` with persistence appends an internal cancel request to the run's events (the fixed
+  marker `JabetRuntime.CANCEL_REQUEST`, not codec-encoded, so allowed value types can't reject it):
+  it wakes / reloads the run like an event, `fetchEvents` keeps it out of the inbox and sets
+  `cancelRequested`, the `CANCELLED` save deletes it. No new `RunStore` method.
 - **`jabet-agentic` module:** primitives are factories returning fragments (`Fragment<BB>`)
   composed from core nodes, used via `.subtree(...)`: static for `Human`, instance methods for
   `Llm` (so the client and tools aren't passed to every call). Their
@@ -430,10 +438,12 @@ JUnit Jupiter 6 + AssertJ, in each module's `src/test/java`. Assert on results; 
   Spring AI 2 only attaches tools if `ChatModel.getOptions()` returns `ToolCallingChatOptions`,
   so the fake overrides it.
 - Never rely on the order in which `CompletableFuture` callbacks run: the runtime unregisters a run
-  (`detach()`) *before* completing its result, so `find` never returns a finished run.
+  (`detach()`) *before* completing its result, so `isLoaded` is never true for a finished run.
 - Multi-pod tests: two `JabetRuntime`s with `recoverAutomatically(false)` sharing one store and one
-  `ManualTaskExecutor` (see `JabetRuntimePersistenceTest`). Look runs up with `find` before their
-  tasks complete, as finished runs are no longer active.
+  `ManualTaskExecutor` (see `JabetRuntimePersistenceTest`). Check where a run is loaded with
+  `isLoaded`, and wait for a pod to stop a run with `await(() -> !pod.isLoaded(id))`. To make a run
+  tick (and save) without changing its tree, signal an event it doesn't consume;
+  `ManualTaskExecutor.notifyWithoutCompleting` wakes it without any change.
 - Work passed directly to `TaskExecutor.submit` (SPI tests) is a plain `Function`: test code that
   blocks there must handle `InterruptedException` itself.
 - Assert that `TreeState` is empty after a terminal result, so leaked memory gets caught

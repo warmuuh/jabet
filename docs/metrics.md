@@ -47,7 +47,7 @@ These describe what this runtime (pod) does. Sum them across pods for the cluste
 | Meter | Type | Tags | Meaning |
 |---|---|---|---|
 | `jabet.tick` | timer | `result` (`running`, `success`, `failure`, `error`) | Duration of one tick. Leaf lambdas run on the ticking thread, so slow user code shows up here. |
-| `jabet.wakeups` | counter | `reason` (`task`, `event`, `update`, `manual`, `deadline`, `idle`, `cancel`, `handover`) | Why a waiting run woke up. A high share of `idle` means runs poll by returning `RUNNING`, or wait without anything happening. |
+| `jabet.wakeups` | counter | `reason` (`task`, `event`, `deadline`, `idle`, `cancel`, `handover`; a cancel through the store counts as `event`) | Why a waiting run woke up. A high share of `idle` means runs poll by returning `RUNNING`, or wait without anything happening. |
 | `jabet.ticks.unchanged` | counter | `reason` | Ticks that changed neither state nor blackboard nor inbox (only with persistence, where the encoded state is compared). Together with `idle` wake-ups, this is the cost of waiting runs (#15). |
 
 ### Persistence and codec

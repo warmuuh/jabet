@@ -6,12 +6,12 @@ import com.github.warmuuh.jabet.JabetServices;
 import com.github.warmuuh.jabet.agentic.HumanNotification;
 import com.github.warmuuh.jabet.agentic.HumanRequest;
 import com.github.warmuuh.jabet.agentic.InMemoryHumanChannel;
-import com.github.warmuuh.jabet.core.TickResult;
 import com.github.warmuuh.jabet.examples.incident.demo.DemoTools;
 import com.github.warmuuh.jabet.examples.incident.demo.ScriptedIncidentLlm;
 import com.github.warmuuh.jabet.runtime.InMemoryTaskExecutor;
 import com.github.warmuuh.jabet.runtime.JabetRun;
 import com.github.warmuuh.jabet.runtime.JabetRuntime;
+import com.github.warmuuh.jabet.spi.RunStatus;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -49,7 +49,7 @@ class IncidentInvestigationAgentTest {
     humans.approve(runtime, confirmation, "alice");
 
     // then
-    assertThat(run.result().get(10, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(run.awaitResult().get(10, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
     assertThat(confirmation.question()).isEqualTo("Root cause of Checkout error rate above 5%: "
         + "deploy abc123 introduced a NullPointerException in checkout. Confirm?");
     assertThat(investigation.getDisproven())
@@ -78,7 +78,7 @@ class IncidentInvestigationAgentTest {
     runtime.signal(run.id(), new ChatMessage("carol", "False alarm, this is the chaos test"));
 
     // then
-    assertThat(run.result().get(10, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(run.awaitResult().get(10, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
     assertThat(investigation.isAborted()).isTrue();
     assertThat(demo.slowQueryInterrupted().await(10, TimeUnit.SECONDS)).isTrue();
     assertThat(postedMessages()).containsExactly(
@@ -96,7 +96,7 @@ class IncidentInvestigationAgentTest {
     humans.reject(runtime, awaitConfirmationRequest(), "alice", "deploy was rolled back already");
 
     // then
-    assertThat(run.result().get(10, TimeUnit.SECONDS)).isEqualTo(TickResult.FAILURE);
+    assertThat(run.awaitResult().get(10, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.FAILED);
     assertThat(postedMessages()).isEmpty();
   }
 

@@ -14,7 +14,6 @@ import com.github.warmuuh.jabet.runtime.JabetRun;
 import com.github.warmuuh.jabet.runtime.JabetRuntime;
 import com.github.warmuuh.jabet.spi.JabetCodec;
 import java.time.Duration;
-import java.util.Optional;
 import java.util.function.Consumer;
 import javax.sql.DataSource;
 
@@ -79,14 +78,13 @@ public final class IncidentPod implements AutoCloseable {
   /** Waits until this pod owns the run, e.g. after taking it over from another pod. */
   public JabetRun<Investigation> awaitRun(RunId runId, Duration timeout) throws InterruptedException {
     long deadline = System.nanoTime() + timeout.toNanos();
-    Optional<JabetRun<Investigation>> run;
-    while ((run = runtime.find(runId)).isEmpty()) {
+    while (!runtime.isLoaded(runId)) {
       if (System.nanoTime() > deadline) {
         throw new IllegalStateException(name + " did not take over run " + runId + " within " + timeout);
       }
       Thread.sleep(50);
     }
-    return run.get();
+    return runtime.run(runId);
   }
 
   /** Graceful shutdown: saves the pod's runs and releases their leases, so other pods continue them. */

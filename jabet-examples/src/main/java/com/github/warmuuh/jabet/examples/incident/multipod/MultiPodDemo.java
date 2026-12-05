@@ -2,11 +2,11 @@ package com.github.warmuuh.jabet.examples.incident.multipod;
 
 import com.github.warmuuh.jabet.agentic.HumanRequest;
 import com.github.warmuuh.jabet.agentic.InMemoryHumanChannel;
-import com.github.warmuuh.jabet.core.TickResult;
 import com.github.warmuuh.jabet.examples.incident.IncidentInvestigationAgent;
 import com.github.warmuuh.jabet.examples.incident.Investigation;
 import com.github.warmuuh.jabet.examples.incident.demo.DemoTools;
 import com.github.warmuuh.jabet.jackson.JacksonCodec;
+import com.github.warmuuh.jabet.runtime.FinishedRun;
 import com.github.warmuuh.jabet.runtime.JabetRun;
 import com.github.warmuuh.jabet.spi.JabetCodec;
 import java.time.Duration;
@@ -63,10 +63,9 @@ public final class MultiPodDemo {
       log.accept("Human: alice approves, the answer arrives on pod-b");
       humans.approve(podB.runtime(), confirmation, "alice");
 
-      TickResult result = runOnB.result().get(30, TimeUnit.SECONDS);
-      Investigation investigation = codec.decodeBlackboard(
-          podB.store().load(run.id()).orElseThrow().blackboard(), Investigation.class);
-      log.accept("Run finished on pod-b with " + result);
+      FinishedRun<Investigation> finished = runOnB.awaitResult().get(30, TimeUnit.SECONDS);
+      Investigation investigation = finished.blackboard();
+      log.accept("Run finished on pod-b with " + finished.status());
       log.accept("Disproven: " + investigation.getDisproven());
       log.accept("Root cause: " + investigation.getRootCause().statement()
           + ", confirmed by " + investigation.getConfirmedBy());

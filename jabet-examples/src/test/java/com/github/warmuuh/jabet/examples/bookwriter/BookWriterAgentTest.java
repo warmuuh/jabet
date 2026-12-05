@@ -6,11 +6,11 @@ import com.github.warmuuh.jabet.JabetServices;
 import com.github.warmuuh.jabet.agentic.HumanRequest;
 import com.github.warmuuh.jabet.agentic.InMemoryConversation;
 import com.github.warmuuh.jabet.agentic.InMemoryHumanChannel;
-import com.github.warmuuh.jabet.core.TickResult;
 import com.github.warmuuh.jabet.examples.bookwriter.demo.ScriptedBookLlm;
 import com.github.warmuuh.jabet.runtime.InMemoryTaskExecutor;
 import com.github.warmuuh.jabet.runtime.JabetRun;
 import com.github.warmuuh.jabet.runtime.JabetRuntime;
+import com.github.warmuuh.jabet.spi.RunStatus;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -47,7 +47,7 @@ class BookWriterAgentTest {
     JabetRun<BookProject> run = start(llm, project, this::record);
 
     // then
-    assertThat(run.result().get(10, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(run.awaitResult().get(10, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
     assertThat(llm.prompts().stream().skip(2)) // after topic research and outline
         .extracting(p -> p.type().getSimpleName() + " " + chapterOf(p.user()))
         .containsExactly(
@@ -81,7 +81,7 @@ class BookWriterAgentTest {
     humans.answer(runtime, question, "a book on behavior trees, 300 words per chapter", "alice");
 
     // then
-    assertThat(run.result().get(10, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(run.awaitResult().get(10, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
     assertThat(question.name()).isEqualTo(BookWriterAgent.BOOK_REQUEST);
     assertThat(llm.prompts().getFirst().user())
         .contains("a book on behavior trees, 300 words per chapter");
@@ -99,7 +99,7 @@ class BookWriterAgentTest {
     JabetRun<BookProject> run = start(llm, project, this::record);
 
     // then
-    assertThat(run.result().get(10, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(run.awaitResult().get(10, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
     assertThat(llm.prompts()).filteredOn(p -> p.user().contains("Create a book outline")).hasSize(2);
     assertThat(published).singleElement()
         .satisfies(book -> assertThat(book.chapters()).hasSize(ScriptedBookLlm.CHAPTERS));
@@ -115,7 +115,7 @@ class BookWriterAgentTest {
     JabetRun<BookProject> run = start(llm, project, new FileBookPublisher(directory));
 
     // then
-    assertThat(run.result().get(10, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(run.awaitResult().get(10, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
     Path file = directory.resolve("books").resolve("trees_that_think.md");
     assertThat(project.getPublishedTo()).isEqualTo(file.toString());
     assertThat(Files.readString(file))

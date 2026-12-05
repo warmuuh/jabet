@@ -1,12 +1,10 @@
 package com.github.warmuuh.jabet.examples.incident.multipod;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.github.warmuuh.jabet.agentic.HumanNotification;
 import com.github.warmuuh.jabet.agentic.HumanRequest;
 import com.github.warmuuh.jabet.agentic.InMemoryHumanChannel;
-import com.github.warmuuh.jabet.core.TickResult;
 import com.github.warmuuh.jabet.examples.incident.IncidentInvestigationAgent;
 import com.github.warmuuh.jabet.examples.incident.Investigation;
 import com.github.warmuuh.jabet.examples.incident.demo.DemoTools;
@@ -16,7 +14,6 @@ import com.github.warmuuh.jabet.spi.JabetCodec;
 import com.github.warmuuh.jabet.spi.RunStatus;
 import com.github.warmuuh.jabet.spi.StoredRun;
 import java.time.Duration;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -56,10 +53,8 @@ class MultiPodIncidentTest {
     humans.approve(podB.runtime(), confirmation, "alice");
 
     // then
-    assertThatThrownBy(() -> runOnA.result().get(5, TimeUnit.SECONDS))
-        .isInstanceOf(ExecutionException.class)
-        .hasMessageContaining("handed over");
-    assertThat(runOnB.result().get(20, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(podB.runtime().isLoaded(runOnA.id())).isTrue();
+    assertThat(runOnB.awaitResult().get(20, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
     StoredRun stored = podB.store().load(runOnA.id()).orElseThrow();
     assertThat(stored.status()).isEqualTo(RunStatus.SUCCEEDED);
     Investigation investigation = codec.decodeBlackboard(stored.blackboard(), Investigation.class);
