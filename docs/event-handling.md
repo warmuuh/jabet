@@ -243,15 +243,20 @@ What wakes the run in this case is the event itself: `signal` â†’ notification â
 A guard that only reads the blackboard has nothing that wakes the run when the input changes, and
 would only notice the change at the next idle wake-up.
 
-## `signal` vs. `run.update` vs. `run.wakeUp`
+## Cancelling through the store
 
-| | `runtime.signal(runId, event)` | `run.update(bb -> ...)` | `run.wakeUp()` |
-|---|---|---|---|
-| Reaches | the owner, on any pod | only runs owned by this runtime | only runs owned by this runtime |
-| Durable | yes (stored with the run) | no (mailbox in memory) | no |
-| Survives handover / crash | yes | no, rejected if the run leaves this runtime | n/a |
-| Payload | encodable value, read by `awaitEvent` / `pollEvent` | arbitrary blackboard mutation | none |
-| Use for | anything from outside: HITL, chat, webhooks | local tests, single-JVM apps | forcing a re-tick |
+`runtime.cancel(runId)` (and `JabetRun.cancel()`) reuses the event path, so cancelling works like
+`signal` on any pod, for parked runs and for runs whose owner is gone. Without persistence it goes
+to the local run directly. With persistence it appends a cancel request to the run's events
+(`RunStore.appendEvent`, false once the run finished). It is a fixed marker string, not a value
+encoded by the codec, so codec settings like `JacksonCodec`'s allowed value types can't reject it.
+The notification wakes the owner (or reloads the run on the pod that parked it); the parked-run
+sweep and takeovers find it like any pending event. The owner recognises it in `fetchEvents`, keeps
+it out of the inbox, cancels the tree and saves the run as `CANCELLED`, which deletes the request
+in the same transaction.
+
+There is no `run.update(lambda)` or `run.wakeUp()`: a lambda can't travel through the store, so
+outside input is always an event, and runs wake up on their own when anything relevant happens.
 
 ## Sharp edges
 

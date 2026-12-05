@@ -7,11 +7,11 @@ import com.github.warmuuh.jabet.agentic.InMemoryConversation;
 import com.github.warmuuh.jabet.agentic.InMemoryHumanChannel;
 import com.github.warmuuh.jabet.agentic.LlmClient;
 import com.github.warmuuh.jabet.core.JabetNode;
-import com.github.warmuuh.jabet.core.TickResult;
 import com.github.warmuuh.jabet.examples.bookwriter.BookProject;
 import com.github.warmuuh.jabet.examples.bookwriter.BookWriterAgent;
 import com.github.warmuuh.jabet.examples.bookwriter.FileBookPublisher;
 import com.github.warmuuh.jabet.examples.incident.demo.ClaudeLlm;
+import com.github.warmuuh.jabet.runtime.FinishedRun;
 import com.github.warmuuh.jabet.runtime.InMemoryTaskExecutor;
 import com.github.warmuuh.jabet.runtime.JabetRun;
 import com.github.warmuuh.jabet.runtime.JabetRuntime;
@@ -72,8 +72,8 @@ public final class BookWriterDemo {
         log.accept("Human: " + description);
         humans.answer(runtime, question, description, "alice");
 
-        TickResult result = run.result().get(patience.toSeconds(), TimeUnit.SECONDS);
-        log.accept("Run finished with " + result);
+        FinishedRun<BookProject> finished = run.awaitResult().get(patience.toSeconds(), TimeUnit.SECONDS);
+        log.accept("Run finished with " + finished.status());
         log.accept("Book: " + (project.getOutline() == null ? "-" : project.getOutline().title())
             + ", saved to " + project.getPublishedTo());
         log.accept("LLM tokens: " + project.getLlmUsage().totalTokens());

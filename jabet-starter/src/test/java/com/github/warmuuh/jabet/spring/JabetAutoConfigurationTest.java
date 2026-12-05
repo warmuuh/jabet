@@ -3,11 +3,11 @@ package com.github.warmuuh.jabet.spring;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.github.warmuuh.jabet.JabetServices;
-import com.github.warmuuh.jabet.core.TickResult;
 import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.jackson.JacksonCodec;
 import com.github.warmuuh.jabet.metrics.JabetMetrics;
 import com.github.warmuuh.jabet.metrics.MeteredTaskExecutor;
+import com.github.warmuuh.jabet.runtime.FinishedRun;
 import com.github.warmuuh.jabet.runtime.InMemoryRunStore;
 import com.github.warmuuh.jabet.runtime.InMemoryTaskExecutor;
 import com.github.warmuuh.jabet.runtime.JabetRun;
@@ -24,7 +24,9 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -55,7 +57,7 @@ class JabetAutoConfigurationTest {
           JabetRun<Greeting> run = runtime.start("greeting", greeting);
 
           // then
-          assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+          assertThat(run.awaitResult().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
           assertThat(greeting.getText()).isEqualTo("hello world");
           assertThat(context).hasSingleBean(InMemoryTaskExecutor.class)
               .doesNotHaveBean(RunStore.class);
@@ -126,7 +128,7 @@ class JabetAutoConfigurationTest {
           executor.completeAll();
 
           // then
-          assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+          assertThat(run.awaitResult().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
           assertThat(greeting.getText()).isEqualTo("hello world");
           assertThat(context).doesNotHaveBean(InMemoryTaskExecutor.class);
           assertThat(context.getBean(JabetServices.class).clock()).isSameAs(clock);
@@ -170,7 +172,7 @@ class JabetAutoConfigurationTest {
 
           // then
           assertThat(runtime.registeredTrees()).extracting(TreeRef::version).containsExactlyInAnyOrder(1, 2);
-          assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+          assertThat(run.awaitResult().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
           assertThat(greeting.getText()).isEqualTo("hello world");
         });
   }
@@ -178,17 +180,17 @@ class JabetAutoConfigurationTest {
   @Test
   void cancelsRunsWhenContextCloses() throws Exception {
     // given
-    JabetRun<?>[] run = new JabetRun<?>[1];
+    List<CompletableFuture<? extends FinishedRun<?>>> result = new ArrayList<>();
     runner.withBean("endless", JabetTreeDefinition.class, () -> Greeting.endless("endless"))
         .run(context -> {
-          run[0] = context.getBean(JabetRuntime.class).start("endless", new Greeting("world"));
-          assertThat(run[0].result()).isNotDone();
+          result.add(context.getBean(JabetRuntime.class).start("endless", new Greeting("world")).awaitResult());
+          assertThat(result.getFirst()).isNotDone();
         });
 
     // when: the context is closed after run()
 
     // then
-    assertThat(run[0].result()).isCancelled();
+    assertThat(result.getFirst().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.CANCELLED);
   }
 
   @Test
@@ -232,7 +234,7 @@ class JabetAutoConfigurationTest {
           JabetRuntime runtime = context.getBean(JabetRuntime.class);
 
           // when
-          runtime.start("greeting", new Greeting("world")).result().get(5, TimeUnit.SECONDS);
+          runtime.start("greeting", new Greeting("world")).awaitResult().get(5, TimeUnit.SECONDS);
 
           // then
           SimpleMeterRegistry registry = context.getBean(SimpleMeterRegistry.class);

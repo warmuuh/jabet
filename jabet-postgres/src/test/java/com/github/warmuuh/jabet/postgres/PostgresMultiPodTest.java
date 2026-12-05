@@ -1,12 +1,10 @@
 package com.github.warmuuh.jabet.postgres;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.github.warmuuh.jabet.Jabet;
 import com.github.warmuuh.jabet.JabetServices;
 import com.github.warmuuh.jabet.core.JabetNode;
-import com.github.warmuuh.jabet.core.TickResult;
 import com.github.warmuuh.jabet.jackson.JacksonCodec;
 import com.github.warmuuh.jabet.runtime.JabetRun;
 import com.github.warmuuh.jabet.runtime.JabetRuntime;
@@ -20,7 +18,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
@@ -53,10 +50,10 @@ class PostgresMultiPodTest {
 
     // when
     JabetRun<Investigation> run = podA.start(treeName, new Investigation("INC-1"));
-    TickResult result = run.result().get(20, TimeUnit.SECONDS);
+    RunStatus status = run.awaitResult().get(20, TimeUnit.SECONDS).status();
 
     // then
-    assertThat(result).isEqualTo(TickResult.SUCCESS);
+    assertThat(status).isEqualTo(RunStatus.SUCCEEDED);
     StoredRun stored = store.load(run.id()).orElseThrow();
     assertThat(stored.status()).isEqualTo(RunStatus.SUCCEEDED);
     assertThat(codec.decodeBlackboard(stored.blackboard(), Investigation.class).getLog())
@@ -74,15 +71,14 @@ class PostgresMultiPodTest {
     // when
     podA.close();
     int recovered = podB.recoverRuns();
-    JabetRun<Investigation> runOnB = podB.<Investigation>find(runOnA.id()).orElseThrow();
+    JabetRun<Investigation> runOnB = podB.run(runOnA.id());
     releaseWork.countDown();
 
     // then
-    assertThatThrownBy(() -> runOnA.result().get(5, TimeUnit.SECONDS))
-        .isInstanceOf(ExecutionException.class)
-        .hasMessageContaining("handed over");
+    assertThat(podA.isLoaded(runOnA.id())).isFalse();
+    assertThat(podB.isLoaded(runOnA.id())).isTrue();
     assertThat(recovered).isEqualTo(1);
-    assertThat(runOnB.result().get(20, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(runOnB.awaitResult().get(20, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
     assertThat(codec.decodeBlackboard(store.load(runOnA.id()).orElseThrow().blackboard(),
         Investigation.class).getLog())
         .containsExactly("loaded INC-2", "hypothesis: bad deploy of INC-2 (0.8)");
@@ -106,10 +102,33 @@ class PostgresMultiPodTest {
 
     // then
     assertThat(delivered).isTrue();
-    assertThat(run.result().get(20, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(run.awaitResult().get(20, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
     assertThat(codec.decodeBlackboard(store.load(run.id()).orElseThrow().blackboard(),
         Investigation.class).getLog()).containsExactly("confirmed: bad deploy");
     assertThat(store.pendingEvents(run.id())).isEmpty();
+  }
+
+  @Test
+  void cancelsRunFromAnotherPod() throws Exception {
+    // given: the run waits for a human answer on pod A
+    JabetRuntime podA = pod("pod-a", false);
+    JabetRuntime podB = pod("pod-b", false);
+    String approvalTree = treeName + "-approval";
+    for (JabetRuntime pod : List.of(podA, podB)) {
+      pod.register(approvalTree, Jabet.<Investigation>tree(root -> root
+          .awaitEvent(Hypothesis.class, (bb, h) -> bb.getLog().add("confirmed: " + h.summary()))),
+          Investigation.class);
+    }
+    JabetRun<Investigation> run = podA.start(approvalTree, new Investigation("INC-4"));
+
+    // when: e.g. a REST request hits pod B
+    boolean cancelled = podB.run(run.id()).cancel();
+
+    // then
+    assertThat(cancelled).isTrue();
+    assertThat(run.awaitResult().get(20, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.CANCELLED);
+    assertThat(store.pendingEvents(run.id())).isEmpty();
+    assertThat(podB.run(run.id()).cancel()).isFalse();
   }
 
   private JabetRuntime pod(String name, boolean blockWork) {

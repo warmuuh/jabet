@@ -8,7 +8,6 @@ import com.github.warmuuh.jabet.JabetServices;
 import com.github.warmuuh.jabet.JabetTrees;
 import com.github.warmuuh.jabet.core.JabetNode;
 import com.github.warmuuh.jabet.core.RunId;
-import com.github.warmuuh.jabet.core.TickResult;
 import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.core.TreeState;
 import com.github.warmuuh.jabet.spi.JabetCodec;
@@ -63,10 +62,10 @@ class JabetRuntimeMetricsTest {
 
     // when
     executor.completeAll();
-    TickResult result = run.result().get(5, TimeUnit.SECONDS);
+    RunStatus status = run.awaitResult().get(5, TimeUnit.SECONDS).status();
 
     // then
-    assertThat(result).isEqualTo(TickResult.SUCCESS);
+    assertThat(status).isEqualTo(RunStatus.SUCCEEDED);
     assertThat(activeWhileRunning).isEqualTo(1);
     assertThat(registry.get(RUNS_ACTIVE).tags(treeTags(ref)).gauge().value()).isZero();
     assertThat(registry.get(TREES_REGISTERED).tags(treeTags(ref)).tag(TAG_FINGERPRINT, ref.fingerprint())
@@ -95,10 +94,11 @@ class JabetRuntimeMetricsTest {
     JabetRuntime runtime = local(failing);
 
     // when
-    TickResult result = runtime.start(TREE, new Investigation("INC-1")).result().get(5, TimeUnit.SECONDS);
+    RunStatus status = runtime.start(TREE, new Investigation("INC-1")).awaitResult().get(5, TimeUnit.SECONDS)
+        .status();
 
     // then
-    assertThat(result).isEqualTo(TickResult.FAILURE);
+    assertThat(status).isEqualTo(RunStatus.FAILED);
     TreeRef failingRef = new TreeRef(TREE, 1, JabetTrees.fingerprint(failing));
     assertThat(registry.get(FAILURES).tags(treeTags(failingRef))
         .tag(TAG_KIND, "error").tag(TAG_EXCEPTION, IllegalStateException.class.getName())
@@ -120,7 +120,7 @@ class JabetRuntimeMetricsTest {
     // when
     boolean accepted = runtime.signal(run.id(), "approved");
     boolean rejected = runtime.signal(RunId.random(), "approved");
-    run.result().get(5, TimeUnit.SECONDS);
+    run.awaitResult().get(5, TimeUnit.SECONDS);
 
     // then
     assertThat(accepted).isTrue();
@@ -144,10 +144,10 @@ class JabetRuntimeMetricsTest {
     await(() -> executor.pendingTasks().size() == 1);
 
     // when: a wake-up without anything new, then the task finishes
-    run.wakeUp();
+    executor.notifyWithoutCompleting(executor.pendingTasks().getFirst());
     await(() -> registry.find(TICKS_UNCHANGED).counter() != null);
     executor.completeAll();
-    run.result().get(5, TimeUnit.SECONDS);
+    run.awaitResult().get(5, TimeUnit.SECONDS);
 
     // then
     assertThat(registry.get(STORE_SAVE).tags(treeTags(ref)).tag(TAG_OUTCOME, "success").timer().count())
@@ -156,7 +156,7 @@ class JabetRuntimeMetricsTest {
         .isEqualTo(2);
     assertThat(registry.get(CODEC).tags(treeTags(ref)).tag(TAG_OPERATION, "encode").timer().count())
         .isEqualTo(3);
-    assertThat(registry.get(TICKS_UNCHANGED).tags(treeTags(ref)).tag(TAG_REASON, "manual").counter().count())
+    assertThat(registry.get(TICKS_UNCHANGED).tags(treeTags(ref)).tag(TAG_REASON, "task").counter().count())
         .isEqualTo(1);
   }
 
@@ -174,7 +174,7 @@ class JabetRuntimeMetricsTest {
     podB.recoverRuns();
 
     // then
-    assertThat(podB.find(run.id())).isPresent();
+    assertThat(podB.isLoaded(run.id())).isTrue();
     assertThat(registry.get(RUNS_HANDOVERS).tags(treeTags(ref)).counter().count()).isEqualTo(1);
     assertThat(registryB.get(RUNS_TAKEOVERS).tags(treeTags(ref)).tag(TAG_REASON, "recovered")
         .counter().count()).isEqualTo(1);

@@ -248,9 +248,9 @@ fire-and-forget release still runs doesn't wait for it; use a fresh handle per a
 
 Some errors are not in a node's user code, and they fail the whole run: an invalid tree, an action
 returning `null`, a value the codec can't encode. The runtime then cancels the run's tasks, records
-a `Failure` with `nodeId == null` and saves the run as `FAILED` if the store allows. Local
-`run.result()` futures complete exceptionally, and `awaitResult` on other pods sees `FAILED` with
-that failure.
+a `Failure` with `nodeId == null` and saves the run as `FAILED` if the store allows. With
+persistence, `awaitResult` on any pod sees `FAILED` with that failure; without, it completes
+exceptionally with the error.
 
 ## Infrastructure faults
 

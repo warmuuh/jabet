@@ -59,7 +59,7 @@ import java.util.stream.Collectors;
  * <ul>
  *   <li>a task of the run finished ({@link com.github.warmuuh.jabet.spi.TaskExecutor} listener),</li>
  *   <li>a node's requested wake-up time is reached (e.g. a timeout deadline),</li>
- *   <li>{@link JabetRun#update} or {@link JabetRun#wakeUp} was called, or</li>
+ *   <li>an event was signalled or the run was cancelled, or</li>
  *   <li>the idle interval passed, for leaves that poll by returning RUNNING.</li>
  * </ul>
  * After an idle wake-up the run rechecks the store for events whose notification got lost, at most
@@ -99,12 +99,16 @@ public final class JabetRuntime implements AutoCloseable {
   // reasons why a run woke up (metrics)
   private static final String WAKE_TASK = "task";
   private static final String WAKE_EVENT = "event";
-  private static final String WAKE_UPDATE = "update";
-  private static final String WAKE_MANUAL = "manual";
   private static final String WAKE_DEADLINE = "deadline";
   private static final String WAKE_IDLE = "idle";
   private static final String WAKE_START = "start";
   private static final String WAKE_SWEEP = "sweep";
+  /**
+   * Stored event that asks the run's owner to cancel it ({@link #cancel}). A fixed marker instead
+   * of a codec-encoded value, so that no codec setting (e.g. allowed value types) can reject it;
+   * the codecs never produce it (JSON objects, Base64).
+   */
+  static final String CANCEL_REQUEST = "jabet:cancel-request";
 
   private record Registration<BB>(TreeRef ref, JabetNode<BB, ?> tree, Class<BB> blackboardType,
                                   Map<NodeId, JabetNode<BB, ?>> nodes) {}
@@ -314,7 +318,47 @@ public final class JabetRuntime implements AutoCloseable {
           persistence.owner(), persistence.leaseDuration());
     }
     metrics.runStarted(registration.ref());
-    return launch(new Run<>(registration, blackboard, treeState, version));
+    launch(new Run<>(registration, blackboard, treeState, version));
+    return new JabetRun<>(this, treeState.runId());
+  }
+
+  /**
+   * A handle for any run id, e.g. one rebuilt from a REST request on another pod. It doesn't check
+   * that the run exists: {@link JabetRun#signal} and {@link JabetRun#cancel} return false and
+   * {@link JabetRun#awaitResult} fails for unknown runs.
+   */
+  public <BB> JabetRun<BB> run(RunId runId) {
+    return new JabetRun<>(this, runId);
+  }
+
+  /**
+   * Whether the run is loaded in this runtime right now (ticking or waiting on this pod), e.g. to
+   * see in tests or diagnostics which pod owns a run. Use the run's {@link JabetRun handle} to
+   * interact with it, which works wherever it is loaded.
+   */
+  public boolean isLoaded(RunId runId) {
+    return runs.containsKey(runId);
+  }
+
+  /**
+   * Cancels whatever is running in the run's tree and ends it as {@code CANCELLED}. With
+   * persistence this works on any pod, also for unloaded runs and runs owned by another pod: the
+   * request is stored with the run like an event (it never reaches the tree's inbox), wakes or
+   * reloads the run on its owner and is consumed by the {@code CANCELLED} save. The run ends
+   * asynchronously; use {@link #awaitResult} to wait for it.
+   *
+   * @return false if the run is unknown or has finished
+   */
+  public boolean cancel(RunId runId) {
+    if (persistence != null) {
+      return persistence.store().appendEvent(runId, CANCEL_REQUEST);
+    }
+    Run<?> run = runs.get(runId);
+    if (run == null) {
+      return false;
+    }
+    run.cancel();
+    return true;
   }
 
   /**
@@ -449,12 +493,6 @@ public final class JabetRuntime implements AutoCloseable {
     return new RuntimeHealth(!closed, storeError, runs.size(), stuck, registeredTrees());
   }
 
-  /** Looks up a run that is active in this runtime, e.g. to deliver a webhook event to it. */
-  @SuppressWarnings("unchecked")
-  public <BB> Optional<JabetRun<BB>> find(RunId runId) {
-    return Optional.ofNullable((JabetRun<BB>) runs.get(runId));
-  }
-
   /**
    * Takes over active runs of the registered trees whose lease is free or expired, e.g. because
    * their pod died. Runs automatically in the background when persistence is enabled; public for tests and manual use.
@@ -554,7 +592,7 @@ public final class JabetRuntime implements AutoCloseable {
       }
     });
     CompletableFuture<?>[] stopped = runs.values().stream()
-        .map(run -> run.result().handle((result, error) -> null))
+        .map(run -> run.result.handle((result, error) -> null))
         .toArray(CompletableFuture[]::new);
     try {
       CompletableFuture.allOf(stopped).get(CLOSE_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
@@ -576,7 +614,7 @@ public final class JabetRuntime implements AutoCloseable {
     metrics.close();
   }
 
-  private <BB> JabetRun<BB> launch(Run<BB> run) {
+  private <BB> void launch(Run<BB> run) {
     if (persistence == null) {
       purgeFinished();
     }
@@ -585,7 +623,6 @@ public final class JabetRuntime implements AutoCloseable {
     }
     metrics.runLaunched(run.treeState.tree());
     Thread.ofVirtual().name("jabet-run-" + run.id()).start(run::loop);
-    return run;
   }
 
   private void recoverReleased(RunId runId) {
@@ -829,7 +866,7 @@ public final class JabetRuntime implements AutoCloseable {
      * no wake-up (task, event, deadline, ...) for {@code unloadAfter}, unless a leaf polls (an action
      * returned RUNNING) or its next deadline is less than {@code unloadAfter} away. Unloading saves
      * the run and parks it in the store with its deadline and the tasks it waits for, without lease,
-     * thread or memory; {@link JabetRun} handles of it stop working. This runtime loads it again on
+     * thread or memory ({@link JabetRun} handles keep working). This runtime loads it again on
      * a notification (task finished, event signalled) or at its deadline; every runtime's recovery
      * loop loads parked runs that are due, as a fallback (e.g. if this runtime is gone). Conditions
      * are only re-evaluated when the run wakes up, not periodically.
@@ -841,10 +878,7 @@ public final class JabetRuntime implements AutoCloseable {
       return this;
     }
 
-    /**
-     * Never unloads runs: they stay loaded on their owner until they finish or move to another
-     * runtime, so their {@link JabetRun} handles keep working.
-     */
+    /** Never unloads runs: they stay loaded on their owner until they finish or move to another runtime. */
     public Builder keepRunsLoaded() {
       this.keepRunsLoaded = true;
       this.unloadAfter = null;
@@ -930,10 +964,11 @@ public final class JabetRuntime implements AutoCloseable {
     }
   }
 
-  private final class Run<BB> implements JabetRun<BB> {
+  /** A run loaded in this runtime, ticking on its own thread. */
+  private final class Run<BB> {
 
     /** Mailbox entry; {@code change == null} is a plain wake-up. */
-    private record Event<BB>(Consumer<BB> change, CompletableFuture<Void> applied, String reason) {}
+    private record Event<BB>(Consumer<BB> change, String reason) {}
 
     private final JabetNode<BB, ?> tree;
     private final Map<NodeId, JabetNode<BB, ?>> nodes;
@@ -983,43 +1018,16 @@ public final class JabetRuntime implements AutoCloseable {
       });
     }
 
-    @Override
-    public RunId id() {
+    RunId id() {
       return treeState.runId();
     }
 
-    @Override
-    public CompletableFuture<TickResult> result() {
-      return result;
-    }
-
-    @Override
-    public CompletableFuture<FinishedRun<BB>> awaitResult() {
-      // with persistence, the run may end on another pod (handover, takeover)
-      return persistence == null ? outcome : JabetRuntime.this.awaitResult(id());
-    }
-
-    @Override
-    public CompletableFuture<Void> update(Consumer<BB> change) {
-      CompletableFuture<Void> applied = new CompletableFuture<>();
-      mailbox.add(new Event<>(change, applied, WAKE_UPDATE));
-      if (result.isDone()) {
-        rejectPendingUpdates(); // the loop may have drained the mailbox before we added
-      }
-      return applied;
-    }
-
-    @Override
-    public void wakeUp() {
-      wakeUp(WAKE_MANUAL);
-    }
-
     void wakeUp(String reason) {
-      mailbox.add(new Event<>(null, null, reason));
+      mailbox.add(new Event<>(null, reason));
     }
 
-    @Override
-    public void cancel() {
+    /** Local cancel: without persistence, and when the runtime closes without persistence. */
+    void cancel() {
       cancelRequested = true;
       wakeUp("cancel");
     }
@@ -1034,7 +1042,7 @@ public final class JabetRuntime implements AutoCloseable {
       mailbox.add(new Event<>(blackboard -> {
         treeState.addEvent(event, services.clock().instant());
         metrics.eventReceived(treeState.tree(), event);
-      }, new CompletableFuture<>(), WAKE_EVENT));
+      }, WAKE_EVENT));
     }
 
     void handOver() {
@@ -1045,6 +1053,9 @@ public final class JabetRuntime implements AutoCloseable {
     private void loop() {
       try {
         while (true) {
+          if (!cancelRequested && !handOverRequested) {
+            fetchEvents(); // may contain a cancel request
+          }
           if (cancelRequested) {
             tree.cancel(treeState);
             recordFailures();
@@ -1062,7 +1073,6 @@ public final class JabetRuntime implements AutoCloseable {
             result.completeExceptionally(new JabetException("run " + id() + " was handed over"));
             return;
           }
-          fetchEvents();
           if (eventExpiry != null) {
             Map<String, Integer> inbox = RuntimeMetrics.eventTypes(treeState);
             if (treeState.expireEvents(services.clock().instant().minus(eventExpiry)) > 0) {
@@ -1113,8 +1123,6 @@ public final class JabetRuntime implements AutoCloseable {
         finished(RunStatus.FAILED);
         detach();
         result.completeExceptionally(e);
-      } finally {
-        rejectPendingUpdates();
       }
     }
 
@@ -1175,7 +1183,10 @@ public final class JabetRuntime implements AutoCloseable {
       metrics.runFinished(treeState, status, services.clock().instant());
     }
 
-    /** Moves events from the store into the inbox; they are deleted from the store on the next save. */
+    /**
+     * Moves events from the store into the inbox; they are deleted from the store on the next save.
+     * A {@link #CANCEL_REQUEST} doesn't go into the inbox but cancels the run.
+     */
     private void fetchEvents() {
       if (persistence == null || !eventsPending) {
         return;
@@ -1191,7 +1202,12 @@ public final class JabetRuntime implements AutoCloseable {
         return;
       }
       for (StoredEvent event : pending) {
-        if (unsavedEventIds.add(event.id())) {
+        if (!unsavedEventIds.add(event.id())) {
+          continue;
+        }
+        if (CANCEL_REQUEST.equals(event.event())) {
+          cancelRequested = true; // consumed by the CANCELLED save
+        } else {
           Object decoded = persistence.codec().decodeValue(event.event());
           treeState.addEvent(decoded, services.clock().instant());
           metrics.eventReceived(treeState.tree(), decoded);
@@ -1391,24 +1407,8 @@ public final class JabetRuntime implements AutoCloseable {
     }
 
     private void apply(Event<BB> event) {
-      if (event.change() == null) {
-        return;
-      }
-      try {
+      if (event.change() != null) {
         event.change().accept(blackboard);
-        event.applied().complete(null);
-      } catch (RuntimeException e) {
-        event.applied().completeExceptionally(e);
-      }
-    }
-
-    private void rejectPendingUpdates() {
-      Event<BB> event;
-      while ((event = mailbox.poll()) != null) {
-        if (event.change() != null) {
-          event.applied().completeExceptionally(
-              new JabetException("run " + id() + " is not active in this runtime anymore"));
-        }
       }
     }
   }

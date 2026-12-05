@@ -6,10 +6,10 @@ import com.github.warmuuh.jabet.agentic.HumanRequest;
 import com.github.warmuuh.jabet.agentic.InMemoryHumanChannel;
 import com.github.warmuuh.jabet.agentic.LlmClient;
 import com.github.warmuuh.jabet.core.JabetNode;
-import com.github.warmuuh.jabet.core.TickResult;
 import com.github.warmuuh.jabet.examples.incident.ChatMessage;
 import com.github.warmuuh.jabet.examples.incident.IncidentInvestigationAgent;
 import com.github.warmuuh.jabet.examples.incident.Investigation;
+import com.github.warmuuh.jabet.runtime.FinishedRun;
 import com.github.warmuuh.jabet.runtime.InMemoryTaskExecutor;
 import com.github.warmuuh.jabet.runtime.JabetRun;
 import com.github.warmuuh.jabet.runtime.JabetRuntime;
@@ -78,8 +78,8 @@ public final class IncidentInvestigationDemo {
           }
         }
 
-        TickResult result = run.result().get(patience.toSeconds(), TimeUnit.SECONDS);
-        log.accept("Run finished with " + result);
+        FinishedRun<Investigation> finished = run.awaitResult().get(patience.toSeconds(), TimeUnit.SECONDS);
+        log.accept("Run finished with " + finished.status());
         log.accept("Disproven: " + investigation.getDisproven());
         log.accept("Root cause: " + (investigation.getRootCause() == null ? "-"
             : investigation.getRootCause().statement()) + ", aborted: " + investigation.isAborted());
@@ -93,7 +93,7 @@ public final class IncidentInvestigationDemo {
       JabetRun<Investigation> run, Duration patience) throws InterruptedException {
     long deadline = System.nanoTime() + patience.toNanos();
     while (humans.requests().isEmpty()) {
-      if (run.result().isDone()) {
+      if (run.awaitResult().isDone()) {
         return Optional.empty();
       }
       if (System.nanoTime() > deadline) {

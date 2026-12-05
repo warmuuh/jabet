@@ -20,7 +20,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -61,10 +60,10 @@ class JabetRuntimeTest {
             .asyncAction(bb -> "hypothesis", h -> "evidence", (bb, e) -> bb.log.add(e))));
 
     // when
-    TickResult result = start(tree).result().get(5, TimeUnit.SECONDS);
+    RunStatus status = start(tree).awaitResult().get(5, TimeUnit.SECONDS).status();
 
     // then
-    assertThat(result).isEqualTo(TickResult.SUCCESS);
+    assertThat(status).isEqualTo(RunStatus.SUCCEEDED);
     assertThat(investigation.log).containsExactly("load", "hypothesis for incident", "evidence");
   }
 
@@ -89,7 +88,7 @@ class JabetRuntimeTest {
     JabetNode<Investigation, ?> tree = Jabet.tree(services, root -> root
         .action(bb -> bb.log.add("done")));
     JabetRun<Investigation> run = start(tree);
-    run.result().get(5, TimeUnit.SECONDS);
+    run.awaitResult().get(5, TimeUnit.SECONDS);
 
     // when
     FinishedRun<Investigation> finished = runtime.<Investigation>awaitResult(run.id()).get(5, TimeUnit.SECONDS);
@@ -122,10 +121,12 @@ class JabetRuntimeTest {
     JabetRun<Investigation> run = start(tree);
 
     // when
-    run.cancel();
+    boolean cancelled = run.cancel();
 
     // then
+    assertThat(cancelled).isTrue();
     assertThat(run.awaitResult().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.CANCELLED);
+    assertThat(run.cancel()).isFalse();
     assertThat(runtime.awaitResult(run.id()).get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.CANCELLED);
   }
 
@@ -142,7 +143,7 @@ class JabetRuntimeTest {
       retaining.register("investigation", Jabet.tree(timed, root -> root.action(bb -> bb.log.add("done"))),
           Investigation.class);
       JabetRun<Investigation> run = retaining.start("investigation", investigation);
-      run.result().get(5, TimeUnit.SECONDS);
+      run.awaitResult().get(5, TimeUnit.SECONDS);
 
       // when
       int purgedEarly = retaining.purgeFinished();
@@ -186,23 +187,27 @@ class JabetRuntimeTest {
   }
 
   @Test
-  void updatePreemptsRunningWork() throws Exception {
+  void signalPreemptsRunningWork() throws Exception {
     // given
     JabetNode<Investigation, ?> tree = Jabet.tree(services, root -> root
         .reactiveSelector(sel -> sel
             .sequence(abort -> abort
-                .condition(bb -> bb.abortRequested)
+                .pollEvent(String.class, (bb, event) -> {
+                  bb.abortRequested = true;
+                  return TickResult.SUCCESS;
+                })
                 .action(bb -> bb.log.add("aborted")))
             .asyncAction(bb -> "traces", this::slowQuery, (bb, r) -> bb.log.add("traces"))));
     JabetRun<Investigation> run = start(tree);
     started.await(5, TimeUnit.SECONDS);
 
     // when: e.g. a Slack webhook
-    run.update(bb -> bb.abortRequested = true).get(5, TimeUnit.SECONDS);
-    TickResult result = run.result().get(5, TimeUnit.SECONDS);
+    run.signal("abort");
+    RunStatus status = run.awaitResult().get(5, TimeUnit.SECONDS).status();
 
     // then
-    assertThat(result).isEqualTo(TickResult.SUCCESS);
+    assertThat(status).isEqualTo(RunStatus.SUCCEEDED);
+    assertThat(investigation.abortRequested).isTrue();
     assertThat(investigation.log).containsExactly("aborted");
     assertThat(interrupted.await(5, TimeUnit.SECONDS)).isTrue();
   }
@@ -215,10 +220,10 @@ class JabetRuntimeTest {
             .asyncAction(bb -> "traces", this::slowQuery, (bb, r) -> bb.log.add("traces"))));
 
     // when
-    TickResult result = start(tree).result().get(5, TimeUnit.SECONDS);
+    RunStatus status = start(tree).awaitResult().get(5, TimeUnit.SECONDS).status();
 
     // then
-    assertThat(result).isEqualTo(TickResult.FAILURE);
+    assertThat(status).isEqualTo(RunStatus.FAILED);
     assertThat(interrupted.await(5, TimeUnit.SECONDS)).isTrue();
   }
 
@@ -234,8 +239,7 @@ class JabetRuntimeTest {
     run.cancel();
 
     // then
-    assertThatThrownBy(() -> run.result().get(5, TimeUnit.SECONDS))
-        .isInstanceOf(CancellationException.class);
+    assertThat(run.awaitResult().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.CANCELLED);
     assertThat(interrupted.await(5, TimeUnit.SECONDS)).isTrue();
   }
 
@@ -264,34 +268,51 @@ class JabetRuntimeTest {
   }
 
   @Test
-  void findsActiveRunsOnly() throws Exception {
+  void isLoadedWhileActiveOnly() throws Exception {
     // given
     JabetNode<Investigation, ?> tree = Jabet.tree(services, root -> root
         .asyncAction(bb -> "traces", this::slowQuery, (bb, r) -> bb.log.add("traces")));
     JabetRun<Investigation> run = start(tree);
 
     // when
-    boolean foundWhileRunning = runtime.find(run.id()).isPresent();
+    boolean loadedWhileRunning = runtime.isLoaded(run.id());
     run.cancel();
-    run.result().handle((r, e) -> null).get(5, TimeUnit.SECONDS);
+    run.awaitResult().get(5, TimeUnit.SECONDS);
 
     // then
-    assertThat(foundWhileRunning).isTrue();
-    assertThat(runtime.find(run.id())).isEmpty();
+    assertThat(loadedWhileRunning).isTrue();
+    assertThat(runtime.isLoaded(run.id())).isFalse();
   }
 
   @Test
-  void rejectsUpdateAfterRunFinished() throws Exception {
+  void handleForRunIdReachesTheRun() throws Exception {
     // given
-    JabetNode<Investigation, ?> tree = Jabet.tree(services, root -> root.action(bb -> {}));
-    JabetRun<Investigation> run = start(tree);
-    run.result().get(5, TimeUnit.SECONDS);
+    JabetNode<Investigation, ?> tree = Jabet.tree(services, root -> root
+        .awaitEvent(String.class, (bb, answer) -> bb.log.add("human said " + answer)));
+    RunId runId = start(tree).id();
+
+    // when: e.g. rebuilt from a REST request
+    JabetRun<Investigation> run = runtime.run(runId);
+    boolean delivered = run.signal("go ahead");
+
+    // then
+    assertThat(delivered).isTrue();
+    assertThat(run.awaitResult().get(5, TimeUnit.SECONDS).blackboard().log)
+        .containsExactly("human said go ahead");
+    assertThat(run).isEqualTo(runtime.run(runId));
+  }
+
+  @Test
+  void rejectsSignalAndCancelForUnknownRun() {
+    // given
+    JabetRun<Investigation> run = runtime.run(RunId.random());
 
     // when / then
-    assertThatThrownBy(() -> run.update(bb -> bb.log.add("late")).get(5, TimeUnit.SECONDS))
+    assertThat(run.signal("hello")).isFalse();
+    assertThat(run.cancel()).isFalse();
+    assertThatThrownBy(() -> run.awaitResult().get(5, TimeUnit.SECONDS))
         .isInstanceOf(ExecutionException.class)
         .hasCauseInstanceOf(JabetException.class);
-    assertThat(investigation.log).isEmpty();
   }
 
   @Test
@@ -306,7 +327,7 @@ class JabetRuntimeTest {
 
     // then
     assertThat(delivered).isTrue();
-    assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(run.awaitResult().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
     assertThat(investigation.log).containsExactly("human said go ahead");
     assertThat(runtime.signal(run.id(), "too late")).isFalse();
   }
@@ -348,7 +369,7 @@ class JabetRuntimeTest {
     runtime.signal(run.id(), "done");
 
     // then
-    assertThat(run.result().get(5, TimeUnit.SECONDS)).isEqualTo(TickResult.SUCCESS);
+    assertThat(run.awaitResult().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
     assertThat(investigation.log).containsExactly("v2", "done");
     assertThat(activeRuns).containsOnlyKeys(runtime.registeredTrees().stream()
         .filter(tree -> tree.version() == 2).toList());
@@ -360,7 +381,7 @@ class JabetRuntimeTest {
     JabetNode<Investigation, ?> tree = Jabet.tree(services, root -> root.actionWithResult(bb -> null));
 
     // when / then
-    assertThatThrownBy(() -> start(tree).result().get(5, TimeUnit.SECONDS))
+    assertThatThrownBy(() -> start(tree).awaitResult().get(5, TimeUnit.SECONDS))
         .isInstanceOf(ExecutionException.class)
         .hasCauseInstanceOf(JabetExecutionException.class);
   }

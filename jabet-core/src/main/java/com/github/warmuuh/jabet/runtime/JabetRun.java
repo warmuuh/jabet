@@ -1,50 +1,73 @@
 package com.github.warmuuh.jabet.runtime;
 
 import com.github.warmuuh.jabet.core.RunId;
-import com.github.warmuuh.jabet.core.TickResult;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
-import java.util.function.Consumer;
 
 /**
- * Handle of a tree run started by {@link JabetRuntime}. The run ticks on its own virtual thread;
- * all interaction goes through this handle so that the blackboard is only touched by that thread.
+ * Handle of a tree run: a plain reference (runtime + {@link RunId}) without a link to the run's
+ * in-memory state. Every method goes through the runtime like {@link JabetRuntime#signal}, so a
+ * handle works on any pod, whether the run is loaded, unloaded or owned by another pod. Get one from
+ * {@link JabetRuntime#start} or, for any run id (e.g. from a REST request), {@link JabetRuntime#run}.
+ *
+ * <p>The blackboard is only touched by the run's thread: change it from outside by signalling an
+ * event that the tree consumes ({@code awaitEvent} / {@code pollEvent}).
  */
-public interface JabetRun<BB> {
+public final class JabetRun<BB> {
 
-  RunId id();
+  private final JabetRuntime runtime;
+  private final RunId id;
+
+  JabetRun(JabetRuntime runtime, RunId id) {
+    this.runtime = Objects.requireNonNull(runtime, "runtime");
+    this.id = Objects.requireNonNull(id, "id");
+  }
+
+  public RunId id() {
+    return id;
+  }
 
   /**
-   * Completes with {@code SUCCESS} or {@code FAILURE} when the tree finishes, is cancelled when the
-   * run is cancelled, and completes exceptionally if the library detects a misuse while ticking. With
-   * persistence it also completes exceptionally when the run leaves this runtime (handed over, taken
-   * over, or {@link JabetRuntime.Builder#unloadAfter unloaded}); use {@link #awaitResult()} to wait
-   * for the outcome wherever the run finishes.
-   */
-  CompletableFuture<TickResult> result();
-
-  /**
-   * Waits for the run to finish, like {@link JabetRuntime#awaitResult(RunId)}: with persistence also
-   * if the run moves to another pod and finishes there.
+   * Waits for the run to finish wherever it finishes, see {@link JabetRuntime#awaitResult(RunId)}.
    *
-   * @return completes with the outcome; fails if the library detects a misuse while ticking or the
-   *     runtime closes first
+   * @return completes with status, blackboard and failure; fails if the run is unknown, the library
+   *     detects a misuse while ticking or the runtime closes first
    */
-  CompletableFuture<FinishedRun<BB>> awaitResult();
+  public CompletableFuture<FinishedRun<BB>> awaitResult() {
+    return runtime.awaitResult(id);
+  }
 
   /**
-   * Applies {@code change} to the blackboard on the run's thread before the next tick, e.g. for a
-   * new Slack message or a human's answer. The returned future completes once the change is applied,
-   * and fails if the run is not loaded in this runtime anymore. Prefer
-   * {@link JabetRuntime#signal}, which works on any pod and for unloaded runs.
+   * Delivers an event to the run, see {@link JabetRuntime#signal}.
+   *
+   * @return false if the run is unknown or has finished
    */
-  CompletableFuture<Void> update(Consumer<BB> change);
+  public boolean signal(Object event) {
+    return runtime.signal(id, event);
+  }
 
   /**
-   * Ticks the tree again as soon as possible, e.g. after an external system changed. No effect once
-   * the run is not loaded in this runtime anymore.
+   * Cancels whatever is running in the tree and ends the run as {@code CANCELLED}, see
+   * {@link JabetRuntime#cancel}.
+   *
+   * @return false if the run is unknown or has finished
    */
-  void wakeUp();
+  public boolean cancel() {
+    return runtime.cancel(id);
+  }
 
-  /** Cancels whatever is running in the tree and ends the run. */
-  void cancel();
+  @Override
+  public boolean equals(Object other) {
+    return other instanceof JabetRun<?> run && run.runtime == runtime && run.id.equals(id);
+  }
+
+  @Override
+  public int hashCode() {
+    return id.hashCode();
+  }
+
+  @Override
+  public String toString() {
+    return "JabetRun[" + id.id() + "]";
+  }
 }

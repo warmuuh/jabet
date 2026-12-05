@@ -106,6 +106,14 @@ public final class ManualTaskExecutor implements TaskExecutor {
     new ArrayList<>(pending.keySet()).forEach(this::complete);
   }
 
+  /**
+   * Notifies the listeners that a pending task finished without finishing it, like a duplicate or
+   * early notification; the woken run still sees it pending.
+   */
+  public synchronized void notifyWithoutCompleting(TaskId taskId) {
+    listeners.forEach(listener -> listener.taskFinished(runs.get(taskId), taskId));
+  }
+
   /** Forgets the task, as if the executor had restarted. */
   public synchronized void lose(TaskId taskId) {
     pending.remove(taskId);
