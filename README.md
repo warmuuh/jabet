@@ -194,6 +194,8 @@ JabetNode<Incident, ?> tree = Jabet.<Incident>tree(root -> root
 | `once(...)` | runs the child once and keeps its result until reset; for side effects in reactive branches |
 | `retry(n, ...)` | runs the child up to `n` times until it succeeds |
 | `onFailure(body, bind, handler)` | runs `body`; if it fails, `bind` writes its `Failure` to the blackboard and the result is the `handler`'s, see [Errors](#errors) |
+| `ensure(releaseInput, body, release)` | runs `body`, then the task `release(releaseInput(bb))` on every path (success, failure, cancel); the body's result, see [Errors](#errors) |
+| `resource(acquire, releaseInput, use, release)` | like `ensure`, but runs `use` and the release only if `acquire` succeeded |
 | `retry(policy, ...)` | like `retry(n, ...)`, with a `Backoff` between attempts (`RUNNING` while waiting) and `retryOn` to only retry some errors, see [Errors](#errors) |
 | `repeat(n, ...)` | runs the child `n` times; fails as soon as the child fails |
 | `repeatWhile(condition, maxIterations, ...)` | runs the child while `condition` holds (checked before every iteration); `SUCCESS` once it is false, `FAILURE` if the child fails or it still holds after `maxIterations` |
@@ -323,6 +325,26 @@ then the handler runs and its result is the node's result.
 
 A handler that succeeds has recovered, which also clears the run's recorded failure. Branch on
 `failure.kind()` in the handler to pick a strategy, e.g. a smaller model on a context-length error.
+
+To release a resource on every path, use `ensure` or `resource` instead of pairing the release by
+hand. The release also runs when a reactive parent, a `timeout` above or `run.cancel()` stops the
+body, which an `onFailure` handler doesn't:
+
+```java
+.resource("sandbox",
+    acquire -> acquire.asyncAction(bb -> bb.pr(), sandboxes::launch, StoryRun::setSandboxId),
+    bb -> bb.getSandboxId(),                                  // read once, after acquire succeeded
+    use -> use.timeout(timeout, t -> t.requestReply(...)),
+    sandboxes::release)                                       // a task: must be idempotent
+
+.ensure(bb -> bb.getClaim(),                                  // read once, when the body starts
+    body -> body.requestReply(...),
+    claims::release)
+```
+
+The release is a work function run as a task, not a subtree: `cancel` can't tick a subtree. The
+result is the body's once the release finished; a failing release fails a successful body. When
+the node is cancelled, the release is submitted fire-and-forget (nobody waits for it).
 
 See [docs/error-handling.md](docs/error-handling.md) for the rules behind failures, more handler
 patterns (human decision, compensation) and how infrastructure faults are handled.

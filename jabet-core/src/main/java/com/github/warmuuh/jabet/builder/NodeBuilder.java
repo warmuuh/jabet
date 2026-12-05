@@ -13,6 +13,7 @@ import com.github.warmuuh.jabet.core.JabetChoose;
 import com.github.warmuuh.jabet.core.JabetCondition;
 import com.github.warmuuh.jabet.core.JabetCooldown;
 import com.github.warmuuh.jabet.core.JabetDelay;
+import com.github.warmuuh.jabet.core.JabetEnsure;
 import com.github.warmuuh.jabet.core.JabetFireAndForget;
 import com.github.warmuuh.jabet.core.JabetForEach;
 import com.github.warmuuh.jabet.core.JabetForceFailure;
@@ -358,6 +359,43 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
     return add(new JabetOnFailure<>(id, bodyNode, bind, handlerNode));
   }
 
+  /**
+   * Runs {@code body}, then {@code release} on every path: after the body succeeded or failed, and
+   * when the node is cancelled while the body runs (preempted by a reactive parent, a
+   * {@code timeout} above it, a cancelled run). The result is the body's, after the release
+   * finished; if the release fails after a successful body, the node fails. On cancel the release
+   * is submitted fire-and-forget (nobody waits for it).
+   *
+   * @param releaseInput reads what the release needs from the blackboard, once, when the body
+   *     starts; kept in the node's memory, so it must be codec-friendly
+   * @param release the cleanup, run as a task (at least once, on any pod): must be idempotent and
+   *     must not access the blackboard
+   */
+  public <I> SELF ensure(Function<BB, I> releaseInput, Consumer<SingleNodeBuilder<BB>> body,
+      SideEffect<I> release) {
+    NodeId id = nextId();
+    JabetNode<BB, ?> bodyNode = SingleNodeBuilder.buildChild(id, "ensure", services, body);
+    add(new JabetEnsure<>(id, services.taskExecutor(), null, releaseInput, bodyNode, release));
+    return kind("ensure");
+  }
+
+  /**
+   * Acquire / use / release: runs {@code acquire}, and only if it succeeded {@code use} and then
+   * {@code release}, on every path like {@link #ensure}. If {@code acquire} fails or is cancelled,
+   * nothing is released.
+   *
+   * @param releaseInput reads what the release needs (e.g. the id {@code acquire} wrote) from the
+   *     blackboard, once, right after {@code acquire} succeeded
+   */
+  public <I> SELF resource(Consumer<SingleNodeBuilder<BB>> acquire, Function<BB, I> releaseInput,
+      Consumer<SingleNodeBuilder<BB>> use, SideEffect<I> release) {
+    NodeId id = nextId();
+    JabetNode<BB, ?> acquireNode = SingleNodeBuilder.buildChild(id, "resource", services, acquire);
+    JabetNode<BB, ?> useNode = SingleNodeBuilder.buildAt(id.child(1), "resource use", services, use);
+    add(new JabetEnsure<>(id, services.taskExecutor(), acquireNode, releaseInput, useNode, release));
+    return kind("resource");
+  }
+
   /** Runs the child {@code times} times in a row; fails as soon as the child fails. */
   public SELF repeat(int times, Consumer<SingleNodeBuilder<BB>> child) {
     return decorator("repeat", child, (id, node) -> new JabetRepeat<>(id, times, node));
@@ -530,6 +568,16 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
   public SELF onFailure(String label, Consumer<SingleNodeBuilder<BB>> body,
       BiConsumer<BB, ? super Failure> bind, Consumer<SingleNodeBuilder<BB>> handler) {
     return labeled(label, onFailure(body, bind, handler));
+  }
+
+  public <I> SELF ensure(String label, Function<BB, I> releaseInput,
+      Consumer<SingleNodeBuilder<BB>> body, SideEffect<I> release) {
+    return labeled(label, ensure(releaseInput, body, release));
+  }
+
+  public <I> SELF resource(String label, Consumer<SingleNodeBuilder<BB>> acquire,
+      Function<BB, I> releaseInput, Consumer<SingleNodeBuilder<BB>> use, SideEffect<I> release) {
+    return labeled(label, resource(acquire, releaseInput, use, release));
   }
 
   public SELF repeat(String label, int times, Consumer<SingleNodeBuilder<BB>> child) {

@@ -43,7 +43,7 @@ source ~/.sdkman/bin/sdkman-init.sh && sdk use java 25-tem && mvn test
 `docs/` holds deeper architectural documentation (the README is the usage guide):
 `docs/event-handling.md` (signal → store → inbox → `awaitEvent`/`pollEvent`, exactly-once, HITL).
 `docs/runtime-and-distribution.md` (run loop, wake-ups, leases, takeover, task execution, NOTIFY channels).
-`docs/error-handling.md` (`Failure` recording and kinds, `retry` policies, `onFailure`, infrastructure faults).
+`docs/error-handling.md` (`Failure` recording and kinds, `retry` policies, `onFailure`, `ensure` / `resource`, infrastructure faults).
 `docs/metrics.md` (every meter with its tags, cluster gauges, health).
 `docs/comparison.md` (jabet vs. LangGraph and Embabel, strengths, weaknesses, when to use jabet;
 update its gaps when the referenced issues are closed).
@@ -166,7 +166,9 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   `JabetFireAndForget` (submits a `SideEffect` as a `skipNotify` task and succeeds, no memory); composites
   `JabetSequence`, `JabetSelector`, `JabetParallel`, `JabetReactiveSequence`, `JabetReactiveSelector`,
   `JabetChoose` (decision as a task, input `Choice`, result mapped to the index by `apply`),
-  `JabetOnFailure` (body + handler, binds the body's `Failure` into the blackboard); decorators (sealed base `JabetDecorator`) `JabetInverter`, `JabetForceSuccess`,
+  `JabetOnFailure` (body + handler, binds the body's `Failure` into the blackboard), `JabetEnsure`
+  (`ensure` / `resource`: optional acquire `…/0` + body, then a release task on every path; a
+  `TaskNode`); decorators (sealed base `JabetDecorator`) `JabetInverter`, `JabetForceSuccess`,
   `JabetForceFailure`, `JabetOnce`, `JabetRetry`, `JabetRepeat`, `JabetRepeatWhile`, `JabetForEach`,
   `JabetTimeout`, `JabetCooldown`.
   `TreeState` carries the run's `RunId`, its `TreeRef` (registered name, version + fingerprint), its
@@ -375,6 +377,12 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 - **`onFailure`** is a core node (`JabetOnFailure`, two children: body `…/0`, handler `…/1`), not
   composed from others, because a handler needs the `TreeState`'s failure, which leaves can't read.
   The handler's result is the result (selector semantics); a recovering handler clears the failure.
+- **`ensure` / `resource`** (#48, `JabetEnsure`): the cleanup is a `SideEffect` run as a task, not
+  a subtree, because `cancel` is synchronous and has no blackboard. Its input is read once (after
+  `acquire` / when the body starts) and kept in memory. After the body finished the node waits for
+  the release and returns the body's result; on cancel while the body runs the release is submitted
+  fire-and-forget (`skipNotify`, may be dropped, failure not recorded); a running release is never
+  cancelled. No detached cleanups in `TreeState`, no waiting on re-entry.
 - **Failure kinds:** `ERROR`, `TRANSIENT` (a `TransientException` in the cause chain), `LOST`
   (`TaskStatus.Unknown`, which still fails the node; retrying resubmits) and `CANCELLED`.
   `TaskStatus.Failed(kind, type, message)` carries them across pods (Postgres columns

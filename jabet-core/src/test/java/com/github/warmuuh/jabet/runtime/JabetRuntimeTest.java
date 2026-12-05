@@ -240,6 +240,30 @@ class JabetRuntimeTest {
   }
 
   @Test
+  void cancelReleasesResourceOfEnsure() throws Exception {
+    // given
+    CountDownLatch released = new CountDownLatch(1);
+    List<String> releasedClaims = new java.util.concurrent.CopyOnWriteArrayList<>();
+    JabetNode<Investigation, ?> tree = Jabet.tree(services, root -> root
+        .ensure(bb -> "claim-1",
+            body -> body.asyncAction(bb -> "traces", this::slowQuery, (bb, r) -> bb.log.add("traces")),
+            claim -> {
+              releasedClaims.add(claim);
+              released.countDown();
+            }));
+    JabetRun<Investigation> run = start(tree);
+    started.await(5, TimeUnit.SECONDS);
+
+    // when
+    run.cancel();
+
+    // then
+    assertThat(released.await(5, TimeUnit.SECONDS)).isTrue();
+    assertThat(releasedClaims).containsExactly("claim-1");
+    assertThat(run.awaitResult().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.CANCELLED);
+  }
+
+  @Test
   void findsActiveRunsOnly() throws Exception {
     // given
     JabetNode<Investigation, ?> tree = Jabet.tree(services, root -> root
