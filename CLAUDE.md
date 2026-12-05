@@ -428,6 +428,9 @@ JUnit Jupiter 6 + AssertJ, in each module's `src/test/java`. Assert on results; 
 - Runtime tests use a long idle interval (1 minute) with 5-second timeouts, so they fail if a wake-up
   is not event-driven. When asserting that a task was interrupted, first wait until the task has
   started: a task cancelled before it starts is never interrupted.
+- When a test makes an old owner lose a run through a save conflict, trigger that save before another
+  runtime loads the run. Otherwise the new owner may consume the event first and the old owner has
+  nothing to save, so it stays loaded until its lease renewal.
 - If a work lambda only throws, Java cannot infer its result type: write
   `.<String, String>asyncAction(...)`.
 - SPI contract tests: `AbstractRunStoreTest`, `AbstractTaskExecutorTest` and `AbstractCodecTest` in

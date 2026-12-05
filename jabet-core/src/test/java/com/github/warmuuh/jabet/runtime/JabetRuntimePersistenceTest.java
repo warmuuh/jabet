@@ -380,11 +380,11 @@ class JabetRuntimePersistenceTest {
     JabetRun<Investigation> runOnA = podA.start(TREE, new Investigation("INC-1"));
     await(() -> executor.pendingTasks().size() == 1);
     await(() -> store.load(runOnA.id()).orElseThrow().version() > 0);
-    store.release(runOnA.id(), "pod-a");
+    store.release(runOnA.id(), "pod-a");                    // e.g. pod A was paused too long
+    runOnA.signal("late message"); // pod A's next save fails, before pod B could consume the event
+    await(() -> !podA.isLoaded(runOnA.id()));
     CompletableFuture<FinishedRun<Investigation>> result = runOnA.awaitResult();
     podB.recoverRuns();
-    runOnA.signal("late message"); // pod A notices on its next save
-    await(() -> !podA.isLoaded(runOnA.id()));
 
     // when: the task finishes, only pod B polls it
     executor.completeAll();
