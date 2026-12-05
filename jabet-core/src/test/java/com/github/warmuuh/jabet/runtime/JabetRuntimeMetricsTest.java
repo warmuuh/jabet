@@ -148,6 +148,8 @@ class JabetRuntimeMetricsTest {
     await(() -> registry.find(TICKS_UNCHANGED).counter() != null);
     executor.completeAll();
     run.awaitResult().get(5, TimeUnit.SECONDS);
+    // the result completes as soon as the store has the finished run, the save is timed right after
+    await(() -> registry.get(STORE_SAVE).tags(treeTags(ref)).tag(TAG_OUTCOME, "success").timer().count() == 2);
 
     // then
     assertThat(registry.get(STORE_SAVE).tags(treeTags(ref)).tag(TAG_OUTCOME, "success").timer().count())
