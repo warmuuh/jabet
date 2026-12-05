@@ -210,6 +210,40 @@ the blackboard, so the body has to record there what it did (a draft's id, the l
 running body when something happens (an abort message, a budget), use a reactive composite with a
 condition in front of it.
 
+### `ensure` / `resource`: releasing on every path
+
+`ensure(releaseInput, body, release)` runs `body` and then `release`, on every path: after the body
+succeeded, after it failed, and when the node is cancelled while the body runs. Cancelling covers
+a reactive parent preempting it, a `timeout` above it, `run.cancel()` and a run the runtime fails
+(all call `cancel` on the tree). `resource(acquire, releaseInput, use, release)` runs `acquire`
+first; `use` and the release only run if it succeeded.
+
+The cleanup is a **work function run as a task** (a `SideEffect`, like `fireAndForget`), not a
+subtree: `cancel` is synchronous and has no blackboard, so it can't tick one. `releaseInput` reads
+what the release needs from the blackboard **once**, right after `acquire` succeeded (or when the
+body starts). The value is kept in the node's memory, so the release has it on cancel and after a
+crash or takeover; like every task input it must be codec-friendly. A handle the body only creates
+later must come from an `acquire` step.
+
+- **The body finished:** the release runs as a regular task, the node is `RUNNING` until it is
+  done and then returns the body's result. A crash while releasing resumes waiting for that task;
+  the body doesn't run again.
+- **The release failed:** after a successful body the node fails and records the release's
+  failure. After a failed body the body's failure stays the recorded one; the release's error only
+  shows in the `jabet.task` metrics.
+- **Cancelled while the body runs:** the body is cancelled and the release submitted
+  **fire-and-forget** (`skipNotify`). Nobody waits for it and its failure isn't recorded. It can
+  be dropped like any fire-and-forget task: cancelled as orphan when another pod takes the run
+  over before it ran, or lost when an in-memory executor shuts down. Handing a run over or losing
+  it on a conflict doesn't cancel, so the next owner continues normally.
+- **Cancelled while releasing:** the release task keeps running; cancelling a cleanup would
+  defeat it.
+- **`acquire` failed or was cancelled:** nothing is released. An acquire task interrupted too late
+  may still create the resource.
+
+The release runs at least once, on any pod, so it must be idempotent. A node re-entered while its
+fire-and-forget release still runs doesn't wait for it; use a fresh handle per attempt.
+
 ## When the runtime fails a run
 
 Some errors are not in a node's user code, and they fail the whole run: an invalid tree, an action

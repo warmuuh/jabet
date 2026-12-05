@@ -108,7 +108,7 @@ port of Embabel's BookWriter
 | Persistence | checkpoint after every super-step (configurable durability) | snapshot when a process is `WAITING` and when it finishes | `TreeState` + blackboard saved after every tick |
 | Several machines | library: you serialize access per thread yourself; platform (LangGraph Server / LangSmith Deployment): task queue, horizontal scaling | restore a `WAITING` process on another pod (optimistic locking); actions run in the process's JVM | built in: leases, takeover after a crash, tasks run on any pod, events delivered across pods |
 | Human-in-the-loop | `interrupt()` + `Command(resume=...)`; the node runs again from its start on resume | `WaitFor.formSubmission(...)`, process goes `WAITING` | `Human.approval` / `Human.input` on `requestReply` (correlation ids, exactly-once events); combinable with `timeout`, `retry`, guards |
-| Retries / errors | `RetryPolicy` per node; errors otherwise end the run | retry policy per action (transient vs. permanent exceptions), `ReplanRequestedException`, `StuckHandler` | `retry` with backoff and `retryOn`, `onFailure` with the `Failure`, `selector` fallbacks, `timeout`; any node, any level |
+| Retries / errors | `RetryPolicy` per node; errors otherwise end the run | retry policy per action (transient vs. permanent exceptions), `ReplanRequestedException`, `StuckHandler` | `retry` with backoff and `retryOn`, `onFailure` with the `Failure`, `ensure` / `resource` cleanups, `selector` fallbacks, `timeout`; any node, any level |
 | Parallelism | parallel branches per super-step, `Send` for dynamic map-reduce | `ConcurrentAgentProcess` runs all achievable actions at once; `parallelMap` | `parallel` (`REQUIRE_ALL` / `REQUIRE_ONE`), loser branches cancelled; dynamic fan-out still open (#22) |
 | Preemption of running work | not built into the graph model (the platform has "double-texting" strategies per thread) | kill / early termination of a whole process; `trigger` actions react to new input between actions | reactive composites re-check guards every tick and cancel running subtrees (interrupting their tasks) |
 | Time | per-step timeout; scheduling (crons) in the platform | timeouts on LLM / HTTP clients, delays to avoid rate limits | `timeout`, `cooldown`, `delay`, backoff as persisted deadlines; the run sleeps without a thread |
@@ -252,7 +252,7 @@ tracing and a live tree view are open (#10).
 - **Durable, distributed runs without extra infrastructure.** Leases, takeover, tasks on any pod,
   exactly-once events and retention work with a Postgres database you probably already have. A run
   survives deployments and crashed pods at any point, not only while waiting.
-- **Composable resilience.** `retry`, `timeout`, fallbacks, `onFailure`, `parallel` and `cooldown`
+- **Composable resilience.** `retry`, `timeout`, fallbacks, `onFailure`, `ensure`, `parallel` and `cooldown`
   are nodes that wrap any subtree, including LLM calls and human questions, at any depth. The
   control flow for the unhappy path stays readable.
 - **Preemption.** Reactive guards supervise running work every tick and cancel it, including tasks
