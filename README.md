@@ -635,15 +635,26 @@ notified, so one of them takes each run over right away.
 JabetRuntime runtime = JabetRuntime.builder(services)
     .persistence(runStore, new JacksonCodec())   // jabet-jackson; or JavaSerializationCodec in core
     .owner(podName)
-    .retention(Duration.ofDays(30))              // delete finished runs and tasks after 30 days
+    .runRetention(Duration.ofDays(30))           // delete finished runs with their tasks after 30 days
+    .taskRetention(Duration.ofDays(7))           // optional: also finished tasks of long-running runs
     .build()
     .register("incident-investigation", tree, Incident.class);
 ```
 
-Finished runs and tasks are kept (e.g. for audits) until they are older than the `retention`;
-without one they are never deleted. Without persistence, the runtime keeps the outcomes of finished
-runs for `awaitResult(runId)` in memory, also until they are older than the `retention` (without
-one, until the runtime closes).
+Two retentions bound what is kept, because they serve different purposes:
+
+- `runRetention` is the history window: a finished run and all its tasks (its LLM and tool calls,
+  their results and errors) are kept (e.g. for audits) until the run is older than this. Without
+  one, they are never deleted. A finished run needs none of its tasks anymore, so they go with it.
+- `taskRetention` (optional) bounds the task table of runs that run for a long time: it deletes
+  finished tasks older than this, whether their run is still active or not. It is a correctness
+  bound: keep it well above the longest time a pod may be down, since a task result that the run's
+  owner hasn't read yet is deleted as well and the run then sees a lost task. Without one, tasks are
+  only deleted with their run.
+
+`retention(d)` sets both to the same duration. Without persistence, the runtime keeps the outcomes
+of finished runs for `awaitResult(runId)` in memory until they are older than the `runRetention`
+(without one, until the runtime closes).
 
 With the `jabet-postgres` module, pods share one database:
 

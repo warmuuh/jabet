@@ -14,8 +14,14 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param leaseDuration how long a run's lease lasts without renewal (only with persistence)
  * @param recoverAutomatically whether to take over runs of other instances whose lease expired or
  *     was released (only with persistence)
- * @param retention delete finished runs and tasks once they are older than this; kept forever if
- *     not set (only with persistence)
+ * @param retention shorthand for {@code runRetention} and {@code taskRetention}, used for those that
+ *     aren't set
+ * @param runRetention delete finished runs with all their tasks once they are older than this (the
+ *     history window); kept forever if not set. Without persistence: how long
+ *     {@code awaitResult(runId)} still finds a finished run in memory
+ * @param taskRetention delete finished tasks once they are older than this, also of active runs;
+ *     only deleted with their run if not set. Keep it well above the longest time an instance may be
+ *     down (only with persistence)
  * @param eventExpiry drop events that waited longer than this in a run's inbox; kept until the run
  *     ends if not set
  * @param notificationRecheck how often an idle run rechecks the store for events whose notification
@@ -33,6 +39,8 @@ public record JabetProperties(
     @DefaultValue("30s") Duration leaseDuration,
     @DefaultValue("true") boolean recoverAutomatically,
     Duration retention,
+    Duration runRetention,
+    Duration taskRetention,
     Duration eventExpiry,
     @DefaultValue("30s") Duration notificationRecheck,
     Duration unloadAfter,
@@ -42,6 +50,12 @@ public record JabetProperties(
   public JabetProperties {
     if (owner == null || owner.isBlank()) {
       owner = defaultOwner();
+    }
+    if (runRetention == null) {
+      runRetention = retention;
+    }
+    if (taskRetention == null) {
+      taskRetention = retention;
     }
   }
 

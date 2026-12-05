@@ -9,6 +9,7 @@ import com.github.warmuuh.jabet.spi.TaskId;
 import com.github.warmuuh.jabet.spi.TaskRequest;
 import com.github.warmuuh.jabet.spi.TaskWorkResolver;
 import com.github.warmuuh.jabet.spi.TaskStatus;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -35,6 +36,8 @@ public final class ManualTaskExecutor implements TaskExecutor {
   private final Set<TaskId> skipNotify = new HashSet<>();
   private final List<TaskCompletionListener> listeners = new ArrayList<>();
   private final List<TaskWorkResolver> resolvers = new ArrayList<>();
+  private final List<Duration> taskRetentions = new ArrayList<>();
+  private final List<RunId> deletedRuns = new ArrayList<>();
 
   @Override
   public synchronized TaskId submit(TaskRequest request, Function<Object, ?> work) {
@@ -84,6 +87,29 @@ public final class ManualTaskExecutor implements TaskExecutor {
     new ArrayList<>(pending.keySet()).stream()
         .filter(taskId -> runs.get(taskId).equals(runId) && !keep.contains(taskId))
         .forEach(this::cancel);
+  }
+
+  /** Records the retention; finished tasks stay pollable, the purge itself is up to backend tests. */
+  @Override
+  public synchronized int deleteFinishedTasks(Duration retention) {
+    taskRetentions.add(retention);
+    return 0;
+  }
+
+  @Override
+  public synchronized int deleteTasksOfRuns(Collection<RunId> runIds) {
+    deletedRuns.addAll(runIds);
+    List<TaskId> tasks = runs.entrySet().stream()
+        .filter(entry -> runIds.contains(entry.getValue()))
+        .map(Map.Entry::getKey)
+        .toList();
+    tasks.forEach(taskId -> {
+      pending.remove(taskId);
+      done.remove(taskId);
+      runs.remove(taskId);
+      nodes.remove(taskId);
+    });
+    return tasks.size();
   }
 
   /** Runs the task's work now; notifies listeners unless it was submitted with {@code skipNotify}. */
@@ -146,5 +172,15 @@ public final class ManualTaskExecutor implements TaskExecutor {
 
   public synchronized Set<TaskId> cancelledTasks() {
     return Set.copyOf(cancelled);
+  }
+
+  /** Retentions passed to {@link #deleteFinishedTasks}, in call order. */
+  public synchronized List<Duration> taskRetentions() {
+    return List.copyOf(taskRetentions);
+  }
+
+  /** Runs passed to {@link #deleteTasksOfRuns}, in call order. */
+  public synchronized List<RunId> deletedRuns() {
+    return List.copyOf(deletedRuns);
   }
 }

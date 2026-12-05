@@ -110,9 +110,9 @@ public interface RunStore extends AutoCloseable {
    * Deletes runs that finished (any status but {@link RunStatus#ACTIVE}) at least {@code retention}
    * ago, together with their leftover events. The finish time is measured with the store's own time.
    *
-   * @return the number of deleted runs
+   * @return the ids of the deleted runs, so that their tasks can be deleted as well
    */
-  int deleteFinishedRuns(Duration retention);
+  List<RunId> deleteFinishedRuns(Duration retention);
 
   void addEventListener(RunEventListener listener);
 

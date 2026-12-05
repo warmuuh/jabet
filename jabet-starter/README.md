@@ -71,7 +71,7 @@ spring:
           model: claude-opus-5-5
 
 jabet:
-  retention: 30d          # delete finished runs and tasks after 30 days
+  run-retention: 30d      # delete finished runs with their tasks after 30 days
   event-expiry: 1d        # drop events that nobody consumed for a day
 ```
 
@@ -152,7 +152,9 @@ persistence they are cancelled.
 | `jabet.idle-interval` | `1s` | Longest time a running tree sleeps without any event; leaves that poll by returning `RUNNING` are ticked at this rate. |
 | `jabet.lease-duration` | `30s` | How long a run's lease lasts without renewal. A crashed instance's runs are taken over after this. |
 | `jabet.recover-automatically` | `true` | Take over runs whose lease expired or was released (checked every half lease duration). |
-| `jabet.retention` | not set (keep forever) | Delete finished runs and tasks once they are older than this. Keep it well above the longest time an instance may be down. Without persistence: how long `awaitResult(runId)` still finds a finished run in memory. |
+| `jabet.run-retention` | `jabet.retention` | Delete finished runs with all their tasks once they are older than this (the history window); not set: keep forever. Without persistence: how long `awaitResult(runId)` still finds a finished run in memory. |
+| `jabet.task-retention` | `jabet.retention` | Also delete finished tasks of active runs once they are older than this; not set: tasks are only deleted with their run. Keep it well above the longest time an instance may be down, an unread task result is deleted as well. |
+| `jabet.retention` | not set | Shorthand for `run-retention` and `task-retention`, used for those that aren't set. |
 | `jabet.event-expiry` | not set (until the run ends) | Drop events that waited longer than this in a run's inbox. |
 | `jabet.notification-recheck` | `30s` | How often an idle run rechecks the store for events whose notification got lost (e.g. while the store's notification connection reconnects), and how often `awaitResult(runId)` polls as a fallback. |
 | `jabet.unload-after` | 3 × `lease-duration` | Unload runs that got no wake-up for this long (e.g. waiting for a human) and load them again on a notification or their deadline (only with persistence). `0` keeps runs loaded. See [unloading](../docs/runtime-and-distribution.md#unloading-waiting-runs). |

@@ -137,7 +137,8 @@ public final class JabetRuntime implements AutoCloseable {
   private final Duration unloadAfter;
   private final Duration eventExpiry;
   private final Persistence persistence;
-  private final Duration retention;
+  private final Duration runRetention;
+  private final Duration taskRetention;
   private final Duration leaseDuration;
   private final RuntimeMetrics metrics;
   private final Thread clusterMetricsThread;
@@ -231,7 +232,8 @@ public final class JabetRuntime implements AutoCloseable {
     this.eventExpiry = builder.eventExpiry;
     this.persistence = builder.store == null ? null
         : new Persistence(builder.store, builder.codec, builder.owner, builder.leaseDuration);
-    this.retention = builder.retention;
+    this.runRetention = builder.runRetention;
+    this.taskRetention = builder.taskRetention;
     this.leaseDuration = builder.leaseDuration;
     this.metrics = new RuntimeMetrics(services.meterRegistry());
     services.taskExecutor().addCompletionListener(completionListener);
@@ -388,7 +390,7 @@ public final class JabetRuntime implements AutoCloseable {
    * when the owner saves it as finished (the store notifies all pods; a poll every
    * {@link Builder#notificationRecheck notification recheck interval} is the fallback), and the blackboard is decoded with the registered tree's type. Without persistence,
    * only runs of this runtime are known: active ones and those that finished less than the
-   * {@link Builder#retention retention} ago (all, if no retention is set, until the runtime closes).
+   * {@link Builder#runRetention run retention} ago (all, if none is set, until the runtime closes).
    *
    * @return completes with the outcome; fails if the run is unknown, its tree isn't registered here,
    *     or the runtime is or gets closed
@@ -562,26 +564,38 @@ public final class JabetRuntime implements AutoCloseable {
   }
 
   /**
-   * Deletes runs and tasks that finished at least the {@link Builder#retention retention} ago (no-op
-   * without retention). With persistence it runs automatically about once a minute together with
-   * the recovery, without persistence whenever a run starts; public for tests and manual use.
+   * Deletes runs that finished at least the {@link Builder#runRetention run retention} ago together
+   * with all their tasks, and finished tasks older than the {@link Builder#taskRetention task
+   * retention} (each a no-op if not set). With persistence it runs automatically about once a
+   * minute together with the recovery, without persistence whenever a run starts; public for tests
+   * and manual use.
    *
    * @return the number of deleted runs
    */
   public int purgeFinished() {
-    if (retention == null) {
-      return 0;
-    }
     if (persistence == null) {
-      Instant cutoff = services.clock().instant().minus(retention);
+      if (runRetention == null) {
+        return 0;
+      }
+      Instant cutoff = services.clock().instant().minus(runRetention);
       int before = finishedRuns.size();
       finishedRuns.values().removeIf(finished -> !finished.finishedAt().isAfter(cutoff));
       return Math.max(0, before - finishedRuns.size());
     }
-    metrics.purged("tasks", services.taskExecutor().deleteFinishedTasks(retention));
-    int purged = persistence.store().deleteFinishedRuns(retention);
-    metrics.purged("runs", purged);
-    return purged;
+    if (taskRetention != null) {
+      metrics.purged("tasks", services.taskExecutor().deleteFinishedTasks(taskRetention));
+    }
+    if (runRetention == null) {
+      return 0;
+    }
+    // runs first, then their tasks: the other way round, a failure in between would leave a run
+    // without its history; tasks orphaned that way are only removed by a task retention
+    List<RunId> purged = persistence.store().deleteFinishedRuns(runRetention);
+    metrics.purged("runs", purged.size());
+    if (!purged.isEmpty()) {
+      metrics.purged("tasks", services.taskExecutor().deleteTasksOfRuns(purged));
+    }
+    return purged.size();
   }
 
   /**
@@ -847,7 +861,8 @@ public final class JabetRuntime implements AutoCloseable {
     private String owner = "jabet-" + UUID.randomUUID();
     private Duration leaseDuration = DEFAULT_LEASE_DURATION;
     private boolean recoverAutomatically = true;
-    private Duration retention;
+    private Duration runRetention;
+    private Duration taskRetention;
     private Duration eventExpiry;
     private Duration clusterMetricsInterval;
 
@@ -930,19 +945,43 @@ public final class JabetRuntime implements AutoCloseable {
     }
 
     /**
-     * Deletes finished runs (with leftover events) and finished tasks once they are older than
-     * {@code retention}; by default they are kept forever. Without persistence, it is how long the
-     * outcomes of finished runs stay available to {@link JabetRuntime#awaitResult} (by default until
-     * the runtime closes). Every pod may purge, deleting is
-     * idempotent. Keep the retention well above the longest time a pod may be down: a task result
-     * that nobody has read yet is deleted as well.
+     * Shorthand for {@link #runRetention} and {@link #taskRetention} with the same duration. Keep it
+     * well above the longest time a pod may be down (see {@link #taskRetention}).
      */
     public Builder retention(Duration retention) {
-      if (retention.isNegative()) {
-        throw new IllegalArgumentException("retention must not be negative, was " + retention);
-      }
-      this.retention = retention;
+      return runRetention(retention).taskRetention(retention);
+    }
+
+    /**
+     * Deletes finished runs (with leftover events) and all their tasks once the run finished at least
+     * {@code runRetention} ago; by default they are kept forever. This is the history window (run
+     * list, final state, failures, the LLM and tool calls of the run), a product or compliance
+     * decision; a finished run needs none of its tasks anymore. Without persistence, it is how long
+     * the outcomes of finished runs stay available to {@link JabetRuntime#awaitResult} (by default
+     * until the runtime closes). Every pod may purge, deleting is idempotent.
+     */
+    public Builder runRetention(Duration runRetention) {
+      this.runRetention = requireNotNegative("runRetention", runRetention);
       return this;
+    }
+
+    /**
+     * Deletes finished tasks once they finished at least {@code taskRetention} ago, whether their run
+     * is still active or not, to bound the task table of long-running runs; by default they are only
+     * deleted with their run ({@link #runRetention}). Keep it well above the longest time a pod may be
+     * down: a task result that the run's owner hasn't read yet is deleted as well, and the run then
+     * sees a lost task. Only applies with persistence.
+     */
+    public Builder taskRetention(Duration taskRetention) {
+      this.taskRetention = requireNotNegative("taskRetention", taskRetention);
+      return this;
+    }
+
+    private static Duration requireNotNegative(String name, Duration duration) {
+      if (duration.isNegative()) {
+        throw new IllegalArgumentException(name + " must not be negative, was " + duration);
+      }
+      return duration;
     }
 
     /**

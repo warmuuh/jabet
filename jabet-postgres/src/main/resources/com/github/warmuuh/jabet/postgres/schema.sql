@@ -65,6 +65,9 @@ create index if not exists jabet_task_open on jabet_task (created_at) where stat
 
 create index if not exists jabet_task_finished on jabet_task (finished_at) where finished_at is not null;
 
+-- tasks are deleted together with their run (run retention)
+create index if not exists jabet_task_run on jabet_task (run_id);
+
 create table if not exists jabet_run_event (
     event_id   bigserial primary key,
     run_id     text        not null references jabet_run (run_id) on delete cascade,

@@ -224,10 +224,12 @@ public final class PostgresRunStore implements RunStore {
   }
 
   @Override
-  public int deleteFinishedRuns(Duration retention) {
-    return jdbc.update("""
+  public List<RunId> deleteFinishedRuns(Duration retention) {
+    return jdbc.query("""
         delete from jabet_run
-         where status <> 'ACTIVE' and updated_at <= now() - (? * interval '1 millisecond')""",
+         where status <> 'ACTIVE' and updated_at <= now() - (? * interval '1 millisecond')
+        returning run_id""",
+        row -> new RunId(row.getString("run_id")),
         retention.toMillis()); // events are deleted by the foreign key cascade
   }
 

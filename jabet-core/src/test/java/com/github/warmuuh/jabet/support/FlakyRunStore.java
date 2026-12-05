@@ -118,7 +118,7 @@ public final class FlakyRunStore implements RunStore {
   }
 
   @Override
-  public int deleteFinishedRuns(Duration retention) {
+  public List<RunId> deleteFinishedRuns(Duration retention) {
     return delegate.deleteFinishedRuns(retention);
   }
 
