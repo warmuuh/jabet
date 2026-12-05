@@ -186,7 +186,7 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   gauges: `RunStore.countUnownedRuns()` (active runs with free / expired lease) and
   `TaskExecutor.queueStats()` (`TaskQueueStats` per tree; default empty, Postgres implements it).
 - `runtime/` – `JabetRuntime` / `JabetRun` (`awaitResult(runId)` → `FinishedRun` from any pod; without persistence
-  from finished runs kept in memory for the `retention`; `JabetRun` is a stateless handle (runtime + `RunId`, #51:
+  from finished runs kept in memory for the `runRetention`; `JabetRun` is a stateless handle (runtime + `RunId`, #51:
   `awaitResult`, `signal`, `cancel`), `runtime.run(runId)` makes one for any id, `isLoaded(runId)` tells whether the
   run is loaded here; named tree registry, event-driven tick loop with one
   virtual thread per run, an internal mailbox (local events, wake-ups), optional persistence with leases and
@@ -318,8 +318,11 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   Trees using it must therefore be registered in a runtime. A task whose claim expired
   `maxAttempts` times (default 5) is set to `FAILED` by the next claiming worker (poison tasks);
   the in-memory executors never reclaim, so the SPI contract doesn't cover it. Task rows are kept after completion so
-  a new run owner can still read results, until the runtime's `retention` purges them
-  (`deleteFinishedTasks` / `RunStore.deleteFinishedRuns`, both measured with the backend's time). Database time (`now()`) is used for task claims and run
+  a new run owner can still read results. Two retentions purge them (#53, both measured with the
+  backend's time): `runRetention` deletes finished runs (`RunStore.deleteFinishedRuns` returns their
+  ids) and then all their tasks (`TaskExecutor.deleteTasksOfRuns`), the history window;
+  `taskRetention` deletes finished tasks of any run (`deleteFinishedTasks`), a correctness bound
+  that must stay above the longest pod downtime. `retention(d)` (`jabet.retention`) sets both. Database time (`now()`) is used for task claims and run
   leases (`RunStore` methods take a lease `Duration`, the store measures it); the runtime's `Clock`
   only for local timing (renewal cadence, node deadlines).
 - **Run ownership:** the lease lives on the run row of the `RunStore`. Every save checks version and

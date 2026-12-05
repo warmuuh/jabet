@@ -93,11 +93,26 @@ class JabetAutoConfigurationTest {
           assertThat(properties.idleInterval()).isEqualTo(Duration.ofMinutes(1));
           assertThat(properties.leaseDuration()).isEqualTo(Duration.ofSeconds(10));
           assertThat(properties.retention()).isEqualTo(Duration.ofDays(30));
+          assertThat(properties.runRetention()).isEqualTo(Duration.ofDays(30));
+          assertThat(properties.taskRetention()).isEqualTo(Duration.ofDays(30));
           assertThat(properties.eventExpiry()).isEqualTo(Duration.ofHours(2));
           assertThat(properties.recoverAutomatically()).isFalse();
           assertThat(properties.postgres().concurrency()).isEqualTo(8);
           assertThat(properties.postgres().claimDuration()).isEqualTo(Duration.ofSeconds(30));
           assertThat(properties.postgres().maxAttempts()).isEqualTo(3);
+        });
+  }
+
+  @Test
+  void separateRetentionsOverrideTheShorthand() {
+    runner.withPropertyValues("jabet.retention=30d", "jabet.run-retention=90d")
+        .run(context -> {
+          // when
+          JabetProperties properties = context.getBean(JabetProperties.class);
+
+          // then
+          assertThat(properties.runRetention()).isEqualTo(Duration.ofDays(90));
+          assertThat(properties.taskRetention()).isEqualTo(Duration.ofDays(30));
         });
   }
 

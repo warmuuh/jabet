@@ -71,8 +71,11 @@ public class JabetAutoConfiguration {
         .leaseDuration(properties.leaseDuration())
         .notificationRecheck(properties.notificationRecheck())
         .recoverAutomatically(properties.recoverAutomatically());
-    if (properties.retention() != null) {
-      builder.retention(properties.retention());
+    if (properties.runRetention() != null) {
+      builder.runRetention(properties.runRetention());
+    }
+    if (properties.taskRetention() != null) {
+      builder.taskRetention(properties.taskRetention());
     }
     if (properties.eventExpiry() != null) {
       builder.eventExpiry(properties.eventExpiry());

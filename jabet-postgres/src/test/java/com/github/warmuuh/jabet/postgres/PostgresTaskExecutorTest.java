@@ -85,6 +85,26 @@ class PostgresTaskExecutorTest extends AbstractTaskExecutorTest {
   }
 
   @Test
+  void deletesAllTasksOfDeletedRuns() throws Exception {
+    // given
+    PostgresTaskExecutor executor = pod("pod-a", null);
+    RunId otherRun = RunId.random();
+    TaskId first = executor.submit(request("first"), input -> null);
+    TaskId second = executor.submit(request("second"), input -> null);
+    TaskId other = executor.submit(new TaskRequest(otherRun, new TreeRef("other-tree", 1, FINGERPRINT), NODE, "x"),
+        input -> null);
+
+    // when
+    int deleted = executor.deleteTasksOfRuns(List.of(runId));
+
+    // then
+    assertThat(deleted).isEqualTo(2);
+    assertThat(executor.poll(first)).isEqualTo(new TaskStatus.Unknown());
+    assertThat(executor.poll(second)).isEqualTo(new TaskStatus.Unknown());
+    assertThat(executor.poll(other)).isEqualTo(new TaskStatus.Pending());
+  }
+
+  @Test
   void runsTaskSubmittedOnAnotherPod() throws Exception {
     // given: pod A only submits (no runtime attached), pod B has the work function
     PostgresTaskExecutor podA = pod("pod-a", null);

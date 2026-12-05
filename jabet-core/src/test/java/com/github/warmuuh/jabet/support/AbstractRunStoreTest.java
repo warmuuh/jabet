@@ -461,9 +461,10 @@ public abstract class AbstractRunStoreTest {
     store.save(runId, 0, "pod-a", "state-1", "bb-1", RunStatus.SUCCEEDED, LEASE, List.of());
 
     // when
-    store.deleteFinishedRuns(Duration.ZERO);
+    List<RunId> deleted = store.deleteFinishedRuns(Duration.ZERO);
 
     // then
+    assertThat(deleted).contains(runId); // backends may share tables with other tests
     assertThat(store.load(runId)).isEmpty();
     assertThat(store.pendingEvents(runId)).isEmpty();
   }
@@ -487,9 +488,10 @@ public abstract class AbstractRunStoreTest {
     store.save(runId, 0, "pod-a", "state-1", "bb-1", RunStatus.CANCELLED, LEASE, List.of());
 
     // when
-    store.deleteFinishedRuns(Duration.ofHours(1));
+    List<RunId> deleted = store.deleteFinishedRuns(Duration.ofHours(1));
 
     // then
+    assertThat(deleted).doesNotContain(runId);
     assertThat(store.load(runId)).isPresent();
   }
 

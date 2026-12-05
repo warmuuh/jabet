@@ -61,12 +61,22 @@ public interface TaskExecutor {
   }
 
   /**
-   * Deletes tasks that finished at least {@code retention} ago. Only executors that keep finished
-   * tasks (e.g. so that a new run owner can read results) need to implement it.
+   * Deletes tasks that finished at least {@code retention} ago, of any run. Only executors that keep
+   * finished tasks (e.g. so that a new run owner can read results) need to implement it.
    *
    * @return the number of deleted tasks
    */
   default int deleteFinishedTasks(Duration retention) {
+    return 0;
+  }
+
+  /**
+   * Deletes all tasks of the given runs, which the run store has just deleted (the run retention).
+   * Only executors that keep finished tasks need to implement it.
+   *
+   * @return the number of deleted tasks
+   */
+  default int deleteTasksOfRuns(Collection<RunId> runIds) {
     return 0;
   }
 

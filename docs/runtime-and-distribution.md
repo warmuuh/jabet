@@ -352,9 +352,13 @@ stateDiagram-v2
   doesn't notify completion listeners, because the node that cancelled has already forgotten the
   task.
 - **Rows are kept** after completion, so a new owner can still read the result of a task that
-  finished during the handover. With `JabetRuntime.Builder.retention(...)`, every pod's recovery
-  loop deletes finished tasks and finished runs (with their leftover events) about once a minute,
-  once they are older than the retention (measured with database time).
+  finished during the handover. Every pod's recovery loop purges about once a minute (measured
+  with database time): with `JabetRuntime.Builder.runRetention(...)` it deletes finished runs (with
+  their leftover events) older than it and then all tasks of these runs, which are history but no
+  longer needed for correctness; with `taskRetention(...)` it also deletes finished tasks of any run
+  once they are older than it, which bounds the table for long-running runs but must stay above the
+  longest time a pod may be down (an unread result would be lost). `retention(...)` sets both. Tasks
+  of a run whose deletion failed halfway are only removed by a task retention.
 - **Idle workers** wait on a semaphore that `jabet_task_new` notifications release. They also poll
   every `pollInterval` (1 s) in case a notification was missed. After a reconnect of the listener,
   and when a resolver attaches, all workers wake once to catch up.

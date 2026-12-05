@@ -57,7 +57,8 @@ import org.postgresql.PGNotification;
  *       and interrupts cancelled tasks. Workers also poll periodically in case a notification was
  *       missed.</li>
  *   <li>Rows are kept after completion, so a new owner of a run can still read results, until
- *       {@link #deleteFinishedTasks} removes them (the runtime's retention).</li>
+ *       {@link #deleteTasksOfRuns} (the runtime's run retention) or {@link #deleteFinishedTasks}
+ *       (its task retention) removes them.</li>
  * </ul>
  *
  * <p>With a {@link Builder#meterRegistry meter registry} it reports busy workers and capacity,
@@ -197,6 +198,17 @@ public final class PostgresTaskExecutor implements TaskExecutor, AutoCloseable {
         delete from jabet_task
          where status in ('SUCCEEDED', 'FAILED', 'CANCELLED')
            and finished_at <= now() - (? * interval '1 millisecond')""", retention.toMillis());
+  }
+
+  /** Deletes all tasks of the runs, finished or not (a deleted run can't wait for a task anymore). */
+  @Override
+  public int deleteTasksOfRuns(Collection<RunId> runIds) {
+    if (runIds.isEmpty()) {
+      return 0;
+    }
+    return jdbc.inTransaction(connection -> Jdbc.update(connection,
+        "delete from jabet_task where run_id = any(?)",
+        connection.createArrayOf("text", runIds.stream().map(RunId::id).toArray())));
   }
 
   /** Open tasks per tree version, measured with database time; tasks of unregistered trees are left out. */

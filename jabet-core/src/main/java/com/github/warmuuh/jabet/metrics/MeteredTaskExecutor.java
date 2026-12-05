@@ -96,6 +96,11 @@ public final class MeteredTaskExecutor implements TaskExecutor {
   }
 
   @Override
+  public int deleteTasksOfRuns(Collection<RunId> runIds) {
+    return delegate.deleteTasksOfRuns(runIds);
+  }
+
+  @Override
   public Map<TreeRef, TaskQueueStats> queueStats() {
     return delegate.queueStats();
   }

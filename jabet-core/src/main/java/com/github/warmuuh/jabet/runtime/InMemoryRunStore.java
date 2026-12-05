@@ -206,7 +206,7 @@ public final class InMemoryRunStore implements RunStore {
   }
 
   @Override
-  public synchronized int deleteFinishedRuns(Duration retention) {
+  public synchronized List<RunId> deleteFinishedRuns(Duration retention) {
     Instant cutoff = clock.instant().minus(retention);
     List<RunId> finished = runs.values().stream()
         .filter(entry -> entry.run().status() != RunStatus.ACTIVE && !entry.updatedAt().isAfter(cutoff))
@@ -216,7 +216,7 @@ public final class InMemoryRunStore implements RunStore {
       runs.remove(runId);
       events.remove(runId);
     });
-    return finished.size();
+    return finished;
   }
 
   @Override

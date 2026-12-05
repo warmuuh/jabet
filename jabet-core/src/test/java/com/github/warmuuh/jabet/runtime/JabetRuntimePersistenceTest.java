@@ -477,7 +477,7 @@ class JabetRuntimePersistenceTest {
     assertThat(run.awaitResult().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.CANCELLED);
     assertThat(executor.cancelledTasks()).containsExactly(task);
     assertThat(store.pendingEvents(run.id())).isEmpty();
-    assertThat(podA.isLoaded(run.id())).isFalse();
+    await(() -> !podA.isLoaded(run.id())); // the owner unloads the run after saving its outcome
     assertThat(run.cancel()).isFalse();
   }
 
@@ -636,6 +636,63 @@ class JabetRuntimePersistenceTest {
     assertThat(withinRetention).isZero();
     assertThat(afterRetention).isEqualTo(1);
     assertThat(clockedStore.load(run.id())).isEmpty();
+    assertThat(executor.deletedRuns()).containsExactly(run.id());
+    assertThat(executor.taskRetentions()).containsExactly(Duration.ofHours(1), Duration.ofHours(1));
+  }
+
+  @Test
+  void runRetentionAloneDeletesTasksOnlyWithTheirRun() throws Exception {
+    // given
+    MutableClock clock = new MutableClock();
+    InMemoryRunStore clockedStore = new InMemoryRunStore(clock);
+    JabetServices clocked = services.withClock(clock);
+    JabetRuntime pod = JabetRuntime.builder(clocked)
+        .persistence(clockedStore, codec)
+        .idleInterval(Duration.ofMinutes(1))
+        .recoverAutomatically(false)
+        .runRetention(Duration.ofHours(1))
+        .build()
+        .register(TREE, Jabet.tree(clocked, root -> root.action(bb -> { })), Investigation.class);
+    runtimes.add(pod);
+    JabetRun<Investigation> run = pod.start(TREE, new Investigation("INC-1"));
+    run.awaitResult().get(5, TimeUnit.SECONDS);
+
+    // when
+    clock.advance(Duration.ofHours(2));
+    int purged = pod.purgeFinished();
+
+    // then
+    assertThat(purged).isEqualTo(1);
+    assertThat(executor.deletedRuns()).containsExactly(run.id());
+    assertThat(executor.taskRetentions()).isEmpty();
+  }
+
+  @Test
+  void taskRetentionAloneKeepsFinishedRuns() throws Exception {
+    // given
+    MutableClock clock = new MutableClock();
+    InMemoryRunStore clockedStore = new InMemoryRunStore(clock);
+    JabetServices clocked = services.withClock(clock);
+    JabetRuntime pod = JabetRuntime.builder(clocked)
+        .persistence(clockedStore, codec)
+        .idleInterval(Duration.ofMinutes(1))
+        .recoverAutomatically(false)
+        .taskRetention(Duration.ofDays(7))
+        .build()
+        .register(TREE, Jabet.tree(clocked, root -> root.action(bb -> { })), Investigation.class);
+    runtimes.add(pod);
+    JabetRun<Investigation> run = pod.start(TREE, new Investigation("INC-1"));
+    run.awaitResult().get(5, TimeUnit.SECONDS);
+
+    // when
+    clock.advance(Duration.ofDays(30));
+    int purged = pod.purgeFinished();
+
+    // then
+    assertThat(purged).isZero();
+    assertThat(clockedStore.load(run.id())).isPresent();
+    assertThat(executor.taskRetentions()).containsExactly(Duration.ofDays(7));
+    assertThat(executor.deletedRuns()).isEmpty();
   }
 
   @Test
