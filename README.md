@@ -198,7 +198,8 @@ JabetNode<Incident, ?> tree = Jabet.<Incident>tree(root -> root
 | `resource(acquire, releaseInput, use, release)` | like `ensure`, but runs `use` and the release only if `acquire` succeeded |
 | `retry(policy, ...)` | like `retry(n, ...)`, with a `Backoff` between attempts (`RUNNING` while waiting) and `retryOn` to only retry some errors, see [Errors](#errors) |
 | `repeat(n, ...)` | runs the child `n` times; fails as soon as the child fails |
-| `repeatWhile(condition, maxIterations, ...)` | runs the child while `condition` holds (checked before every iteration); `SUCCESS` once it is false, `FAILURE` if the child fails or it still holds after `maxIterations` |
+| `repeatWhile(condition, maxIterations, ...)` | runs the child while `condition` holds (checked before every iteration; `(bb, i) -> ...` also gets the number of iterations done so far); `SUCCESS` once it is false, `FAILURE` if the child fails or it still holds after `maxIterations` |
+| `withLocal(name, initial, (local, body) -> ...)` | gives `body` a local value instead of a blackboard field, see [Locals](#locals); the body's result |
 | `forEach(items, bind, ...)` | runs the child for every element of the list `items(bb)`, one after the other; `bind(bb, element)` writes the current element to the blackboard first; fails as soon as the child fails |
 | `asyncActionWithResult(input, work, apply)` | like `asyncAction`, but `apply` returns `SUCCESS` or `FAILURE` |
 | `awaitEvent(type, [match,] apply)` | `RUNNING` until a matching event is signalled to the run; then applies it and succeeds |
@@ -247,6 +248,35 @@ reusable piece is a method returning a lambda:
 Sequence and selector remember a `RUNNING` child and resume it on the next tick. Decorators wrap
 exactly one child, e.g. `.retry(3, attempt -> attempt.sequence(...))`. `retry` and `repeat` reset
 their child between iterations, which also clears `once` caches inside it.
+
+### Locals
+
+Short-lived values of a subtree (a loop counter, one round's input, the result that only the next
+node reads) don't need a blackboard field. `withLocal` keeps such a value in its node's memory and
+hands the body a `Local<T>` handle:
+
+```java
+.withLocal("round", () -> 0, (round, b) -> b
+    .repeatWhile(bb -> bb.needsWork() && round.get() < bb.getMaxRounds(), 10, r -> r
+        .sequence(s -> s
+            .action(bb -> round.update(i -> i + 1))
+            .subtree(reviewRound()))))
+```
+
+The value is created by `initial` when the body starts, persisted with the run's `TreeState` (so
+it survives `RUNNING` ticks, restarts and takeover) and dropped when the body finishes or is
+cancelled; a reactive parent that re-ticks a finished body starts with a fresh value. The name is
+the node's label. Every `withLocal` has its own handle, so a reusable fragment can bring its own
+state, and locals of the same name in sibling or nested subtrees don't clash.
+
+`get`, `set` and `update` only work inside the body and on the ticking thread (the node binds the
+handle while it ticks its child): anywhere else, also in work that runs as a task, they throw and
+the node fails. Pass the value into a task through its `input`. Values go through the run's codec,
+so keep them codec-friendly and immutable, and change them with `set` / `update` rather than in
+place.
+
+For a plain iteration count `repeatWhile` hands it to the condition:
+`.repeatWhile((bb, i) -> i < bb.getMaxRounds(), 10, ...)`.
 
 ### Async work
 

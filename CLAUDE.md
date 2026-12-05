@@ -169,8 +169,10 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   `JabetOnFailure` (body + handler, binds the body's `Failure` into the blackboard), `JabetEnsure`
   (`ensure` / `resource`: optional acquire `…/0` + body, then a release task on every path; a
   `TaskNode`); decorators (sealed base `JabetDecorator`) `JabetInverter`, `JabetForceSuccess`,
-  `JabetForceFailure`, `JabetOnce`, `JabetRetry`, `JabetRepeat`, `JabetRepeatWhile`, `JabetForEach`,
-  `JabetTimeout`, `JabetCooldown`.
+  `JabetForceFailure`, `JabetOnce`, `JabetRetry`, `JabetRepeat`, `JabetRepeatWhile` (condition also
+  gets the iteration count), `JabetForEach`, `JabetTimeout`, `JabetCooldown`, `JabetWithLocal`
+  (`withLocal`, #50: a `Local<T>` handle whose value lives in the node's `LocalMemory`; the handle
+  owns a `ScopedValue` that the node binds while ticking its child).
   `TreeState` carries the run's `RunId`, its `TreeRef` (registered name, version + fingerprint), its
   `startedAt` (persisted, for `jabet.run.duration`), a transient wake-up request for the tick
   loop, the transient failures recorded during the tick (`takeRecordedFailures`, for metrics), plus the run's event inbox (`addEvent`, `takeEvent`, `expireEvents`; entries are
@@ -253,6 +255,9 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 - `JabetAction` calls `treeState.requestPolling()` when it returns `RUNNING`: it is the only leaf
   that relies on idle ticks, and such runs are never unloaded. A new node that returns `RUNNING`
   must wait for a task, an event or a `requestWakeUpAt` deadline, or request polling.
+- Short-lived subtree state (loop counters, one round's input, a result only the next node reads)
+  goes into `withLocal`, not into blackboard fields. Locals only work on the ticking thread inside
+  their subtree (a `ScopedValue` bound by the node); task work gets values through its input.
 - Reusable fragments (e.g. from `jabet-agentic`) are `Fragment<BB>`s that users add with
   `.subtree(fragment)` or `.subtree("label", fragment)`; fragments get the tree's services via
   `builder.services()`. Builder methods keep taking `Consumer<...>` parameters, factories return

@@ -22,6 +22,7 @@ import com.github.warmuuh.jabet.core.JabetRetry.RetryMemory;
 import com.github.warmuuh.jabet.core.JabetSelector.SelectorMemory;
 import com.github.warmuuh.jabet.core.JabetSequence.SequenceMemory;
 import com.github.warmuuh.jabet.core.JabetTimeout.TimeoutMemory;
+import com.github.warmuuh.jabet.core.JabetWithLocal.LocalMemory;
 import com.github.warmuuh.jabet.core.Choice;
 import com.github.warmuuh.jabet.core.Failure;
 import com.github.warmuuh.jabet.core.FailureKind;
@@ -78,7 +79,11 @@ public abstract class AbstractCodecTest {
         Map.entry(new NodeId("root/17"), new OnFailureMemory(true, 5)),
         Map.entry(new NodeId("root/18"), new DelayMemory(instant)),
         Map.entry(new NodeId("root/19"), new EnsureMemory(Phase.USING, "sandbox-1", null, null)),
-        Map.entry(new NodeId("root/20"), new EnsureMemory(Phase.RELEASING, new Hypothesis("held", 0.5, List.of("lock")), TickResult.FAILURE, new TaskId("task-4"))));
+        Map.entry(new NodeId("root/20"), new EnsureMemory(Phase.RELEASING, new Hypothesis("held", 0.5, List.of("lock")), TickResult.FAILURE, new TaskId("task-4"))),
+        Map.entry(new NodeId("root/21"), new LocalMemory(3)),
+        Map.entry(new NodeId("root/22"), new LocalMemory(new Hypothesis("local", 0.25, List.of("a")))),
+        Map.entry(new NodeId("root/23"), new LocalMemory(List.of(new Hypothesis("one", 0.1, List.of()),
+            new Hypothesis("two", 0.2, List.of("b"))))));
     TreeState state = TreeState.restore(RunId.random(), TREE, memory);
 
     // when
