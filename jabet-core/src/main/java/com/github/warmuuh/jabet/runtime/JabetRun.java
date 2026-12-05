@@ -31,7 +31,7 @@ public final class JabetRun<BB> {
    * Waits for the run to finish wherever it finishes, see {@link JabetRuntime#awaitResult(RunId)}.
    *
    * @return completes with status, blackboard and failure; fails if the run is unknown, the library
-   *     detects a misuse while ticking or the runtime closes first
+   *     detects a misuse while ticking or the runtime is or gets closed
    */
   public CompletableFuture<FinishedRun<BB>> awaitResult() {
     return runtime.awaitResult(id);

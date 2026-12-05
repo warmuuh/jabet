@@ -13,6 +13,7 @@ import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.core.TreeState;
+import com.github.warmuuh.jabet.exception.JabetException;
 import com.github.warmuuh.jabet.spi.JabetCodec;
 import com.github.warmuuh.jabet.spi.RunStatus;
 import com.github.warmuuh.jabet.spi.StoredRun;
@@ -29,6 +30,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterEach;
@@ -103,12 +105,14 @@ class JabetRuntimePersistenceTest {
     // when: pod A shuts down, pod B takes over and the task finishes
     podA.close();
     int recovered = podB.recoverRuns();
+    boolean loadedOnA = podA.isLoaded(runOnA.id());
+    boolean loadedOnB = podB.isLoaded(runOnA.id()); // before the task finishes, then B unloads the run
     JabetRun<Investigation> runOnB = podB.<Investigation>run(runOnA.id());
     executor.completeAll();
 
     // then
-    assertThat(podA.isLoaded(runOnA.id())).isFalse();
-    assertThat(podB.isLoaded(runOnA.id())).isTrue();
+    assertThat(loadedOnA).isFalse();
+    assertThat(loadedOnB).isTrue();
     assertThat(recovered).isEqualTo(1);
     assertThat(runOnB.awaitResult().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
     StoredRun finished = store.load(runOnA.id()).orElseThrow();
@@ -324,6 +328,28 @@ class JabetRuntimePersistenceTest {
       assertThat(failure.type()).isEqualTo(IllegalArgumentException.class.getName());
       assertThat(failure.message()).isEqualTo("no incident");
     });
+  }
+
+  @Test
+  void failsToAwaitResultAfterClose() throws Exception {
+    // given: pod A hands its run over on close, the run stays active in the store
+    JabetRuntime podA = pod("pod-a");
+    JabetRun<Investigation> run = podA.start(TREE, new Investigation("INC-1"));
+    await(() -> executor.pendingTasks().size() == 1);
+    podA.close();
+
+    // when
+    CompletableFuture<FinishedRun<Investigation>> viaRuntime = podA.awaitResult(run.id());
+    CompletableFuture<FinishedRun<Investigation>> viaHandle = podA.<Investigation>run(run.id()).awaitResult();
+
+    // then
+    assertThat(store.load(run.id()).orElseThrow().status()).isEqualTo(RunStatus.ACTIVE);
+    assertThatThrownBy(() -> viaRuntime.get(5, TimeUnit.SECONDS))
+        .isInstanceOf(ExecutionException.class)
+        .cause().isInstanceOf(JabetException.class).hasMessage("runtime closed");
+    assertThatThrownBy(() -> viaHandle.get(5, TimeUnit.SECONDS))
+        .isInstanceOf(ExecutionException.class)
+        .cause().isInstanceOf(JabetException.class).hasMessage("runtime closed");
   }
 
   @Test
