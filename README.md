@@ -193,7 +193,7 @@ JabetNode<Incident, ?> tree = Jabet.<Incident>tree(root -> root
 | `forceSuccess(...)` / `forceFailure(...)` | always `SUCCESS` / `FAILURE` once the child finishes |
 | `once(...)` | runs the child once and keeps its result until reset; for side effects in reactive branches |
 | `retry(n, ...)` | runs the child up to `n` times until it succeeds |
-| `onFailure(body, bind, handler)` | runs `body`; if it fails, `bind` writes its `Failure` to the blackboard and the result is the `handler`'s, see [Errors](#errors) |
+| `onFailure([name,] body, (failure, handler) -> ...)` | runs `body`; if it fails, runs `handler` with the body's `Failure` as a read-only [local](#locals); the result is the handler's, see [Errors](#errors) |
 | `ensure(releaseInput, body, release)` | runs `body`, then the task `release(releaseInput(bb))` on every path (success, failure, cancel); the body's result, see [Errors](#errors) |
 | `resource(acquire, releaseInput, use, release)` | like `ensure`, but runs `use` and the release only if `acquire` succeeded |
 | `retry(policy, ...)` | like `retry(n, ...)`, with a `Backoff` between attempts (`RUNNING` while waiting) and `retryOn` to only retry some errors, see [Errors](#errors) |
@@ -277,7 +277,7 @@ so keep them codec-friendly and immutable, and change them with `set` / `update`
 place.
 
 Loops provide locals too: `forEach` hands its body the current element and a named `repeat` the
-0-based iteration, both read-only (`set` throws, nest a `withLocal` for a mutable value per
+0-based iteration, both read-only (as is the `Failure` an `onFailure` handler gets) (`set` throws, nest a `withLocal` for a mutable value per
 element). Like the `withLocal` value, the element is kept in the loop's memory, so a running
 element resumes with the same element after a restart even if the list changed:
 
@@ -353,19 +353,18 @@ due; the wait is part of the persisted state, so it survives a move to another p
 filters errors: a plain `FAILURE` of the child (e.g. a judge saying "no") is always retried.
 
 To react to a failure with context, use `onFailure`. It is a fallback that knows what went wrong:
-`bind` writes the body's `Failure` to the blackboard (null if the body failed without an error),
-then the handler runs and its result is the node's result.
+the handler gets the body's `Failure` as a read-only [local](#locals) (null if the body failed
+without an error), and its result is the node's result.
 
 ```java
 .onFailure(
     body -> body.sequence("investigate", steps -> ...),
-    Incident::setFailure,
-    handler -> handler.forceFailure(notify -> notify             // tell the team, then still fail
-        .action(bb -> bb.post("Investigation failed: " + bb.getFailure().message()))))
+    (failure, handler) -> handler.forceFailure(notify -> notify  // tell the team, then still fail
+        .action(bb -> bb.post("Investigation failed: " + failure.get().message()))))
 ```
 
 A handler that succeeds has recovered, which also clears the run's recorded failure. Branch on
-`failure.kind()` in the handler to pick a strategy, e.g. a smaller model on a context-length error.
+`failure.get().kind()` in the handler to pick a strategy, e.g. a smaller model on a context-length error.
 
 To release a resource on every path, use `ensure` or `resource` instead of pairing the release by
 hand. The release also runs when a reactive parent, a `timeout` above or `run.cancel()` stops the
@@ -616,7 +615,7 @@ Jabet.tree(services, root -> root.subtree("incident", incident.fragment()));
 | `state(s, def)` with `run(body)` | the state's work, any fragment; without a body the state only evaluates its transitions or waits for its events |
 | `goTo(target[, guard])`, `goTo(label, target, guard)` | after the body: the first matching transition is taken, an unguarded one is the else |
 | `goToOneOf(targets, choose)` | goes to the state `choose` returns (e.g. proposed by an LLM); anything outside `targets` fails with `IllegalTransitionException` |
-| `onFailure(target[, bind])` | a failing body goes to `target` (the failure is cleared); without it the machine fails |
+| `onFailure(target[, bind])` | a failing body goes to `target` (the failure is cleared); `bind` writes the `Failure` to the blackboard for the next states; without it the machine fails |
 | `on(eventType[, matches][, apply], target)` | an event (`runtime.signal`) that arrives while in the state cancels its body and goes to `target`; if no `goTo` matches after the body, the state waits for its events |
 | `interrupt(eventType[, matches][, apply], target)` | the same for every state of the machine |
 | `onTransition((bb, from, to) -> ...)` | called for every transition, including entering `initial` (`from` is null) |

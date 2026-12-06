@@ -62,7 +62,7 @@ import java.util.function.Predicate;
  *
  * <p>The tree it builds (node kind {@code state-machine} at the top, {@code state} for states):
  * <pre>
- * OnFailure [state-machine]          TooManyTransitionsException after maxTransitions
+ * OnFailure [state-machine]          handler: TooManyTransitionsException after maxTransitions
  * ├── RepeatWhile                    while not final; enters initial if the state is null
  * │   └── ReactiveSelector "interrupts"            (only with interrupts)
  * │       ├── PollEvent "interrupt Cancel → ABORTED"
@@ -423,13 +423,13 @@ public final class StateMachine<BB, S extends Enum<S>> {
         .onFailure(
             loop -> loop.repeatWhile(blackboard -> enterOrContinue(blackboard, finals), max,
                 iteration -> iteration(iteration, declared)),
-            (blackboard, failure) -> {
-              if (failure == null) { // every other way to fail records a failure
+            (failure, failed) -> failed.actionWithResult("failed", blackboard -> {
+              if (failure.get() == null) { // every other way to fail records a failure
                 throw new TooManyTransitionsException("no final state reached after " + max
                     + " transitions, still in " + get.apply(blackboard));
               }
-            },
-            failed -> failed.actionWithResult("failed", blackboard -> TickResult.FAILURE))
+              return TickResult.FAILURE;
+            }))
         .kind("state-machine");
   }
 
@@ -500,15 +500,21 @@ public final class StateMachine<BB, S extends Enum<S>> {
   private void body(CompositeBuilder<BB> steps, State<BB, S> state) {
     S target = state.failureTarget();
     if (target != null) {
-      steps.onFailure("body", state.body(), state.bindFailure(), handler -> handler
-          .action("→ " + target, blackboard -> transition(blackboard, state.state(), target)));
+      // the target state is outside the handler, so the failure goes to the blackboard
+      steps.onFailure("body", state.body(), (failure, handler) -> handler
+          .action("→ " + target, blackboard -> {
+            state.bindFailure().accept(blackboard, failure.get());
+            transition(blackboard, state.state(), target);
+          }));
     } else {
       // record plain FAILUREs too, so that the machine can tell them from too many transitions
-      steps.onFailure("body", state.body(), (blackboard, failure) -> {
-        if (failure == null) {
-          throw new StateFailedException("state " + state.state() + " failed");
-        }
-      }, failed -> failed.actionWithResult("failed", blackboard -> TickResult.FAILURE));
+      steps.onFailure("body", state.body(), (failure, failed) -> failed
+          .actionWithResult("failed", blackboard -> {
+            if (failure.get() == null) {
+              throw new StateFailedException("state " + state.state() + " failed");
+            }
+            return TickResult.FAILURE;
+          }));
     }
   }
 

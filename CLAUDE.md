@@ -89,7 +89,7 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   blackboard (`over(get, set)`), declared with `state(s, StateBuilder)` (`run`, `goTo`,
   `goToOneOf`, `onFailure`, `on(eventType, ...)`), plus `interrupt`s and `onTransition`; immutable,
   `validate()` / `fragment()` / `transitions()` / `toMermaid()`. Compiled from core nodes only (no
-  new node class): `onFailure` (records `TooManyTransitionsException` when the inner loop fails
+  new node class): `onFailure` (its "failed" handler records `TooManyTransitionsException` when the inner loop fails
   without a failure) → `repeatWhile` (enters `initial` in its condition) → optional
   `reactiveSelector` of interrupt `pollEvent`s → `selector "dispatch"` with one `sequence` per state
   (`condition`, optional `reactiveSelector "events"`, body wrapped in `onFailure`, `selector
@@ -166,7 +166,7 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   `JabetFireAndForget` (submits a `SideEffect` as a `skipNotify` task and succeeds, no memory); composites
   `JabetSequence`, `JabetSelector`, `JabetParallel`, `JabetReactiveSequence`, `JabetReactiveSelector`,
   `JabetChoose` (decision as a task, input `Choice`, result mapped to the index by `apply`),
-  `JabetOnFailure` (body + handler, binds the body's `Failure` into the blackboard), `JabetEnsure`
+  `JabetOnFailure` (body + handler; keeps the body's `Failure` in `OnFailureMemory` and hands it to the handler as a read-only `Local`, #65), `JabetEnsure`
   (`ensure` / `resource`: optional acquire `…/0` + body, then a release task on every path; a
   `TaskNode`); decorators (sealed base `JabetDecorator`) `JabetInverter`, `JabetForceSuccess`,
   `JabetForceFailure`, `JabetOnce`, `JabetRetry`, `JabetRepeat`, `JabetRepeatWhile` (condition also
@@ -174,7 +174,7 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   (`withLocal`, #50: a `Local<T>` handle whose value lives in the node's `LocalMemory`; the handle
   owns a `ScopedValue` that the node binds while ticking its child; nodes that own a local's value
   implement the package-private sealed `LocalScope`: `JabetWithLocal`, `JabetForEach` (element) and a
-  named `JabetRepeat` (iteration), #57; the loop locals are read-only).
+  named `JabetRepeat` (iteration), #57, and `JabetOnFailure` (the failure, #65); these locals are read-only).
   `TreeState` carries the run's `RunId`, its `TreeRef` (registered name, version + fingerprint), its
   `startedAt` (persisted, for `jabet.run.duration`), a transient wake-up request for the tick
   loop, the transient failures recorded during the tick (`takeRecordedFailures`, for metrics), plus the run's event inbox (`addEvent`, `takeEvent`, `expireEvents`; entries are
@@ -396,6 +396,9 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 - **`onFailure`** is a core node (`JabetOnFailure`, two children: body `…/0`, handler `…/1`), not
   composed from others, because a handler needs the `TreeState`'s failure, which leaves can't read.
   The handler's result is the result (selector semantics); a recovering handler clears the failure.
+  The failure reaches the handler as a read-only `Local<Failure>` (#65), not via a blackboard
+  `bind`; only `jabet-fsm`'s `StateBuilder.onFailure(target, bind)` keeps a `bind`, because the
+  target state is outside the handler's scope.
 - **`ensure` / `resource`** (#48, `JabetEnsure`): the cleanup is a `SideEffect` run as a task, not
   a subtree, because `cancel` is synchronous and has no blackboard. Its input is read once (after
   `acquire` / when the body starts) and kept in memory. After the body finished the node waits for

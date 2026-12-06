@@ -148,32 +148,34 @@ lost tasks), or matching `f.type()` against a specific exception class name.
 
 `timeout(duration, child)` cancels the child and fails once the deadline passes. The deadline is
 absolute and persisted. **A timeout records no `Failure`**: it is a plain `FAILURE`, so `retryOn`
-retries it and `onFailure` binds `null` for it. The same holds for `Llm.budget` running out.
+retries it and an `onFailure` handler gets `null` for it. The same holds for `Llm.budget` running out.
 
 ### `onFailure`: handling with context
 
-`onFailure(body, bind, handler)` is a fallback that knows what went wrong:
+`onFailure([name,] body, (failure, handler) -> ...)` is a fallback that knows what went wrong:
 
 1. It runs `body`. If the body succeeds, so does the node, and the handler doesn't run.
-2. If the body fails, `bind` writes the body's `Failure` to the blackboard. It gets `null` if the
-   body failed without an error.
+2. If the body fails, the node keeps the body's `Failure` in its memory and hands it to the
+   handler as a read-only `Local<Failure>` (see Locals in the README). It is `null` if the body
+   failed without an error.
 3. The handler runs, and **its result is the node's result**, like a selector's fallback.
    `SUCCESS` means it recovered, which also clears the run's recorded failure. To only react and
    still fail, wrap the handler in `forceFailure`.
 
-The failure is bound to the blackboard because only the
-ticking thread may touch the blackboard. Leaves, including the handler's async work, never see
-the `TreeState`. The blackboard field must survive the codec; `Failure` is a plain record, which
-both codecs handle.
+Like every local, the failure is only readable on the ticking thread inside the handler: leaves'
+code that runs as a task never sees the `TreeState`, so pass what a task needs through its
+`input`. It is persisted with the run (`Failure` is a plain record, which both codecs handle), so
+a handler that is still running after a restart or takeover reads the same failure. No blackboard
+field is needed; if later steps outside the handler need the failure, write it to the blackboard
+in the handler (`h.action(bb -> bb.setFailure(failure.get()))`).
 
 **Notify and still fail.** Posting is a tool call, so it is an async action:
 
 ```java
 .onFailure(
     body -> body.sequence("investigate", steps -> ...),
-    Incident::setFailure,
-    handler -> handler.forceFailure(notify -> notify
-        .asyncAction(bb -> "Investigation failed: " + describe(bb.getFailure()),
+    (failure, handler) -> handler.forceFailure(notify -> notify
+        .asyncAction(bb -> "Investigation failed: " + describe(failure.get()),
             tools.chat()::post, (bb, sent) -> { }))))
 
 static String describe(Failure failure) {
@@ -185,19 +187,19 @@ static String describe(Failure failure) {
 outcome. Approving recovers and rejecting fails:
 
 ```java
-handler -> handler.subtree(Human.approval(humans, "continue-after-failure",
-    bb -> "Investigation failed (" + describe(bb.getFailure()) + "). Mark as handled?",
+(failure, handler) -> handler.subtree(Human.approval(humans, "continue-after-failure",
+    bb -> "Investigation failed (" + describe(failure.get()) + "). Mark as handled?",
     Incident::recordDecision))
 ```
 
 **Choose a strategy by error.** The handler is an ordinary subtree, so a selector with conditions
-on the bound failure picks the strategy:
+on the failure picks the strategy:
 
 ```java
-handler -> handler.selector(strategies -> strategies
+(failure, handler) -> handler.selector(strategies -> strategies
     .sequence(smaller -> smaller
-        .condition(bb -> bb.getFailure() != null
-            && "com.example.ContextTooLongException".equals(bb.getFailure().type()))
+        .condition(bb -> failure.get() != null
+            && "com.example.ContextTooLongException".equals(failure.get().type()))
         .subtree(smallModel.call(Prompts::summarize).thenApply(Incident::setSummary)))
     .forceFailure(giveUp -> giveUp.subtree(notifyTeam())))
 ```
