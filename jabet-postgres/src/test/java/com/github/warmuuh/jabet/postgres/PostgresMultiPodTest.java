@@ -25,7 +25,6 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -167,7 +166,7 @@ class PostgresMultiPodTest {
     Tags tags = JabetMetrics.treeTags(gone).and(JabetMetrics.TAG_FINGERPRINT, gone.fingerprint());
     assertThat(registry.get(JabetMetrics.CLUSTER_RUNS_ORPHANED).tags(tags).gauge().value()).isEqualTo(1);
     assertThat(registry.get(JabetMetrics.CLUSTER_TASKS_ORPHANED).tags(tags).gauge().value()).isEqualTo(1);
-    assertThat(pod.health().orphanedTasks()).isEqualTo(Map.of(gone, 1L));
+    assertThat(pod.health().orphanedTasks()).containsEntry(gone, 1L); // the table is shared with other tests
     assertThat(pod.livePods()).extracting(LivePod::owner).contains("pod-a-" + treeName);
   }
 
