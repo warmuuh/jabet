@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.exception.RunConflictException;
+import com.github.warmuuh.jabet.spi.LivePod;
 import com.github.warmuuh.jabet.spi.ParkedRun;
 import com.github.warmuuh.jabet.spi.RunEventListener;
 import com.github.warmuuh.jabet.spi.RunStatus;
@@ -16,6 +17,7 @@ import com.github.warmuuh.jabet.spi.TaskId;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.AfterEach;
@@ -493,6 +495,83 @@ public abstract class AbstractRunStoreTest {
     // then
     assertThat(deleted).doesNotContain(runId);
     assertThat(store.load(runId)).isPresent();
+  }
+
+  @Test
+  void listsPodsWithTheirTrees() {
+    // given
+    String pod = "pod-" + runId.id();
+    TreeRef v2 = new TreeRef("investigation", 2, "fedcba9876543210");
+
+    // when
+    store.heartbeat(pod, Set.of(TREE, v2), LEASE);
+
+    // then
+    assertThat(livePod(pod)).hasValueSatisfying(live -> {
+      assertThat(live.trees()).containsExactlyInAnyOrder(TREE, v2);
+      assertThat(live.lastSeen()).isNotNull();
+    });
+  }
+
+  @Test
+  void heartbeatReplacesTheTreesOfThePod() {
+    // given
+    String pod = "pod-" + runId.id();
+    TreeRef v2 = new TreeRef("investigation", 2, "fedcba9876543210");
+    store.heartbeat(pod, Set.of(TREE), LEASE);
+
+    // when
+    store.heartbeat(pod, Set.of(v2), LEASE);
+
+    // then
+    assertThat(livePod(pod)).map(LivePod::trees).hasValue(Set.of(v2));
+  }
+
+  @Test
+  void listsPodWithoutTrees() {
+    // given
+    String pod = "pod-" + runId.id();
+
+    // when
+    store.heartbeat(pod, Set.of(), LEASE);
+
+    // then
+    assertThat(livePod(pod)).map(LivePod::trees).hasValue(Set.of());
+  }
+
+  @Test
+  void podsExpireAfterThePodTimeout() {
+    // given
+    String pod = "pod-" + runId.id();
+    String other = "other-" + runId.id();
+    store.heartbeat(pod, Set.of(TREE), LEASE);
+
+    // when: another pod's heartbeat cleans up pods not seen within its (zero) timeout
+    List<LivePod> expired = store.livePods(EXPIRED);
+    store.heartbeat(other, Set.of(TREE), EXPIRED);
+
+    // then
+    assertThat(expired).extracting(LivePod::owner).doesNotContain(pod);
+    assertThat(livePod(pod)).isEmpty();
+    assertThat(livePod(other)).isPresent();
+  }
+
+  @Test
+  void removesPod() {
+    // given
+    String pod = "pod-" + runId.id();
+    store.heartbeat(pod, Set.of(TREE), LEASE);
+
+    // when
+    store.removePod(pod);
+    store.removePod("unknown-" + runId.id());
+
+    // then
+    assertThat(livePod(pod)).isEmpty();
+  }
+
+  private Optional<LivePod> livePod(String owner) {
+    return store.livePods(LEASE).stream().filter(pod -> pod.owner().equals(owner)).findFirst();
   }
 
   private RunId createRun() {

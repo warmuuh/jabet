@@ -23,6 +23,10 @@ import java.util.Set;
  * <p>Runs that only wait can be <em>parked</em> ({@link #park}): saved and without owner, but not up
  * for takeover. Runtimes load them again when something happens to them; {@link #findParkedRuns}
  * is the fallback for notifications that got lost or reached no pod that cares.
+ *
+ * <p>Finally it keeps a registry of live pods ({@link #heartbeat}, {@link #livePods}): which runtimes
+ * are alive and which trees they have registered, so that runs and tasks of trees no pod has can be
+ * told apart from a deployment where pods deliberately run different trees.
  */
 public interface RunStore extends AutoCloseable {
 
@@ -113,6 +117,20 @@ public interface RunStore extends AutoCloseable {
    * @return the ids of the deleted runs, so that their tasks can be deleted as well
    */
   List<RunId> deleteFinishedRuns(Duration retention);
+
+  /**
+   * Records that {@code owner} is alive and has {@code trees} registered, replacing its earlier
+   * entry (trees it doesn't send anymore disappear). The time of the heartbeat is the store's own
+   * time. Also deletes the entries of other pods not seen within {@code podTimeout}, so the
+   * registry cleans itself up.
+   */
+  void heartbeat(String owner, Set<TreeRef> trees, Duration podTimeout);
+
+  /** Removes the entry of {@code owner}, e.g. when its runtime closes; no-op if there is none. */
+  void removePod(String owner);
+
+  /** Pods whose last heartbeat is less than {@code podTimeout} ago (store time), with their trees. */
+  List<LivePod> livePods(Duration podTimeout);
 
   void addEventListener(RunEventListener listener);
 

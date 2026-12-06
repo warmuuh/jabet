@@ -63,7 +63,7 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   non-concrete types, but not collections and maps, so `List.of` still decodes; checked by
   `allowedValueTypes`); decoding loads named classes, so stored data must be trusted.
 - `jabet-postgres` – `PostgresRunStore`, `PostgresTaskExecutor`, `JabetPostgresSchema` (DDL in
-  `schema.sql`), plain JDBC via the package-private `Jdbc` helper. Tests use Testcontainers
+  `schema.sql`; pod registry in `jabet_pod` + `jabet_pod_tree`, cascade on delete), plain JDBC via the package-private `Jdbc` helper. Tests use Testcontainers
   (`PostgresTestDatabase`, one shared container; needs Docker) and isolate themselves through
   unique tree names / run ids, since the tables are shared between tests.
 - `jabet-agentic` – fragments in `com.github.warmuuh.jabet.agentic`: `Human` (approval / input /
@@ -187,6 +187,8 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   `StoredRun`, `RunStatus`, `StoredEvent`, `RunEventListener`), `JabetCodec`. For the cluster
   gauges: `RunStore.countUnownedRuns()` (active runs with free / expired lease) and
   `TaskExecutor.queueStats()` (`TaskQueueStats` per tree; default empty, Postgres implements it).
+  Pod registry (#38): `RunStore.heartbeat(owner, trees, podTimeout)` / `removePod` / `livePods`
+  (`LivePod`); the runtime computes orphaned work from it (see Architecture decisions).
 - `runtime/` – `JabetRuntime` / `JabetRun` (`awaitResult(runId)` → `FinishedRun` from any pod; without persistence
   from finished runs kept in memory for the `runRetention`; `JabetRun` is a stateless handle (runtime + `RunId`, #51:
   `awaitResult`, `signal`, `cancel`), `runtime.run(runId)` makes one for any id, `isLoaded(runId)` tells whether the
@@ -253,7 +255,8 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   (the Postgres store waits until `LISTEN` is active). The runtime still rechecks pending events
   on idle wake-ups (every `notificationRecheck`), so a lost notification only delays an event.
   `park` releases without notifying and keeps the run out of takeover candidates / unowned counts
-  until `tryAcquire` unparks it; `findParkedRuns` lists due ones (store time) first.
+  until `tryAcquire` unparks it; `findParkedRuns` lists due ones (store time) first. `heartbeat`
+  replaces the pod's entry (store time) and deletes *other* pods' expired entries, never its own.
 - `TaskExecutor.finishedTasks(ids)` must not change the tasks (`poll` still returns their
   status afterwards) and counts unknown tasks as finished; the default (empty set) means "can't
   tell", parked runs then only wake up through listeners.
@@ -295,6 +298,15 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   the store knows are opt-in cluster gauges (`Builder.clusterMetrics(interval)`, polled in the
   background and cached, aggregate with `max`). `runtime.health()` (`RuntimeHealth`) backs the
   starter's health indicator.
+- **Orphaned work** (#38): every runtime with persistence heartbeats its registered trees into the
+  `RunStore` (every lease / 3, after `register`, on its own thread even without automatic recovery;
+  `close()` removes the entry; live = seen within `podTimeout`, default 3 × lease). The cluster
+  refresh computes orphans in the runtime (no extra store count query): `countActiveRuns()` and
+  `queueStats()` pending minus the trees of live pods (plus its own). Gauges
+  `jabet.cluster.runs.orphaned` / `jabet.cluster.tasks.orphaned` carry a `fingerprint` tag;
+  `RuntimeHealth.orphanedRuns/orphanedTasks` are the cached values. Orphans never make health
+  `DOWN` (restarting doesn't fix them); rolling deployments are handled by an alert delay, not a
+  grace period. The registry is not used for takeover decisions.
 - **Concurrency:** nodes are immutable and safe to share between threads. A `TreeState` is not
   thread-safe: exactly one thread ticks a given run at a time (across pods enforced by the `RunStore` lease).
 - **Node IDs depend on structure.** Inserting, removing or reordering a node shifts the IDs of its

@@ -76,3 +76,17 @@ create table if not exists jabet_run_event (
 );
 
 create index if not exists jabet_run_event_run on jabet_run_event (run_id, event_id);
+
+-- live pods and the trees they have registered (RunStore.heartbeat), to detect orphaned work
+create table if not exists jabet_pod (
+    owner     text primary key,
+    last_seen timestamptz not null
+);
+
+create table if not exists jabet_pod_tree (
+    owner            text not null references jabet_pod (owner) on delete cascade,
+    tree_name        text not null,
+    tree_version     int  not null,
+    tree_fingerprint text not null,
+    primary key (owner, tree_name, tree_version, tree_fingerprint)
+);

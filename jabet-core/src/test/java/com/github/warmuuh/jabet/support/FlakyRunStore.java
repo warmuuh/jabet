@@ -2,6 +2,7 @@ package com.github.warmuuh.jabet.support;
 
 import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.core.TreeRef;
+import com.github.warmuuh.jabet.spi.LivePod;
 import com.github.warmuuh.jabet.spi.ParkedRun;
 import com.github.warmuuh.jabet.spi.RunEventListener;
 import com.github.warmuuh.jabet.spi.RunStatus;
@@ -36,7 +37,7 @@ public final class FlakyRunStore implements RunStore {
     failingSaves.set(count);
   }
 
-  /** Saves, loads and event reads fail until {@code down(false)}. */
+  /** Saves, loads, event reads and heartbeats fail until {@code down(false)}. */
   public void down(boolean down) {
     this.down.set(down);
   }
@@ -120,6 +121,24 @@ public final class FlakyRunStore implements RunStore {
   @Override
   public List<RunId> deleteFinishedRuns(Duration retention) {
     return delegate.deleteFinishedRuns(retention);
+  }
+
+  @Override
+  public void heartbeat(String owner, Set<TreeRef> trees, Duration podTimeout) {
+    if (down.get()) {
+      throw new IllegalStateException("store unavailable");
+    }
+    delegate.heartbeat(owner, trees, podTimeout);
+  }
+
+  @Override
+  public void removePod(String owner) {
+    delegate.removePod(owner);
+  }
+
+  @Override
+  public List<LivePod> livePods(Duration podTimeout) {
+    return delegate.livePods(podTimeout);
   }
 
   @Override

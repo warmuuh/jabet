@@ -3,6 +3,7 @@ package com.github.warmuuh.jabet.spring;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.github.warmuuh.jabet.JabetServices;
+import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.jackson.JacksonCodec;
 import com.github.warmuuh.jabet.metrics.JabetMetrics;
@@ -26,6 +27,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
@@ -294,6 +296,32 @@ class JabetAutoConfigurationTest {
           assertThat(health.getStatus()).isEqualTo(Status.UP);
           assertThat(health.getDetails()).containsEntry("trees", List.of("greeting v1"))
               .containsEntry("activeRuns", 0);
+        });
+  }
+
+  @Test
+  void reportsOrphanedRunsInHealthDetails() {
+    // given: a run of a tree that no instance has registered
+    InMemoryRunStore store = new InMemoryRunStore();
+    TreeRef gone = new TreeRef("gone", 3, "0123456789abcdef");
+    store.create(new StoredRun(RunId.random(), gone, "state", "bb", 0,
+        RunStatus.ACTIVE), "dead-pod", Duration.ZERO);
+    runner.withConfiguration(AutoConfigurations.of(JabetHealthAutoConfiguration.class))
+        .withPropertyValues("jabet.pod-timeout=5m")
+        .withBean(RunStore.class, () -> store)
+        .withBean("greeting", JabetTreeDefinition.class, () -> Greeting.tree("greeting"))
+        .run(context -> {
+          context.getBean(JabetRuntime.class).refreshClusterMetrics();
+
+          // when
+          Health health = context.getBean(JabetHealthIndicator.class).health(true);
+
+          // then
+          assertThat(health.getStatus()).isEqualTo(Status.UP);
+          assertThat(health.getDetails())
+              .containsEntry("orphanedRuns", Map.of("gone@3:0123456789abcdef", 1L))
+              .doesNotContainKey("orphanedTasks");
+          assertThat(context.getBean(JabetProperties.class).podTimeout()).isEqualTo(Duration.ofMinutes(5));
         });
   }
 

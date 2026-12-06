@@ -15,6 +15,7 @@ import com.github.warmuuh.jabet.exception.JabetException;
 import com.github.warmuuh.jabet.exception.RunConflictException;
 import com.github.warmuuh.jabet.metrics.JabetMetrics;
 import com.github.warmuuh.jabet.spi.JabetCodec;
+import com.github.warmuuh.jabet.spi.LivePod;
 import com.github.warmuuh.jabet.spi.ParkedRun;
 import com.github.warmuuh.jabet.spi.RunEventListener;
 import com.github.warmuuh.jabet.spi.RunStatus;
@@ -89,6 +90,8 @@ public final class JabetRuntime implements AutoCloseable {
   private static final Duration DEFAULT_NOTIFICATION_RECHECK = Duration.ofSeconds(30);
   /** Default of {@link Builder#unloadAfter}, in lease durations. */
   private static final int DEFAULT_UNLOAD_AFTER_LEASES = 3;
+  /** Default of {@link Builder#podTimeout}, in lease durations. */
+  private static final int DEFAULT_POD_TIMEOUT_LEASES = 3;
   /** Value in {@link #parkedRuns} for runs without a wake-up time. */
   private static final Instant NO_WAKE_UP = Instant.MAX;
   private static final Duration CLOSE_TIMEOUT = Duration.ofSeconds(10);
@@ -142,6 +145,13 @@ public final class JabetRuntime implements AutoCloseable {
   private final Duration leaseDuration;
   private final RuntimeMetrics metrics;
   private final Thread clusterMetricsThread;
+  private final Duration podTimeout;
+  private final Thread heartbeatThread;
+  /** Serializes heartbeats (a stale tree set must not overwrite a newer one) and the removal on close. */
+  private final Object heartbeatLock = new Object();
+  /** Orphaned work as of the last cluster refresh, for {@link #health()}. */
+  private volatile Map<TreeRef, Long> orphanedRuns = Map.of();
+  private volatile Map<TreeRef, Long> orphanedTasks = Map.of();
   /** Registered trees by name and version. */
   private final ConcurrentMap<String, ConcurrentNavigableMap<Integer, Registration<?>>> registry =
       new ConcurrentHashMap<>();
@@ -235,6 +245,8 @@ public final class JabetRuntime implements AutoCloseable {
     this.runRetention = builder.runRetention;
     this.taskRetention = builder.taskRetention;
     this.leaseDuration = builder.leaseDuration;
+    this.podTimeout = builder.podTimeout != null ? builder.podTimeout
+        : builder.leaseDuration.multipliedBy(DEFAULT_POD_TIMEOUT_LEASES);
     this.metrics = new RuntimeMetrics(services.meterRegistry());
     services.taskExecutor().addCompletionListener(completionListener);
     services.taskExecutor().attach(workResolver);
@@ -248,6 +260,9 @@ public final class JabetRuntime implements AutoCloseable {
     this.clusterMetricsThread = builder.clusterMetricsInterval == null ? null
         : Thread.ofVirtual().name("jabet-cluster-metrics-" + builder.owner)
             .start(() -> clusterMetricsLoop(builder.clusterMetricsInterval));
+    // also without automatic recovery, so that such a pod isn't taken for gone
+    this.heartbeatThread = persistence == null ? null
+        : Thread.ofVirtual().name("jabet-heartbeat-" + builder.owner).start(this::heartbeatLoop);
   }
 
   public static Builder builder(JabetServices services) {
@@ -284,6 +299,13 @@ public final class JabetRuntime implements AutoCloseable {
       throw new JabetException("version " + version + " of tree " + name + " is already registered");
     }
     metrics.treeRegistered(registration.ref());
+    if (persistence != null) {
+      try {
+        heartbeat(); // other pods see the new tree right away
+      } catch (RuntimeException e) {
+        metrics.storeError("heartbeat"); // the heartbeat loop sends it again
+      }
+    }
     return this;
   }
 
@@ -510,7 +532,33 @@ public final class JabetRuntime implements AutoCloseable {
     }
     Instant stuckSince = services.clock().instant().minus(leaseDuration);
     int stuck = (int) runs.values().stream().filter(run -> run.tickingSince(stuckSince)).count();
-    return new RuntimeHealth(!closed, storeError, runs.size(), stuck, registeredTrees());
+    return new RuntimeHealth(!closed, storeError, runs.size(), stuck, registeredTrees(),
+        orphanedRuns, orphanedTasks);
+  }
+
+  /**
+   * Tells the store that this runtime is alive and which trees it has registered
+   * ({@link RunStore#heartbeat}). Runs automatically with persistence, every third of the lease
+   * duration and after each {@link #register}; public for tests and manual use. No-op without
+   * persistence or once closed.
+   */
+  public void heartbeat() {
+    if (persistence == null) {
+      return;
+    }
+    synchronized (heartbeatLock) {
+      if (!closed) {
+        persistence.store().heartbeat(persistence.owner(), registeredTrees(), podTimeout);
+      }
+    }
+  }
+
+  /**
+   * The runtimes (of all pods sharing the store) that sent a heartbeat within the
+   * {@link Builder#podTimeout pod timeout}, with their registered trees; empty without persistence.
+   */
+  public List<LivePod> livePods() {
+    return persistence == null ? List.of() : persistence.store().livePods(podTimeout);
   }
 
   /**
@@ -616,6 +664,9 @@ public final class JabetRuntime implements AutoCloseable {
     if (clusterMetricsThread != null) {
       clusterMetricsThread.interrupt();
     }
+    if (heartbeatThread != null) {
+      heartbeatThread.interrupt();
+    }
     runs.values().forEach(run -> {
       if (persistence != null) {
         run.handOver();
@@ -637,6 +688,13 @@ public final class JabetRuntime implements AutoCloseable {
     services.taskExecutor().removeCompletionListener(completionListener);
     if (persistence != null) {
       persistence.store().removeEventListener(eventListener);
+      synchronized (heartbeatLock) { // no heartbeat after this: closed is set
+        try {
+          persistence.store().removePod(persistence.owner());
+        } catch (RuntimeException e) {
+          metrics.storeError("heartbeat"); // the entry expires after the pod timeout
+        }
+      }
     }
     metrics.close();
   }
@@ -777,6 +835,25 @@ public final class JabetRuntime implements AutoCloseable {
     }
   }
 
+  private void heartbeatLoop() {
+    Duration interval = persistence.leaseDuration().dividedBy(3);
+    while (!Thread.currentThread().isInterrupted()) {
+      try {
+        heartbeat();
+        Thread.sleep(interval);
+      } catch (InterruptedException e) {
+        return;
+      } catch (RuntimeException e) {
+        metrics.storeError("heartbeat"); // try again at the next interval
+        try {
+          Thread.sleep(interval);
+        } catch (InterruptedException interrupted) {
+          return;
+        }
+      }
+    }
+  }
+
   /** Polls the store (and executor) for the cluster gauges, see {@link Builder#clusterMetrics}. */
   private void clusterMetricsLoop(Duration interval) {
     while (!Thread.currentThread().isInterrupted()) {
@@ -799,12 +876,32 @@ public final class JabetRuntime implements AutoCloseable {
   /**
    * Updates the cluster gauges once; runs in the background with {@link Builder#clusterMetrics}.
    * Registered trees without runs or tasks report 0.
+   *
+   * <p>With persistence it also finds <em>orphaned</em> work: active runs and pending tasks of tree
+   * versions that no live pod ({@link #livePods}) has registered, so that no pod will ever process
+   * them. They are reported as gauges and in {@link #health()}.
    */
   public void refreshClusterMetrics() {
     Map<TreeRef, Long> active = new HashMap<>(countActiveRuns());
     Map<TreeRef, Long> unowned = new HashMap<>(
         persistence == null ? Map.of() : persistence.store().countUnownedRuns());
     Map<TreeRef, TaskQueueStats> tasks = new HashMap<>(services.taskExecutor().queueStats());
+    Map<TreeRef, Long> runOrphans = new HashMap<>();
+    Map<TreeRef, Long> taskOrphans = new HashMap<>();
+    if (persistence != null) {
+      Set<TreeRef> live = registeredTrees(); // this pod is alive, whether its heartbeat got through or not
+      livePods().forEach(pod -> live.addAll(pod.trees()));
+      active.forEach((tree, count) -> {
+        if (count > 0 && !live.contains(tree)) {
+          runOrphans.put(tree, count);
+        }
+      });
+      tasks.forEach((tree, stats) -> {
+        if (stats.pending() > 0 && !live.contains(tree)) {
+          taskOrphans.put(tree, stats.pending());
+        }
+      });
+    }
     registeredTrees().forEach(tree -> {
       active.putIfAbsent(tree, 0L);
       unowned.putIfAbsent(tree, 0L);
@@ -812,6 +909,9 @@ public final class JabetRuntime implements AutoCloseable {
     });
     metrics.clusterRuns(active, unowned);
     metrics.clusterTasks(tasks);
+    metrics.clusterOrphans(runOrphans, taskOrphans);
+    orphanedRuns = Map.copyOf(runOrphans);
+    orphanedTasks = Map.copyOf(taskOrphans);
   }
 
   @SuppressWarnings("unchecked")
@@ -865,6 +965,7 @@ public final class JabetRuntime implements AutoCloseable {
     private Duration taskRetention;
     private Duration eventExpiry;
     private Duration clusterMetricsInterval;
+    private Duration podTimeout;
 
     private Builder(JabetServices services) {
       this.services = services;
@@ -935,6 +1036,18 @@ public final class JabetRuntime implements AutoCloseable {
     /** How long a lease lasts without renewal (default 30 seconds). */
     public Builder leaseDuration(Duration leaseDuration) {
       this.leaseDuration = leaseDuration;
+      return this;
+    }
+
+    /**
+     * How long after its last heartbeat a runtime still counts as live (default 3 lease durations).
+     * Runtimes send a heartbeat with their registered trees every third of the lease duration;
+     * active runs and pending tasks of trees that no live runtime has registered count as orphaned
+     * (see {@link JabetRuntime#refreshClusterMetrics}). Only applies with persistence.
+     */
+    public Builder podTimeout(Duration podTimeout) {
+      requirePositive("podTimeout", podTimeout);
+      this.podTimeout = podTimeout;
       return this;
     }
 

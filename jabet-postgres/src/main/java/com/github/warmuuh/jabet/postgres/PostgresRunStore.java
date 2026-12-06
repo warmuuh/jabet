@@ -3,6 +3,7 @@ package com.github.warmuuh.jabet.postgres;
 import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.exception.RunConflictException;
+import com.github.warmuuh.jabet.spi.LivePod;
 import com.github.warmuuh.jabet.spi.ParkedRun;
 import com.github.warmuuh.jabet.spi.RunEventListener;
 import com.github.warmuuh.jabet.spi.RunStatus;
@@ -18,6 +19,8 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -38,6 +41,9 @@ import org.postgresql.PGNotification;
  * (the listening connection is opened with the first listener; {@link #close()} it on shutdown).
  * Notifications missed during a reconnect are caught up by the runtime, which rechecks pending
  * events of idle runs from time to time and looks for parked runs that are due.
+ *
+ * <p>The pod registry lives in {@code jabet_pod} (owner, last heartbeat in database time) and
+ * {@code jabet_pod_tree} (its registered trees).
  */
 public final class PostgresRunStore implements RunStore {
 
@@ -231,6 +237,61 @@ public final class PostgresRunStore implements RunStore {
         returning run_id""",
         row -> new RunId(row.getString("run_id")),
         retention.toMillis()); // events are deleted by the foreign key cascade
+  }
+
+  @Override
+  public void heartbeat(String owner, Set<TreeRef> trees, Duration podTimeout) {
+    jdbc.inTransaction(connection -> {
+      Jdbc.update(connection, """
+          insert into jabet_pod (owner, last_seen) values (?, now())
+          on conflict (owner) do update set last_seen = now()""", owner);
+      Jdbc.update(connection, "delete from jabet_pod_tree where owner = ?", owner);
+      if (!trees.isEmpty()) {
+        Jdbc.update(connection, """
+            insert into jabet_pod_tree (owner, tree_name, tree_version, tree_fingerprint)
+            select ?, * from unnest(?::text[], ?::int[], ?::text[])""",
+            owner, TreeRefs.names(connection, trees), TreeRefs.versions(connection, trees),
+            TreeRefs.fingerprints(connection, trees));
+      }
+      return null;
+    });
+    // separately and skipping locked rows, so that pods cleaning up at the same time never wait for
+    // each other (e.g. after an outage that let all entries expire)
+    jdbc.update("""
+        delete from jabet_pod where owner in (
+          select owner from jabet_pod
+           where last_seen <= now() - (? * interval '1 millisecond') and owner <> ?
+           for update skip locked)""", podTimeout.toMillis(), owner);
+  }
+
+  @Override
+  public void removePod(String owner) {
+    jdbc.update("delete from jabet_pod where owner = ?", owner);
+  }
+
+  @Override
+  public List<LivePod> livePods(Duration podTimeout) {
+    record Row(String owner, Instant lastSeen, TreeRef tree) {}
+    List<Row> rows = jdbc.query("""
+        select p.owner, p.last_seen, t.tree_name, t.tree_version, t.tree_fingerprint
+          from jabet_pod p left join jabet_pod_tree t on t.owner = p.owner
+         where p.last_seen > now() - (? * interval '1 millisecond')
+         order by p.owner""",
+        row -> new Row(row.getString("owner"), Jdbc.instant(row.getTimestamp("last_seen")),
+            row.getString("tree_name") == null ? null : TreeRefs.read(row)),
+        podTimeout.toMillis());
+    Map<String, Set<TreeRef>> trees = new LinkedHashMap<>();
+    Map<String, Instant> lastSeen = new HashMap<>();
+    rows.forEach(row -> {
+      lastSeen.put(row.owner(), row.lastSeen());
+      Set<TreeRef> podTrees = trees.computeIfAbsent(row.owner(), owner -> new HashSet<>());
+      if (row.tree() != null) {
+        podTrees.add(row.tree());
+      }
+    });
+    return trees.entrySet().stream()
+        .map(entry -> new LivePod(entry.getKey(), entry.getValue(), lastSeen.get(entry.getKey())))
+        .toList();
   }
 
   /** Returns once notifications are being received (or after 10 seconds if the database is down). */
