@@ -8,6 +8,7 @@ import com.github.warmuuh.jabet.agentic.Llm;
 import com.github.warmuuh.jabet.agentic.LlmClient;
 import com.github.warmuuh.jabet.builder.Fragment;
 import com.github.warmuuh.jabet.core.JabetNode;
+import com.github.warmuuh.jabet.core.Local;
 
 /**
  * Writes a book: research the topic, outline it, then research and write the chapters one after
@@ -25,8 +26,8 @@ import com.github.warmuuh.jabet.core.JabetNode;
  * Embabel plans the order from the actions' types; here the order is the tree. Embabel's
  * {@code parallelMap} over the outline's chapters becomes a {@code forEach}, which runs one
  * chapter subtree per chapter, sequentially (parallel fan-out over a dynamic list is open, #22).
- * {@code forEach} writes the index of the current chapter to the blackboard, where the prompts
- * read it. As every chapter is its own pair of tasks, a run that moves to another pod keeps the
+ * {@code forEach} gives the chapter subtree the index of the current chapter as a local, so the
+ * blackboard needs no "current chapter" field. As every chapter is its own pair of tasks, a run that moves to another pod keeps the
  * chapters already written and only redoes the one in flight.
  */
 public final class BookWriterAgent {
@@ -65,21 +66,22 @@ public final class BookWriterAgent {
                         .thenApply(BookProject::setOutline))
                     .condition("1 to " + MAX_CHAPTERS + " chapters",
                         bb -> bb.chapterCount() >= 1 && bb.chapterCount() <= MAX_CHAPTERS)))
-            .forEach("write chapters", BookProject::chapterIndexes, BookProject::setCurrentChapter,
-                chapter -> chapter.subtree(chapter(llm, researcher)))
+            .forEach("chapter", BookProject::chapterIndexes,
+                (index, chapter) -> chapter.subtree(chapter(llm, researcher, index)))
             .asyncAction("publish book", BookProject::book, publisher::publish,
                 BookProject::setPublishedTo)));
   }
 
-  /** Researches and writes the current chapter. */
-  private static Fragment<BookProject> chapter(Llm<BookProject> llm, Llm<BookProject> researcher) {
+  /** Researches and writes the chapter {@code index} points to. */
+  private static Fragment<BookProject> chapter(Llm<BookProject> llm, Llm<BookProject> researcher,
+      Local<Integer> index) {
     return chapter -> chapter
         .sequence(write -> write
             .subtree("research chapter", researcher
-                .call(BookPrompts::researchChapter)
-                .thenApply(BookProject::setChapterResearch))
+                .call(bb -> BookPrompts.researchChapter(bb, index.get()))
+                .thenApply((bb, report) -> bb.putChapterResearch(index.get(), report)))
             .subtree("write chapter", llm
-                .call(BookPrompts::writeChapter)
-                .thenApply(BookProject::setChapter)));
+                .call(bb -> BookPrompts.writeChapter(bb, index.get()))
+                .thenApply((bb, written) -> bb.putChapter(index.get(), written))));
   }
 }

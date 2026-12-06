@@ -161,7 +161,7 @@ retries it and `onFailure` binds `null` for it. The same holds for `Llm.budget` 
    `SUCCESS` means it recovered, which also clears the run's recorded failure. To only react and
    still fail, wrap the handler in `forceFailure`.
 
-The failure is bound to the blackboard (like `forEach` binds its element) because only the
+The failure is bound to the blackboard because only the
 ticking thread may touch the blackboard. Leaves, including the handler's async work, never see
 the `TreeState`. The blackboard field must survive the codec; `Failure` is a plain record, which
 both codecs handle.

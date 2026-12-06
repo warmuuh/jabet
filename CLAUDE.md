@@ -134,8 +134,8 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   (blackboard `PhasedInvestigation extends Investigation`, reuses `evidence` / `post` of
   `IncidentInvestigationAgent`), tested by `IncidentStateMachineAgentTest` with the same fakes.
   `examples/bookwriter/BookWriterAgent` ports Embabel's BookWriter (research, outline, chapters,
-  publish). The chapters run in a sequential `forEach` over the outline's chapter indexes, which
-  binds `BookProject.currentChapter` (no parallel fan-out over a dynamic list yet, #22); the test
+  publish). The chapters run in a sequential `forEach` over the outline's chapter indexes, whose
+  local hands the index to the chapter fragment (no parallel fan-out over a dynamic list yet, #22); the test
   checks the order of the chapter prompts. `demo/BookWriterDemo` (`-Dexec.mainClass=...bookwriter.demo.BookWriterDemo`, `claude` as first
   arg) reuses `incident/demo/ClaudeLlm`.
 
@@ -172,7 +172,9 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   `JabetForceFailure`, `JabetOnce`, `JabetRetry`, `JabetRepeat`, `JabetRepeatWhile` (condition also
   gets the iteration count), `JabetForEach`, `JabetTimeout`, `JabetCooldown`, `JabetWithLocal`
   (`withLocal`, #50: a `Local<T>` handle whose value lives in the node's `LocalMemory`; the handle
-  owns a `ScopedValue` that the node binds while ticking its child).
+  owns a `ScopedValue` that the node binds while ticking its child; nodes that own a local's value
+  implement the package-private sealed `LocalScope`: `JabetWithLocal`, `JabetForEach` (element) and a
+  named `JabetRepeat` (iteration), #57; the loop locals are read-only).
   `TreeState` carries the run's `RunId`, its `TreeRef` (registered name, version + fingerprint), its
   `startedAt` (persisted, for `jabet.run.duration`), a transient wake-up request for the tick
   loop, the transient failures recorded during the tick (`takeRecordedFailures`, for metrics), plus the run's event inbox (`addEvent`, `takeEvent`, `expireEvents`; entries are
@@ -228,7 +230,8 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   child that finishes synchronously spins forever inside one tick. A running iteration is resumed
   without re-checking the loop's condition or binding its element again.
 - `ForEach` is sequential: elements share the child's node ids, one at a time; the current element
-  goes into the blackboard via `bind`, never into node memory.
+  is stored in `ForEachMemory` when it starts (so a resumed element doesn't read the list again) and
+  exposed to the child as a read-only `Local` (#57; there is no blackboard `bind` form).
 - `cancel` on a node that is not running must have no effect, in particular it must not clear a
   `Once` cache. Composites only cancel children that are actually running: reactive composites
   preempt the previously running child only if it comes *after* the child that took over.
