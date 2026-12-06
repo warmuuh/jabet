@@ -349,17 +349,32 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
   }
 
   /**
-   * Runs {@code body}; if it fails, {@code bind} writes its {@link Failure} to the blackboard (null
-   * if it failed without an error) and {@code handler} runs, e.g. to tell a human why, roll back
-   * or choose another strategy by {@code failure.kind()}. The handler's result is the result: it
-   * recovers with {@code SUCCESS}; wrap it in {@code forceFailure} to only react.
+   * Runs {@code body}; if it fails, runs {@code handler} and gives it the body's {@link Failure} as
+   * a read-only {@link Local} (null if the body failed without an error), e.g. to tell a human why,
+   * roll back or choose another strategy by {@code failure.kind()}: {@code onFailure(body -> ...,
+   * (failure, h) -> h.action(bb -> bb.notify(failure.get().message())))}. The handler's result is
+   * the result: it recovers with {@code SUCCESS}; wrap it in {@code forceFailure} to only react.
+   * Like any local the failure is only available inside {@code handler} on the ticking thread;
+   * pass it into a task through its {@code input}.
    */
-  public SELF onFailure(Consumer<SingleNodeBuilder<BB>> body, BiConsumer<BB, ? super Failure> bind,
-      Consumer<SingleNodeBuilder<BB>> handler) {
+  public SELF onFailure(Consumer<SingleNodeBuilder<BB>> body,
+      BiConsumer<Local<Failure>, SingleNodeBuilder<BB>> handler) {
+    return addOnFailure(new Local<>("failure"), body, handler);
+  }
+
+  /** Like {@link #onFailure(Consumer, BiConsumer)}; {@code name} is the local's name and the node's label. */
+  public SELF onFailure(String name, Consumer<SingleNodeBuilder<BB>> body,
+      BiConsumer<Local<Failure>, SingleNodeBuilder<BB>> handler) {
+    return labeled(name, addOnFailure(new Local<>(name), body, handler));
+  }
+
+  private SELF addOnFailure(Local<Failure> local, Consumer<SingleNodeBuilder<BB>> body,
+      BiConsumer<Local<Failure>, SingleNodeBuilder<BB>> handler) {
     NodeId id = nextId();
     JabetNode<BB, ?> bodyNode = SingleNodeBuilder.buildChild(id, "onFailure", services, body);
-    JabetNode<BB, ?> handlerNode = SingleNodeBuilder.buildAt(id.child(1), "onFailure handler", services, handler);
-    return add(new JabetOnFailure<>(id, bodyNode, bind, handlerNode));
+    JabetNode<BB, ?> handlerNode = SingleNodeBuilder.buildAt(id.child(1), "onFailure handler",
+        services, builder -> handler.accept(local, builder));
+    return add(new JabetOnFailure<>(id, bodyNode, local, handlerNode));
   }
 
   /**
@@ -616,11 +631,6 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
 
   public SELF retry(String label, RetryPolicy policy, Consumer<SingleNodeBuilder<BB>> child) {
     return labeled(label, retry(policy, child));
-  }
-
-  public SELF onFailure(String label, Consumer<SingleNodeBuilder<BB>> body,
-      BiConsumer<BB, ? super Failure> bind, Consumer<SingleNodeBuilder<BB>> handler) {
-    return labeled(label, onFailure(body, bind, handler));
   }
 
   public <I> SELF ensure(String label, Function<BB, I> releaseInput,

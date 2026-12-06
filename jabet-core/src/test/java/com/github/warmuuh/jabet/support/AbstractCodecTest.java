@@ -76,7 +76,7 @@ public abstract class AbstractCodecTest {
         Map.entry(new NodeId("root/14"), new RequestReplyMemory(null, "root/14#b")),
         Map.entry(new NodeId("root/15"), new RepeatWhileMemory(4)),
         Map.entry(new NodeId("root/16"), new ForEachMemory(2, new Hypothesis("element", 0.75, List.of("c")))),
-        Map.entry(new NodeId("root/17"), new OnFailureMemory(true, 5)),
+        Map.entry(new NodeId("root/17"), new OnFailureMemory(true, 5, new Failure(new NodeId("root/17/0"), FailureKind.TRANSIENT, "com.example.RateLimited", "429"))),
         Map.entry(new NodeId("root/18"), new DelayMemory(instant)),
         Map.entry(new NodeId("root/19"), new EnsureMemory(Phase.USING, "sandbox-1", null, null)),
         Map.entry(new NodeId("root/20"), new EnsureMemory(Phase.RELEASING, new Hypothesis("held", 0.5, List.of("lock")), TickResult.FAILURE, new TaskId("task-4"))),
