@@ -10,7 +10,8 @@ import java.util.function.Supplier;
  * finishes, when the node is cancelled or reset. A reactive parent that re-ticks a finished
  * subtree therefore starts with a fresh value.
  */
-public final class JabetWithLocal<BB, T> extends JabetDecorator<BB, LocalMemory> {
+public final class JabetWithLocal<BB, T> extends JabetDecorator<BB, LocalMemory>
+    implements LocalScope {
 
   /** {@code value} is declared {@code Object}, so codecs keep its type. */
   public record LocalMemory(Object value) implements NodeMemory {}
@@ -45,11 +46,13 @@ public final class JabetWithLocal<BB, T> extends JabetDecorator<BB, LocalMemory>
     return result;
   }
 
-  Object read(TreeState treeState) {
+  @Override
+  public Object read(TreeState treeState) {
     return getMemory(treeState).value();
   }
 
-  void write(TreeState treeState, Object value) {
+  @Override
+  public void write(TreeState treeState, Object value) {
     setMemory(treeState, new LocalMemory(value));
   }
 }

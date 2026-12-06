@@ -75,7 +75,7 @@ public abstract class AbstractCodecTest {
         Map.entry(new NodeId("root/13"), new RequestReplyMemory(new TaskId("task-3"), "root/13#a")),
         Map.entry(new NodeId("root/14"), new RequestReplyMemory(null, "root/14#b")),
         Map.entry(new NodeId("root/15"), new RepeatWhileMemory(4)),
-        Map.entry(new NodeId("root/16"), new ForEachMemory(2)),
+        Map.entry(new NodeId("root/16"), new ForEachMemory(2, new Hypothesis("element", 0.75, List.of("c")))),
         Map.entry(new NodeId("root/17"), new OnFailureMemory(true, 5)),
         Map.entry(new NodeId("root/18"), new DelayMemory(instant)),
         Map.entry(new NodeId("root/19"), new EnsureMemory(Phase.USING, "sandbox-1", null, null)),
@@ -83,7 +83,9 @@ public abstract class AbstractCodecTest {
         Map.entry(new NodeId("root/21"), new LocalMemory(3)),
         Map.entry(new NodeId("root/22"), new LocalMemory(new Hypothesis("local", 0.25, List.of("a")))),
         Map.entry(new NodeId("root/23"), new LocalMemory(List.of(new Hypothesis("one", 0.1, List.of()),
-            new Hypothesis("two", 0.2, List.of("b"))))));
+            new Hypothesis("two", 0.2, List.of("b"))))),
+        Map.entry(new NodeId("root/24"), new ForEachMemory(0, null)),
+        Map.entry(new NodeId("root/25"), new ForEachMemory(1, "chapter")));
     TreeState state = TreeState.restore(RunId.random(), TREE, memory);
 
     // when

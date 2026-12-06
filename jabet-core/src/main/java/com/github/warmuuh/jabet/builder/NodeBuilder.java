@@ -405,6 +405,20 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
   }
 
   /**
+   * Like {@link #repeat(int, Consumer)}, and gives {@code body} the 0-based iteration as a
+   * read-only {@link Local}, e.g. {@code repeat("round", 3, (round, b) -> b.action(bb ->
+   * bb.log("round " + round.get())))}. Like any local it is only available inside {@code body} on
+   * the ticking thread. {@code name} is also the node's label.
+   */
+  public SELF repeat(String name, int times, BiConsumer<Local<Integer>, SingleNodeBuilder<BB>> body) {
+    NodeId id = nextId();
+    Local<Integer> local = new Local<>(name);
+    JabetNode<BB, ?> child = SingleNodeBuilder.buildChild(id, "repeat", services,
+        builder -> body.accept(local, builder));
+    return labeled(name, add(new JabetRepeat<>(id, times, local, child)));
+  }
+
+  /**
    * Runs the child as long as {@code condition} holds, checked before every iteration; succeeds
    * once it is false. Fails if the child fails or the condition still holds after
    * {@code maxIterations} iterations.
@@ -445,13 +459,20 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
   }
 
   /**
-   * Runs the child for every element of {@code items}, one after the other; {@code bind} writes the
-   * current element to the blackboard before the child runs for it. Fails as soon as the child
-   * fails.
+   * Runs {@code body} for every element of {@code items}, one after the other, and gives it the
+   * current element as a read-only {@link Local}, e.g. {@code forEach("chapter", bb ->
+   * bb.getChapters(), (chapter, b) -> b.subtree(writeChapter(chapter)))}. Fails as soon as the
+   * body fails. The element is kept in the node's memory (persisted with the run, so it must be
+   * codec-friendly); like any local it is only available inside {@code body} on the ticking thread,
+   * and {@link Local#set} on it throws. {@code name} is also the node's label.
    */
-  public <T> SELF forEach(Function<BB, ? extends List<? extends T>> items,
-      BiConsumer<BB, ? super T> bind, Consumer<SingleNodeBuilder<BB>> child) {
-    return decorator("forEach", child, (id, node) -> new JabetForEach<>(id, items, bind, node));
+  public <T> SELF forEach(String name, Function<BB, ? extends List<? extends T>> items,
+      BiConsumer<Local<T>, SingleNodeBuilder<BB>> body) {
+    NodeId id = nextId();
+    Local<T> local = new Local<>(name);
+    JabetNode<BB, ?> child = SingleNodeBuilder.buildChild(id, "forEach", services,
+        builder -> body.accept(local, builder));
+    return labeled(name, add(new JabetForEach<>(id, local, items, child)));
   }
 
   /** Fails and cancels the child if it is still running after {@code duration}. */
@@ -624,11 +645,6 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
   public SELF repeatWhile(String label, BiPredicate<BB, Integer> condition, int maxIterations,
       Consumer<SingleNodeBuilder<BB>> child) {
     return labeled(label, repeatWhile(condition, maxIterations, child));
-  }
-
-  public <T> SELF forEach(String label, Function<BB, ? extends List<? extends T>> items,
-      BiConsumer<BB, ? super T> bind, Consumer<SingleNodeBuilder<BB>> child) {
-    return labeled(label, forEach(items, bind, child));
   }
 
   public SELF timeout(String label, Duration duration, Consumer<SingleNodeBuilder<BB>> child) {

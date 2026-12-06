@@ -198,9 +198,10 @@ JabetNode<Incident, ?> tree = Jabet.<Incident>tree(root -> root
 | `resource(acquire, releaseInput, use, release)` | like `ensure`, but runs `use` and the release only if `acquire` succeeded |
 | `retry(policy, ...)` | like `retry(n, ...)`, with a `Backoff` between attempts (`RUNNING` while waiting) and `retryOn` to only retry some errors, see [Errors](#errors) |
 | `repeat(n, ...)` | runs the child `n` times; fails as soon as the child fails |
+| `repeat(name, n, (iteration, body) -> ...)` | like `repeat(n, ...)`, and gives `body` the 0-based iteration as a read-only [local](#locals) |
 | `repeatWhile(condition, maxIterations, ...)` | runs the child while `condition` holds (checked before every iteration; `(bb, i) -> ...` also gets the number of iterations done so far); `SUCCESS` once it is false, `FAILURE` if the child fails or it still holds after `maxIterations` |
 | `withLocal(name, initial, (local, body) -> ...)` | gives `body` a local value instead of a blackboard field, see [Locals](#locals); the body's result |
-| `forEach(items, bind, ...)` | runs the child for every element of the list `items(bb)`, one after the other; `bind(bb, element)` writes the current element to the blackboard first; fails as soon as the child fails |
+| `forEach(name, items, (element, body) -> ...)` | runs `body` for every element of the list `items(bb)`, one after the other, with the current element as a read-only [local](#locals); fails as soon as the body fails |
 | `asyncActionWithResult(input, work, apply)` | like `asyncAction`, but `apply` returns `SUCCESS` or `FAILURE` |
 | `awaitEvent(type, [match,] apply)` | `RUNNING` until a matching event is signalled to the run; then applies it and succeeds |
 | `requestReply(input, send, [sent,] replyType, correlationOf, apply)` | sends a request with a new correlation id as a task, then `RUNNING` until the reply with that id arrives; `sent` applies the result of the send task (e.g. a message id) to the blackboard; `apply` decides the result; replies to its earlier requests are discarded |
@@ -274,6 +275,16 @@ handle while it ticks its child): anywhere else, also in work that runs as a tas
 the node fails. Pass the value into a task through its `input`. Values go through the run's codec,
 so keep them codec-friendly and immutable, and change them with `set` / `update` rather than in
 place.
+
+Loops provide locals too: `forEach` hands its body the current element and a named `repeat` the
+0-based iteration, both read-only (`set` throws, nest a `withLocal` for a mutable value per
+element). Like the `withLocal` value, the element is kept in the loop's memory, so a running
+element resumes with the same element after a restart even if the list changed:
+
+```java
+.forEach("chapter", bb -> bb.getOutline().chapters(), (chapter, b) -> b
+    .subtree(writeChapter(chapter)))
+```
 
 For a plain iteration count `repeatWhile` hands it to the condition:
 `.repeatWhile((bb, i) -> i < bb.getMaxRounds(), 10, ...)`.
@@ -852,13 +863,13 @@ sequence
 ├── book request         selector(condition request given, Human.input → llm.call parse request)
 ├── research topic       llm.withTools(research tools).call
 ├── create outline       retry(3) → sequence(llm.call outline, condition 1..10 chapters)
-├── write chapters       forEach(chapter index of the outline → bb.currentChapter)
+├── chapter              forEach(chapter index of the outline → local chapter)
 │   └── chapter          sequence(researcher.call research, llm.call write)
 └── publish book         asyncAction (BookPublisher)
 ```
 
 Embabel's `parallelMap` over the outline's chapters becomes a `forEach`: one chapter subtree that
-runs once per chapter, reading the current chapter's index from the blackboard. The chapters are
+runs once per chapter, reading the current chapter's index from the loop's local. The chapters are
 written one after the other; parallel fan-out over a dynamic list is still open
 ([#22](https://github.com/warmuuh/jabet/issues/22)). Since every chapter is its own pair of tasks, a
 run that moves to another pod keeps the finished chapters.

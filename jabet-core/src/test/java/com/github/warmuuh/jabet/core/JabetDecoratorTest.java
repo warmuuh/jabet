@@ -363,8 +363,7 @@ class JabetDecoratorTest {
     // given
     Items items = new Items(List.of("a", "b", "c"));
     JabetNode<Items, ?> tree = Jabet.tree(root -> root
-        .forEach(bb -> bb.items, (bb, item) -> bb.current = item,
-            c -> c.action(bb -> calls.add(bb.current))));
+        .forEach("item", bb -> bb.items, (item, c) -> c.action(bb -> calls.add(item.get()))));
     TreeState treeState = new TreeState();
 
     // when
@@ -381,8 +380,7 @@ class JabetDecoratorTest {
     // given
     Items items = new Items(List.of());
     JabetNode<Items, ?> tree = Jabet.tree(root -> root
-        .forEach(bb -> bb.items, (bb, item) -> bb.current = item,
-            c -> c.action(bb -> calls.add(bb.current))));
+        .forEach("item", bb -> bb.items, (item, c) -> c.action(bb -> calls.add(item.get()))));
 
     // when
     TickResult result = tree.onTick(items, new TreeState());
@@ -397,11 +395,10 @@ class JabetDecoratorTest {
     // given
     Items items = new Items(List.of("a", "b", "c"));
     JabetNode<Items, ?> tree = Jabet.tree(root -> root
-        .forEach(bb -> bb.items, (bb, item) -> bb.current = item,
-            c -> c.actionWithResult(bb -> {
-              calls.add(bb.current);
-              return bb.current.equals("b") ? TickResult.FAILURE : TickResult.SUCCESS;
-            })));
+        .forEach("item", bb -> bb.items, (item, c) -> c.actionWithResult(bb -> {
+          calls.add(item.get());
+          return item.get().equals("b") ? TickResult.FAILURE : TickResult.SUCCESS;
+        })));
     TreeState treeState = new TreeState();
 
     // when
@@ -414,22 +411,23 @@ class JabetDecoratorTest {
   }
 
   @Test
-  void forEachResumesRunningElementWithoutBindingAgain() {
+  void forEachResumesRunningElementWithStoredElement() {
     // given
     AtomicBoolean done = new AtomicBoolean();
-    List<String> bound = new ArrayList<>();
-    Items items = new Items(List.of("a", "b"));
+    AtomicInteger reads = new AtomicInteger();
+    Items items = new Items(new ArrayList<>(List.of("a", "b")));
     JabetNode<Items, ?> tree = Jabet.tree(root -> root
-        .forEach(bb -> bb.items, (bb, item) -> {
-          bound.add(item);
-          bb.current = item;
-        }, c -> c.sequence(seq -> seq
+        .forEach("item", bb -> {
+          reads.incrementAndGet();
+          return bb.items;
+        }, (item, c) -> c.sequence(seq -> seq
             .actionWithResult(bb -> done.get() ? TickResult.SUCCESS : TickResult.RUNNING)
-            .action(bb -> calls.add(bb.current)))));
+            .action(bb -> calls.add(item.get())))));
     TreeState treeState = new TreeState();
 
     // when
     TickResult first = tree.onTick(items, treeState);
+    items.items.set(0, "changed");
     TickResult second = tree.onTick(items, treeState);
     done.set(true);
     TickResult third = tree.onTick(items, treeState);
@@ -438,8 +436,9 @@ class JabetDecoratorTest {
     assertThat(first).isEqualTo(TickResult.RUNNING);
     assertThat(second).isEqualTo(TickResult.RUNNING);
     assertThat(third).isEqualTo(TickResult.SUCCESS);
-    assertThat(bound).containsExactly("a", "b");
     assertThat(calls).containsExactly("a", "b");
+    // once per element plus once to find the end
+    assertThat(reads).hasValue(3);
     assertThat(treeState.isEmpty()).isTrue();
   }
 
@@ -448,8 +447,7 @@ class JabetDecoratorTest {
     // given
     Items items = new Items(List.of("a", "b"));
     JabetNode<Items, ?> tree = Jabet.tree(root -> root
-        .forEach(bb -> bb.items, (bb, item) -> bb.current = item,
-            c -> c.once(o -> o.action(bb -> calls.add(bb.current)))));
+        .forEach("item", bb -> bb.items, (item, c) -> c.once(o -> o.action(bb -> calls.add(item.get())))));
 
     // when
     TickResult result = tree.onTick(items, new TreeState());
@@ -460,20 +458,24 @@ class JabetDecoratorTest {
   }
 
   @Test
-  void forEachFailsIfBindThrows() {
+  void forEachFailsIfItemsThrows() {
     // given
     Items items = new Items(List.of("a"));
     JabetNode<Items, ?> tree = Jabet.tree(root -> root
-        .<String>forEach(bb -> bb.items, (bb, item) -> {
+        .<String>forEach("item", bb -> {
           throw new IllegalStateException("broken");
-        }, c -> c.action(bb -> calls.add("run"))));
+        }, (item, c) -> c.action(bb -> calls.add("run"))));
+    TreeState treeState = new TreeState();
 
     // when
-    TickResult result = tree.onTick(items, new TreeState());
+    TickResult result = tree.onTick(items, treeState);
 
     // then
     assertThat(result).isEqualTo(TickResult.FAILURE);
+    assertThat(treeState.lastFailure()).hasValueSatisfying(failure ->
+        assertThat(failure.message()).isEqualTo("broken"));
     assertThat(calls).isEmpty();
+    assertThat(treeState.isEmpty()).isTrue();
   }
 
   @Test
@@ -481,10 +483,9 @@ class JabetDecoratorTest {
     // given
     Items items = new Items(List.of("a", "b"));
     JabetNode<Items, ?> tree = Jabet.tree(root -> root
-        .forEach(bb -> bb.items, (bb, item) -> bb.current = item,
-            c -> c.sequence(seq -> seq
-                .action(bb -> calls.add(bb.current))
-                .actionWithResult(bb -> TickResult.RUNNING))));
+        .forEach("item", bb -> bb.items, (item, c) -> c.sequence(seq -> seq
+            .action(bb -> calls.add(item.get()))
+            .actionWithResult(bb -> TickResult.RUNNING))));
     TreeState treeState = new TreeState();
     tree.onTick(items, treeState);
 
@@ -519,7 +520,6 @@ class JabetDecoratorTest {
 
   private static final class Items {
     final List<String> items;
-    String current;
 
     Items(List<String> items) {
       this.items = items;
