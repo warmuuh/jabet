@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.2.0](https://github.com/warmuuh/jabet/compare/v0.1.1...v0.2.0) (2026-12-06)
+
+
+### ⚠ BREAKING CHANGES
+
+* RunStore has new methods heartbeat, removePod and livePods; RuntimeHealth has two new components.
+* separate retention for run history and task results ([#61](https://github.com/warmuuh/jabet/issues/61))
+* JabetRun is a final class; result(), update(change) and wakeUp() are removed (use awaitResult() and signal + awaitEvent instead), runtime.find(runId) is replaced by runtime.run(runId) / isLoaded(runId).
+* RunStore has new methods park and findParkedRuns, parked runs are no takeover candidates. JabetRun handles of unloaded runs stop working (cancelling them is not possible yet, #51).
+* Human.approval / Human.input require a blackboard implementing HumanConversing, HumanChannel gains notify and returns the conversation, HumanRequest has a conversation component.
+
+### Features
+
+* add a delay node that waits for a duration ([#45](https://github.com/warmuuh/jabet/issues/45)) ([3b288e6](https://github.com/warmuuh/jabet/commit/3b288e6667334e2d2985353782f23f8e330f11b4)), closes [#44](https://github.com/warmuuh/jabet/issues/44)
+* add a fire-and-forget node for best-effort side effects ([#46](https://github.com/warmuuh/jabet/issues/46)) ([81f40cd](https://github.com/warmuuh/jabet/commit/81f40cdc510efb827aa98ea0691f0137f242891c)), closes [#43](https://github.com/warmuuh/jabet/issues/43)
+* add ensure / resource nodes that release on every path ([#55](https://github.com/warmuuh/jabet/issues/55)) ([6eaa727](https://github.com/warmuuh/jabet/commit/6eaa727bbbb187153b18b02cf831c902cc4cde44)), closes [#48](https://github.com/warmuuh/jabet/issues/48)
+* add withLocal for subtree-scoped values and an iteration count for repeatWhile ([#56](https://github.com/warmuuh/jabet/issues/56)) ([9994600](https://github.com/warmuuh/jabet/commit/9994600bed58ed5a2def703a62b4e07ee37d6e61)), closes [#50](https://github.com/warmuuh/jabet/issues/50)
+* detect orphaned runs and tasks through a pod registry in the RunStore ([#67](https://github.com/warmuuh/jabet/issues/67)) ([773fade](https://github.com/warmuuh/jabet/commit/773fadebe9b80b25a6c86c1af24b906f674eac13))
+* make JabetRun handles stateless so they work for unloaded and moved runs ([#58](https://github.com/warmuuh/jabet/issues/58)) ([9889531](https://github.com/warmuuh/jabet/commit/98895319b86615417dc2fde0d0518d8d2f8032ee))
+* report Micrometer metrics and runtime health ([#40](https://github.com/warmuuh/jabet/issues/40)) ([37e1fe6](https://github.com/warmuuh/jabet/commit/37e1fe6ffb8a367d6b7a521731fe33a2e9919091)), closes [#37](https://github.com/warmuuh/jabet/issues/37)
+* route human interactions through a per-run conversation ([#47](https://github.com/warmuuh/jabet/issues/47)) ([d55b5bb](https://github.com/warmuuh/jabet/commit/d55b5bbdd5ca69b440c8306a235fdde514753e9e)), closes [#5](https://github.com/warmuuh/jabet/issues/5)
+* separate retention for run history and task results ([#61](https://github.com/warmuuh/jabet/issues/61)) ([7d4d927](https://github.com/warmuuh/jabet/commit/7d4d9278a6468cb642f8666c509938c9f70b2f02)), closes [#53](https://github.com/warmuuh/jabet/issues/53)
+* unload waiting runs and park them in the store ([#52](https://github.com/warmuuh/jabet/issues/52)) ([67693fd](https://github.com/warmuuh/jabet/commit/67693fd3c3e1fe188f86b929d4e1388b153fa3ae)), closes [#15](https://github.com/warmuuh/jabet/issues/15)
+
+
+### Bug Fixes
+
+* fail awaitResult right away once the runtime is closed ([#60](https://github.com/warmuuh/jabet/issues/60)) ([5ad3517](https://github.com/warmuuh/jabet/commit/5ad35175448d56f0759518f35cfea96230f19588)), closes [#59](https://github.com/warmuuh/jabet/issues/59)
+* wake up runs when a cooldown expires ([#42](https://github.com/warmuuh/jabet/issues/42)) ([7f4ffaf](https://github.com/warmuuh/jabet/commit/7f4ffaf2f27a0bc8729e328ed6739ba23b69ca89))
+
 ## [0.1.1](https://github.com/warmuuh/jabet/compare/v0.1.0...v0.1.1) (2026-12-03)
 
 
