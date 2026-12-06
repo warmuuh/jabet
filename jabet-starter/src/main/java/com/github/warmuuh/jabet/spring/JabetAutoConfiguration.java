@@ -85,6 +85,9 @@ public class JabetAutoConfiguration {
     } else if (properties.unloadAfter() != null) {
       builder.unloadAfter(properties.unloadAfter()); // fails without persistence
     }
+    if (properties.podTimeout() != null) {
+      builder.podTimeout(properties.podTimeout());
+    }
     if (properties.metrics().cluster().enabled()) {
       builder.clusterMetrics(properties.metrics().cluster().interval());
     }

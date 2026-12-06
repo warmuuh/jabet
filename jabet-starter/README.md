@@ -158,13 +158,14 @@ persistence they are cancelled.
 | `jabet.event-expiry` | not set (until the run ends) | Drop events that waited longer than this in a run's inbox. |
 | `jabet.notification-recheck` | `30s` | How often an idle run rechecks the store for events whose notification got lost (e.g. while the store's notification connection reconnects), and how often `awaitResult(runId)` polls as a fallback. |
 | `jabet.unload-after` | 3 × `lease-duration` | Unload runs that got no wake-up for this long (e.g. waiting for a human) and load them again on a notification or their deadline (only with persistence). `0` keeps runs loaded. See [unloading](../docs/runtime-and-distribution.md#unloading-waiting-runs). |
+| `jabet.pod-timeout` | 3 × `lease-duration` | How long after its last heartbeat an instance still counts as live. Active runs and pending tasks of trees that no live instance has registered are reported as orphaned (cluster gauges, health details; only with persistence). See [pod registry](../docs/runtime-and-distribution.md#pod-registry-and-orphaned-work). |
 | `jabet.postgres.enabled` | `true` | Use Postgres when `jabet-postgres` is on the classpath and there is a `DataSource`. |
 | `jabet.postgres.initialize-schema` | `true` | Create the jabet tables at startup if they are missing. Turn off if Flyway or Liquibase manages the schema (`JabetPostgresSchema.sql()` has the DDL). |
 | `jabet.postgres.concurrency` | `4` | Number of tasks this instance runs at the same time. |
 | `jabet.postgres.claim-duration` | `30s` | How long a task claim lasts without heartbeat before another worker may take the task over. |
 | `jabet.postgres.poll-interval` | `1s` | Fallback polling interval of the workers, in case a notification is lost. |
 | `jabet.postgres.max-attempts` | `5` | How often a task is claimed at most. A task whose claim expired that often (its worker died every time) fails instead of moving from pod to pod forever. |
-| `jabet.metrics.cluster.enabled` | `false` | Report the cluster gauges (active and unowned runs, open tasks of all instances) by querying the store. Enable it on one instance or deployment: every instance reports the same values. |
+| `jabet.metrics.cluster.enabled` | `false` | Report the cluster gauges (active, unowned and orphaned runs, open and orphaned tasks of all instances) by querying the store. Enable it on one instance or deployment: every instance reports the same values. |
 | `jabet.metrics.cluster.interval` | `30s` | How often the cluster gauges query the store; scrapes read the cached values. |
 
 Lease and recovery only apply with persistence. Durations take Spring Boot's format
@@ -181,7 +182,7 @@ Lease and recovery only apply with persistence. Durations take Spring Boot's for
 | `JabetCodec` | `JacksonCodec` (with `jabet-jackson`), else `JavaSerializationCodec` | e.g. restrict the decoded types: `new JacksonCodec(mapper, type -> ...)` |
 | `LlmClient` | `SpringAiLlmClient` on your `ChatClient` bean, or one built by Spring AI's `ChatClient.Builder` (with `spring.ai.chat.client.*` settings and customizers) | use another LLM library, or wrap the client (logging, a scripted LLM in tests) |
 | `HumanChannel` | `InMemoryHumanChannel` | send questions to Slack, a web UI, ... |
-| `jabetHealthIndicator` | `JabetHealthIndicator` (with `spring-boot-health`, e.g. through actuator): `DOWN` if the runtime is closed or the store is unreachable; active and stuck runs, trees as details | switch it off with `management.health.jabet.enabled=false` |
+| `jabetHealthIndicator` | `JabetHealthIndicator` (with `spring-boot-health`, e.g. through actuator): `DOWN` if the runtime is closed or the store is unreachable; active and stuck runs, trees and (with cluster metrics) orphaned runs / tasks as details; orphaned work never makes it `DOWN` | switch it off with `management.health.jabet.enabled=false` |
 
 The `InMemoryHumanChannel` only collects the questions and notifications, nobody is notified. It
 lets the application start and is useful in tests (inject it and answer with

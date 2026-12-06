@@ -80,6 +80,8 @@ public final class JabetMetrics {
   public static final String CLUSTER_TASKS_PENDING = "jabet.cluster.tasks.pending";
   public static final String CLUSTER_TASKS_RUNNING = "jabet.cluster.tasks.running";
   public static final String CLUSTER_TASKS_OLDEST_PENDING = "jabet.cluster.tasks.oldest.pending";
+  public static final String CLUSTER_RUNS_ORPHANED = "jabet.cluster.runs.orphaned";
+  public static final String CLUSTER_TASKS_ORPHANED = "jabet.cluster.tasks.orphaned";
 
   private static final MeterRegistry NO_METRICS = new CompositeMeterRegistry();
 

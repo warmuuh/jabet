@@ -4,6 +4,7 @@ import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.exception.JabetException;
 import com.github.warmuuh.jabet.exception.RunConflictException;
+import com.github.warmuuh.jabet.spi.LivePod;
 import com.github.warmuuh.jabet.spi.ParkedRun;
 import com.github.warmuuh.jabet.spi.RunEventListener;
 import com.github.warmuuh.jabet.spi.RunStatus;
@@ -29,7 +30,8 @@ import java.util.stream.Collectors;
 
 /**
  * {@link RunStore} in this JVM; several runtimes sharing one instance behave like several pods. Its
- * {@link Clock} measures leases and when runs finished (for {@link #deleteFinishedRuns}).
+ * {@link Clock} measures leases, when runs finished (for {@link #deleteFinishedRuns}) and pod
+ * heartbeats.
  */
 public final class InMemoryRunStore implements RunStore {
 
@@ -44,6 +46,7 @@ public final class InMemoryRunStore implements RunStore {
 
   private final Map<RunId, Entry> runs = new LinkedHashMap<>();
   private final Map<RunId, List<StoredEvent>> events = new HashMap<>();
+  private final Map<String, LivePod> pods = new HashMap<>();
   private final List<RunEventListener> listeners = new CopyOnWriteArrayList<>();
   private final Clock clock;
   private long nextEventId = 1;
@@ -217,6 +220,28 @@ public final class InMemoryRunStore implements RunStore {
       events.remove(runId);
     });
     return finished;
+  }
+
+  @Override
+  public synchronized void heartbeat(String owner, Set<TreeRef> trees, Duration podTimeout) {
+    Instant now = clock.instant();
+    pods.put(owner, new LivePod(owner, trees, now));
+    pods.values().removeIf(pod -> !pod.owner().equals(owner) && !isLive(pod, now, podTimeout));
+  }
+
+  @Override
+  public synchronized void removePod(String owner) {
+    pods.remove(owner);
+  }
+
+  @Override
+  public synchronized List<LivePod> livePods(Duration podTimeout) {
+    Instant now = clock.instant();
+    return pods.values().stream().filter(pod -> isLive(pod, now, podTimeout)).toList();
+  }
+
+  private static boolean isLive(LivePod pod, Instant now, Duration podTimeout) {
+    return pod.lastSeen().isAfter(now.minus(podTimeout));
   }
 
   @Override

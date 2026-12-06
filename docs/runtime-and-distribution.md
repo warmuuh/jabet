@@ -249,6 +249,22 @@ A released lease is announced to all pods (`RunEventListener.leaseReleased`). Ev
 automatic recovery tries to acquire the run, and one wins. A crashed pod releases nothing, so its
 runs are only found by the recovery poll once their lease expired.
 
+### Pod registry and orphaned work
+
+Every runtime with persistence sends a heartbeat to the store (`RunStore.heartbeat(owner, trees,
+podTimeout)`): its owner name and the tree versions it has registered, with the store's time. It
+sends one at start, after each `register(...)` and every `leaseDuration / 3` on its
+`jabet-heartbeat-<owner>` thread, also with `recoverAutomatically(false)`; `close()` removes the
+entry. A heartbeat replaces the pod's earlier entry and deletes entries of other pods not seen within
+`podTimeout` (default 3 lease durations, `Builder.podTimeout`, starter `jabet.pod-timeout`), so the
+registry cleans itself up; pods that restart get a new owner name and their old entries expire.
+`runtime.livePods()` lists the pods seen within the timeout. In Postgres the registry lives in
+`jabet_pod` and `jabet_pod_tree`.
+
+The cluster refresh (`refreshClusterMetrics()`, opt-in) uses it to find *orphaned* work: active runs
+and pending tasks whose `TreeRef` no live pod has registered, see [metrics](metrics.md#cluster-gauges).
+The registry isn't used for takeover: leases already decide that.
+
 ### What can happen twice
 
 The owner saves only *after* a tick, so a tick's effects are lost if the pod dies before the save.
@@ -414,6 +430,7 @@ sequenceDiagram
 |---|---|---|
 | `jabet-run-<runId>` | one per owned run | tick loop |
 | `jabet-recovery-<owner>` | 1 (with persistence) | takeover polling every lease/2 |
+| `jabet-heartbeat-<owner>` | 1 (with persistence) | pod registry heartbeat every lease/3 |
 | `jabet-pg-run-events` | 1 | `LISTEN jabet_run_event`, `jabet_run_released`, `jabet_run_finished` |
 | `jabet-pg-listener-<worker>` | 1 | `LISTEN` on the three task channels |
 | `jabet-pg-heartbeat-<worker>` | 1 | extends the claims of running tasks |
@@ -433,7 +450,7 @@ dies, its runs are gone. Use this mode for tests, demos and single-process apps.
   version, with the old one kept registered until `countActiveRuns()` shows no runs of it.
   Forgetting the version bump is detected (fingerprint mismatch): such runs wait for a pod with the
   tree they started with, and once no pod has it anymore, they are stranded (visible in
-  `countActiveRuns()`). The fingerprint can't see into lambdas: a changed lambda in the same
+  `countActiveRuns()` and as orphaned work in the cluster gauges). The fingerprint can't see into lambdas: a changed lambda in the same
   structure and version still runs for old runs.
 - **Pod clock skew** doesn't affect leases or task claims (both use database time), but it does
   affect node deadlines (`timeout`, `cooldown`, `delay`) when a run moves to a pod with another clock.

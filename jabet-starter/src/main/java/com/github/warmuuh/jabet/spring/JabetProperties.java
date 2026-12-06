@@ -29,6 +29,9 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param unloadAfter unload runs that only waited this long (e.g. for a human), loading them again
  *     when something happens to them (only with persistence); 3 lease durations if not set, {@code 0}
  *     keeps runs loaded
+ * @param podTimeout how long after its last heartbeat an instance still counts as live; runs and
+ *     tasks of trees that no live instance has registered are reported as orphaned (only with
+ *     persistence); 3 lease durations if not set
  * @param postgres settings of the Postgres backend
  * @param metrics settings of the metrics
  */
@@ -44,6 +47,7 @@ public record JabetProperties(
     Duration eventExpiry,
     @DefaultValue("30s") Duration notificationRecheck,
     Duration unloadAfter,
+    Duration podTimeout,
     @DefaultValue Postgres postgres,
     @DefaultValue Metrics metrics) {
 
@@ -85,8 +89,8 @@ public record JabetProperties(
   }
 
   /**
-   * @param enabled report the cluster gauges (active and unowned runs, open tasks of all
-   *     instances); enable it on one instance or deployment, as every instance reports the same values
+   * @param enabled report the cluster gauges (active, unowned and orphaned runs, open and orphaned
+   *     tasks of all instances); enable it on one instance or deployment, as every instance reports the same values
    * @param interval how often the store is queried; the gauges report the cached values
    */
   public record Cluster(

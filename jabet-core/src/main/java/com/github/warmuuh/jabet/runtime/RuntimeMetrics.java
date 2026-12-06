@@ -5,6 +5,7 @@ import static com.github.warmuuh.jabet.metrics.JabetMetrics.*;
 import com.github.warmuuh.jabet.core.Failure;
 import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.core.TreeState;
+import com.github.warmuuh.jabet.metrics.JabetMetrics;
 import com.github.warmuuh.jabet.spi.RunStatus;
 import com.github.warmuuh.jabet.spi.TaskQueueStats;
 import io.micrometer.core.instrument.DistributionSummary;
@@ -216,10 +217,25 @@ final class RuntimeMetrics {
     setCluster(CLUSTER_TASKS_OLDEST_PENDING, stats, value -> value.oldestPending().toMillis());
   }
 
-  /** Sets the gauges of {@code name} to the new values; trees that disappeared go to 0. */
+  /** Orphaned work per tree version; tagged with the fingerprint, which tells a forgotten version bump. */
+  void clusterOrphans(Map<TreeRef, Long> runs, Map<TreeRef, Long> tasks) {
+    setCluster(CLUSTER_RUNS_ORPHANED, runs, Long::longValue, RuntimeMetrics::fingerprintTags);
+    setCluster(CLUSTER_TASKS_ORPHANED, tasks, Long::longValue, RuntimeMetrics::fingerprintTags);
+  }
+
+  private static Tags fingerprintTags(TreeRef tree) {
+    return treeTags(tree).and(TAG_FINGERPRINT, tree.fingerprint());
+  }
+
   private <V> void setCluster(String name, Map<TreeRef, V> values, Function<V, Long> value) {
+    setCluster(name, values, value, JabetMetrics::treeTags);
+  }
+
+  /** Sets the gauges of {@code name} to the new values; trees that disappeared go to 0. */
+  private <V> void setCluster(String name, Map<TreeRef, V> values, Function<V, Long> value,
+      Function<TreeRef, Tags> tagsOf) {
     Map<Tags, Long> byTags = new HashMap<>();
-    values.forEach((tree, v) -> byTags.merge(treeTags(tree), value.apply(v), Long::sum));
+    values.forEach((tree, v) -> byTags.merge(tagsOf.apply(tree), value.apply(v), Long::sum));
     clusterValues.forEach((key, gauge) -> {
       if (key.name().equals(name) && !byTags.containsKey(key.tags())) {
         gauge.set(0);

@@ -55,7 +55,7 @@ These describe what this runtime (pod) does. Sum them across pods for the cluste
 | Meter | Type | Tags | Meaning |
 |---|---|---|---|
 | `jabet.store.save` | timer | `outcome` (`success`, `conflict`, `error`) | Every save attempt. `error`s are retried while the lease lasts. |
-| `jabet.store.errors` | counter | `operation` (`pending-events`, `release`, `recovery`, `takeover`, `cluster-metrics`) | Other store calls that failed; no tree tags. |
+| `jabet.store.errors` | counter | `operation` (`pending-events`, `release`, `recovery`, `takeover`, `cluster-metrics`, `heartbeat`) | Other store calls that failed; no tree tags. |
 | `jabet.state.size` | distribution summary (bytes) | `part` (`state`, `blackboard`) | Encoded size when saved. Blackboards that collect LLM conversations grow here. |
 | `jabet.codec` | timer | `operation` (`encode`, `decode`) | Encoding state and blackboard per tick, decoding on takeover. |
 | `jabet.purged` | counter | `type` (`runs`, `tasks`); no tree tags | Finished runs and tasks deleted by the retention. |
@@ -122,11 +122,26 @@ query the store.
 | `jabet.cluster.tasks.pending` | | Tasks waiting for a worker (distributed executors only). |
 | `jabet.cluster.tasks.running` | | Tasks claimed by a worker. |
 | `jabet.cluster.tasks.oldest.pending` | | How long the oldest pending task has been waiting; the saturation signal for workers. |
+| `jabet.cluster.runs.orphaned` | `fingerprint` | Active runs (parked ones included) of tree versions that no live pod has registered: no pod will ever resume them. |
+| `jabet.cluster.tasks.orphaned` | `fingerprint` | Pending tasks of tree versions that no live pod has registered (distributed executors only): no worker will ever claim them. |
 
 Enable them on one pod or deployment. Every pod that enables them reports the same values, so
 aggregate them with `max`, not `sum`. Registered trees without runs or tasks report 0.
 
-Not covered yet: runs and tasks of trees that no pod has registered (orphaned work, #38).
+**Orphaned work.** A single pod can't tell "runs I can't take over" (normal when pods deliberately
+run different trees) from "runs nobody can take over". So every runtime with persistence sends a
+heartbeat with its registered trees to the store (see
+[pod registry](runtime-and-distribution.md#pod-registry-and-orphaned-work)), and the cluster refresh
+compares active runs and pending tasks with the union of the trees of all live pods. The orphaned
+gauges also carry the `fingerprint` tag, because a forgotten version bump shows up exactly there (same
+name and version, other fingerprint). Typical causes: a removed tree version that still had runs, a
+forgotten registration, a changed tree without a new version.
+
+In a rolling deployment the old pods keep sending heartbeats until they stop, and new runs only
+start on pods that have the tree, so orphans are rare and short-lived there. Alert on them with a
+delay (e.g. `for: 10m` in a Prometheus rule) rather than at once; jabet itself has no grace period
+besides the pod timeout (default 3 lease durations).
+
 Latencies (handover, task wait, completion to tick), wait reasons, inbox size and the health of
 the Postgres listeners and workers are open in #39.
 
@@ -137,4 +152,7 @@ answers (a lookup of an unknown run), the active runs, and the *stuck* runs, who
 longer than the lease duration (a blocking leaf; with persistence such a run loses its lease). The
 starter turns it into a health indicator (`jabet`, with Spring Boot's health support on the
 classpath): `DOWN` if the runtime is closed or the store can't be reached, stuck runs and the
-registered trees as details.
+registered trees as details. With cluster metrics, `RuntimeHealth` also carries the orphaned runs and
+tasks per tree version from the last refresh (the starter shows them as `orphanedRuns` /
+`orphanedTasks`, `name@version:fingerprint` → count); they never make the runtime unhealthy, because
+restarting it wouldn't help.

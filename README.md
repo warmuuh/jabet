@@ -721,7 +721,8 @@ be encodable by the codec.
 The runtime reports [Micrometer](https://micrometer.io) metrics to the services' registry: runs,
 ticks and wake-ups, saves, state sizes, leases and takeovers, events, failures (by kind, exception
 and node kind) and tasks (by node kind). Cluster gauges (unowned runs, pending tasks, age of the
-oldest pending task) query the store and are opt-in. `runtime.health()` checks the store and finds
+oldest pending task, orphaned runs and tasks of trees no live pod has registered) query the store
+and are opt-in. `runtime.health()` checks the store and finds
 stuck runs.
 
 ```java

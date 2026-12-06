@@ -5,17 +5,27 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.github.warmuuh.jabet.Jabet;
 import com.github.warmuuh.jabet.JabetServices;
 import com.github.warmuuh.jabet.core.JabetNode;
+import com.github.warmuuh.jabet.core.NodeId;
+import com.github.warmuuh.jabet.core.RunId;
+import com.github.warmuuh.jabet.core.TreeRef;
+import com.github.warmuuh.jabet.core.TreeState;
+import com.github.warmuuh.jabet.metrics.JabetMetrics;
 import com.github.warmuuh.jabet.jackson.JacksonCodec;
 import com.github.warmuuh.jabet.runtime.JabetRun;
 import com.github.warmuuh.jabet.runtime.JabetRuntime;
 import com.github.warmuuh.jabet.spi.JabetCodec;
+import com.github.warmuuh.jabet.spi.LivePod;
 import com.github.warmuuh.jabet.spi.RunStatus;
 import com.github.warmuuh.jabet.spi.StoredRun;
+import com.github.warmuuh.jabet.spi.TaskRequest;
 import com.github.warmuuh.jabet.support.Fixtures.Hypothesis;
 import com.github.warmuuh.jabet.support.Fixtures.Investigation;
+import io.micrometer.core.instrument.Tags;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -129,6 +139,36 @@ class PostgresMultiPodTest {
     assertThat(run.awaitResult().get(20, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.CANCELLED);
     assertThat(store.pendingEvents(run.id())).isEmpty();
     assertThat(podB.run(run.id()).cancel()).isFalse();
+  }
+
+  @Test
+  void reportsWorkOfTreesNoLivePodHasAsOrphaned() {
+    // given: a pending task and an active run of a tree that no pod has registered
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    PostgresTaskExecutor executor = PostgresTaskExecutor.builder(dataSource, codec)
+        .workerName("pod-a").pollInterval(Duration.ofMillis(200)).build();
+    closeables.add(executor);
+    JabetServices services = JabetServices.defaults().withTaskExecutor(executor).withMeterRegistry(registry);
+    JabetRuntime pod = JabetRuntime.builder(services).persistence(store, codec).owner("pod-a-" + treeName)
+        .idleInterval(Duration.ofMinutes(1)).recoverAutomatically(false).build()
+        .register(treeName, Jabet.<Investigation>tree(services, root -> root.action(bb -> {})),
+            Investigation.class);
+    closeables.add(pod);
+    TreeRef gone = new TreeRef(treeName + "-gone", 1, "0123456789abcdef");
+    RunId runId = RunId.random();
+    store.create(new StoredRun(runId, gone, codec.encodeState(new TreeState(runId, gone)),
+        codec.encodeBlackboard(new Investigation("INC-1")), 0, RunStatus.ACTIVE), "dead-pod", Duration.ZERO);
+    executor.submit(new TaskRequest(runId, gone, NodeId.root(), "input"), input -> "result");
+
+    // when
+    pod.refreshClusterMetrics();
+
+    // then
+    Tags tags = JabetMetrics.treeTags(gone).and(JabetMetrics.TAG_FINGERPRINT, gone.fingerprint());
+    assertThat(registry.get(JabetMetrics.CLUSTER_RUNS_ORPHANED).tags(tags).gauge().value()).isEqualTo(1);
+    assertThat(registry.get(JabetMetrics.CLUSTER_TASKS_ORPHANED).tags(tags).gauge().value()).isEqualTo(1);
+    assertThat(pod.health().orphanedTasks()).isEqualTo(Map.of(gone, 1L));
+    assertThat(pod.livePods()).extracting(LivePod::owner).contains("pod-a-" + treeName);
   }
 
   private JabetRuntime pod(String name, boolean blockWork) {
