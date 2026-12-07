@@ -14,6 +14,7 @@ import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.core.TreeState;
 import com.github.warmuuh.jabet.exception.JabetException;
+import com.github.warmuuh.jabet.metrics.JabetMetrics;
 import com.github.warmuuh.jabet.spi.JabetCodec;
 import com.github.warmuuh.jabet.spi.RunStatus;
 import com.github.warmuuh.jabet.spi.StoredRun;
@@ -24,6 +25,7 @@ import com.github.warmuuh.jabet.support.FlakyRunStore;
 import com.github.warmuuh.jabet.support.Fixtures.Investigation;
 import com.github.warmuuh.jabet.support.ManualTaskExecutor;
 import com.github.warmuuh.jabet.support.MutableClock;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -725,6 +727,69 @@ class JabetRuntimePersistenceTest {
 
   private List<Object> inbox(RunId runId) {
     return codec.decodeState(store.load(runId).orElseThrow().state()).eventsSnapshot();
+  }
+
+  /** {@link #tree} whose first step interrupts the run's thread (after the tick it is in). */
+  private JabetNode<Investigation, ?> interruptingTree(JabetServices services) {
+    return Jabet.tree(services, root -> root
+        .sequence(seq -> seq
+            .action(bb -> {
+              bb.getLog().add("loaded " + bb.getIncidentId());
+              Thread.currentThread().interrupt();
+            })
+            .asyncAction(Investigation::getIncidentId, JabetRuntimePersistenceTest::hypothesis,
+                (bb, hypothesis) -> bb.getLog().add(hypothesis))));
+  }
+
+  @Test
+  void interruptedRunIsLeftToTheNextOwner() throws Exception {
+    // given: a store whose leases expire when the test says so
+    MutableClock storeClock = new MutableClock();
+    InMemoryRunStore clockedStore = new InMemoryRunStore(storeClock);
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    JabetServices metered = services.withMeterRegistry(registry);
+    JabetNode<Investigation, ?> interrupting = interruptingTree(metered);
+    List<JabetRuntime> pods = new ArrayList<>();
+    for (String name : List.of("pod-a", "pod-b")) {
+      pods.add(JabetRuntime.builder(metered).persistence(clockedStore, codec).owner(name)
+          .idleInterval(Duration.ofMinutes(1)).leaseDuration(Duration.ofSeconds(30))
+          .recoverAutomatically(false).build().register(TREE, interrupting, Investigation.class));
+    }
+    runtimes.addAll(pods);
+    JabetRun<Investigation> run = pods.get(0).start(TREE, new Investigation("INC-1"));
+
+    // when: pod-a's run thread is interrupted while it waits for its task
+    await(() -> !pods.get(0).isLoaded(run.id()));
+    StoredRun saved = clockedStore.load(run.id()).orElseThrow();
+    storeClock.advance(Duration.ofSeconds(31));
+    int recovered = pods.get(1).recoverRuns();
+    executor.completeAll();
+
+    // then: nothing was cancelled, pod-b finishes the run with the saved task
+    FinishedRun<Investigation> finished = pods.get(1).<Investigation>run(run.id()).awaitResult()
+        .get(5, TimeUnit.SECONDS);
+    assertThat(saved.status()).isEqualTo(RunStatus.ACTIVE);
+    assertThat(recovered).isEqualTo(1);
+    assertThat(finished.status()).isEqualTo(RunStatus.SUCCEEDED);
+    assertThat(finished.blackboard().getLog()).containsExactly("loaded INC-1", "hypothesis for INC-1");
+    assertThat(executor.cancelledTasks()).isEmpty();
+    assertThat(registry.get(JabetMetrics.RUNS_LOST).tag(JabetMetrics.TAG_REASON, "interrupted")
+        .counter().count()).isEqualTo(1.0);
+  }
+
+  @Test
+  void interruptedRunWithoutPersistenceIsCancelled() throws Exception {
+    // given
+    JabetRuntime runtime = JabetRuntime.builder(services).idleInterval(Duration.ofMinutes(1)).build()
+        .register(TREE, interruptingTree(services), Investigation.class);
+    runtimes.add(runtime);
+
+    // when
+    JabetRun<Investigation> run = runtime.start(TREE, new Investigation("INC-1"));
+
+    // then
+    assertThat(run.awaitResult().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.CANCELLED);
+    assertThat(executor.cancelledTasks()).hasSize(1);
   }
 
   private JabetRuntime pod(String name) {

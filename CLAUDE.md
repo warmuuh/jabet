@@ -181,7 +181,8 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   keeps the resolved, sorted permits; see Architecture decisions).
   `TreeState` carries the run's `RunId`, its `TreeRef` (registered name, version + fingerprint), its
   `startedAt` (persisted, for `jabet.run.duration`), the transient `Permits` handle of semaphore
-  nodes (`usePermits` / `permits()`, default a run-local `InMemoryPermits`), a transient wake-up request for the tick
+  nodes (`usePermits` / `permits()`, default a run-local `InMemoryPermits`) and the transient set of semaphores that
+  checked their slots in this load (`permitsChecked`, #72), a transient wake-up request for the tick
   loop, the transient failures recorded during the tick (`takeRecordedFailures`, for metrics), plus the run's event inbox (`addEvent`, `takeEvent`, `expireEvents`; entries are
   `InboxEvent`s with a receive time, which the runtime sets and uses for `eventExpiry`). `JabetAsyncAction.execute(input)` is
   what workers call, also on other pods. `JabetAwaitEvent` (blocking) and `JabetPollEvent` (non-blocking, for guards) consume events from
@@ -356,7 +357,9 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   cancelling the tasks of its saved state (the new owner polls them), but cancels those its lost
   tick submitted. Taking a run over cancels the run's other open tasks
   (`TaskExecutor.cancelOrphanedTasks`, keeping `TaskNode.pendingTask` of the loaded state). `close()` with persistence hands runs over
-  (save + release) instead of cancelling.
+  (save + release) instead of cancelling. An interrupted run thread with persistence stops like a lost
+  run (#72, `abandon`, `runs.lost{reason=interrupted}`): no `tree.cancel`, the saved state stays the
+  truth, the lease expires. Only a run that fails for real (`RuntimeException`) cancels its tree.
 - **Unloading waiting runs** (#15, with persistence by default after `unloadAfter` = 3 × lease, `keepRunsLoaded()` /
   `jabet.unload-after=0` turns it off): after a tick, a run
   that got no wake-up (other than idle) for `unloadAfter`, doesn't poll and has no deadline within
@@ -400,7 +403,11 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   handoff is the one stored by the key's latest acquire; lowered limits never revoke. Several permits
   are sorted by `(name, key)` (no deadlocks); slots taken stay held while waiting for the next.
   Store errors keep the node `RUNNING` (retry after 1 s); a release failing in `cancel` is left to
-  the run's end. Metrics are tagged with the permit `name` only, never the key.
+  the run's end. After every load (#72) the node acquires its held slots once more (first tick,
+  `TreeState.permitsChecked`), as a saved state can claim a slot the store freed after the save. A
+  lost slot: cancel the body, release the later slots, wait for the lost one again (fresh timeout),
+  restart the body from scratch; counted as `jabet.permit.lost` (a metric, not a recorded `Failure`,
+  so `retry` / `onFailure` don't react to it). Metrics are tagged with the permit `name` only, never the key.
 - **`jabet-agentic` module:** primitives are factories returning fragments (`Fragment<BB>`)
   composed from core nodes, used via `.subtree(...)`: static for `Human`, instance methods for
   `Llm` (so the client and tools aren't passed to every call). Their

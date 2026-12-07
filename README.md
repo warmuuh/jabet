@@ -435,6 +435,9 @@ of the run):
   revoked).
 - A slot belongs to the run (and node), not to a pod: after a takeover the run keeps it. When the
   run finishes, fails, is cancelled or deleted, the store frees everything it still holds.
+- The body never runs without its slots: after a load the node checks them once more. If the
+  store lost one (it was freed under the saved state), the body is cancelled and starts from
+  scratch once the slot is free again (`jabet.permit.lost`).
 - `acquireTimeout` fails the node with a recorded `PermitTimeoutException` if it waits longer.
 - A nested semaphore on the same key in the same run takes a second slot.
 - `runtime.permitStatus(name)` lists holders and waiters per key; the wait time is the timer

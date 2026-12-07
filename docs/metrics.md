@@ -65,7 +65,7 @@ These describe what this runtime (pod) does. Sum them across pods for the cluste
 | Meter | Type | Tags | Meaning |
 |---|---|---|---|
 | `jabet.lease.renewals` | counter | | Saves only to renew the lease. |
-| `jabet.runs.lost` | counter | `reason` (`conflict`, `store-unavailable`) | Runs this pod stopped because another pod owns them now, or because the store was unavailable until the lease expired. |
+| `jabet.runs.lost` | counter | `reason` (`conflict`, `store-unavailable`, `interrupted`) | Runs this pod stopped because another pod owns them now, because the store was unavailable until the lease expired, or because the run's thread was interrupted (with persistence; another pod takes the run over once its lease expired). |
 | `jabet.runs.takeovers` | counter | `reason` (`released`, `recovered`) | Runs taken over from another pod: right after it released them, or found by the recovery (expired lease). |
 | `jabet.runs.handovers` | counter | | Runs saved and released on `close()`. |
 | `jabet.runs.unloaded` | counter | | Runs unloaded and parked in the store because they only waited (`unloadAfter`). |
@@ -95,6 +95,7 @@ Plain `FAILURE` results (a condition that doesn't hold) record no failure and ar
 | Meter | Type | Tags | Meaning |
 |---|---|---|---|
 | `jabet.permit.wait` | timer | `name` | How long a `semaphore` node waited for a slot, recorded when it got it (0 if it was free). `name` is the permit's name; keys are never tags, they can be unbounded (one per repository). |
+| `jabet.permit.lost` | counter | `name` | A `semaphore` node found after a load that the store no longer gives it a slot its saved state held, so it cancelled its body and waits for the slot again. Should stay 0. |
 
 ### Tasks
 

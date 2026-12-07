@@ -78,6 +78,7 @@ public final class JabetMetrics {
 
   // semaphores
   public static final String PERMIT_WAIT = "jabet.permit.wait";
+  public static final String PERMIT_LOST = "jabet.permit.lost";
 
   // cluster (store queries, opt-in)
   public static final String CLUSTER_RUNS_ACTIVE = "jabet.cluster.runs.active";

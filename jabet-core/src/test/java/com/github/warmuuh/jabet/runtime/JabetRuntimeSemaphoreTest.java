@@ -15,12 +15,14 @@ import com.github.warmuuh.jabet.spi.PermitStatus;
 import com.github.warmuuh.jabet.spi.RunStatus;
 import com.github.warmuuh.jabet.support.Fixtures.Investigation;
 import com.github.warmuuh.jabet.support.ManualTaskExecutor;
+import com.github.warmuuh.jabet.support.MutableClock;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -47,6 +49,26 @@ class JabetRuntimeSemaphoreTest {
       .semaphore(Permit.of(SANDBOX, bb -> "all", 1), body -> body
           .selector(steps -> steps
               .condition(bb -> bb.getIncidentId().startsWith("quick"))
+              .awaitEvent(String.class, (bb, event) -> bb.getLog().add(event)))));
+
+  private static final String INTERRUPTED = "interrupted";
+  private static final Duration LEASE = Duration.ofSeconds(30);
+
+  /** Store that measures leases with a clock the test moves, so leases of interrupted runs expire. */
+  private final MutableClock storeClock = new MutableClock();
+  private final InMemoryRunStore clockedStore = new InMemoryRunStore(storeClock);
+  private final AtomicBoolean interruptNextBody = new AtomicBoolean();
+
+  /** Like {@link #tree}, but the body logs each start and can interrupt the run's thread once. */
+  private final JabetNode<Investigation, ?> interruptible = Jabet.tree(services, root -> root
+      .semaphore(Permit.of(SANDBOX, bb -> "all", 1), body -> body
+          .sequence(steps -> steps
+              .action(bb -> {
+                bb.getLog().add("body started");
+                if (interruptNextBody.getAndSet(false)) {
+                  Thread.currentThread().interrupt();
+                }
+              })
               .awaitEvent(String.class, (bb, event) -> bb.getLog().add(event)))));
 
   @AfterEach
@@ -160,6 +182,82 @@ class JabetRuntimeSemaphoreTest {
     assertThat(holder.awaitResult().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
     assertThat(waiter.awaitResult().get(5, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
     assertThat(pod.permitStatus(SANDBOX)).isEmpty();
+  }
+
+  @Test
+  void interruptedRunKeepsItsSlotForTheNextOwner() throws Exception {
+    // given: the run's thread is interrupted after the tick that took the slot was saved
+    JabetRuntime podA = clockedPod("pod-a");
+    JabetRuntime podB = clockedPod("pod-b");
+    interruptNextBody.set(true);
+    JabetRun<Investigation> run = podA.start(INTERRUPTED, new Investigation("INC-1"));
+    await(() -> !podA.isLoaded(run.id()));
+    List<RunId> holdersAfterInterrupt = holders(podA);
+
+    // when: the lease expires and pod-b takes the run over
+    storeClock.advance(LEASE.plusSeconds(1));
+    int recovered = podB.recoverRuns();
+    podB.run(run.id()).signal("on pod-b");
+
+    // then
+    FinishedRun<Investigation> finished = podB.<Investigation>run(run.id()).awaitResult()
+        .get(5, TimeUnit.SECONDS);
+    assertThat(holdersAfterInterrupt).containsExactly(run.id());
+    assertThat(recovered).isEqualTo(1);
+    assertThat(finished.status()).isEqualTo(RunStatus.SUCCEEDED);
+    assertThat(finished.blackboard().getLog()).containsExactly("body started", "on pod-b");
+    assertThat(registry.get(JabetMetrics.RUNS_LOST).tag(JabetMetrics.TAG_REASON, "interrupted")
+        .counter().count()).isEqualTo(1.0);
+    assertThat(registry.find(JabetMetrics.PERMIT_LOST).counter()).isNull();
+    assertThat(podB.permitStatus(SANDBOX)).isEmpty();
+  }
+
+  @Test
+  void bodyWaitsAgainWhenItsSlotWasLostUnderTheSavedState() throws Exception {
+    // given: the saved state of an interrupted run holds the slot, but the store lost it, and
+    // another run took it
+    JabetRuntime podA = clockedPod("pod-a");
+    JabetRuntime podB = clockedPod("pod-b");
+    interruptNextBody.set(true);
+    JabetRun<Investigation> first = podA.start(INTERRUPTED, new Investigation("INC-1"));
+    await(() -> !podA.isLoaded(first.id()));
+    clockedStore.releasePermit(SANDBOX, "all", first.id(), NodeId.root());
+    storeClock.advance(LEASE.plusSeconds(1));
+    JabetRun<Investigation> second = podA.start(INTERRUPTED, new Investigation("INC-2"));
+    await(() -> holders(podA).contains(second.id()));
+
+    // when: pod-b takes the first run over
+    int recovered = podB.recoverRuns();
+    await(() -> waiters(podB).contains(first.id()));
+    List<RunId> holdersWhileWaiting = holders(podB);
+    second.signal("for second");
+    FinishedRun<Investigation> secondFinished = second.awaitResult().get(5, TimeUnit.SECONDS);
+    await(() -> holders(podB).contains(first.id()));
+    first.signal("for first");
+
+    // then: the first body restarted from scratch once it had the slot again
+    FinishedRun<Investigation> firstFinished = first.awaitResult().get(5, TimeUnit.SECONDS);
+    assertThat(recovered).isEqualTo(1);
+    assertThat(holdersWhileWaiting).containsExactly(second.id());
+    assertThat(secondFinished.status()).isEqualTo(RunStatus.SUCCEEDED);
+    assertThat(firstFinished.status()).isEqualTo(RunStatus.SUCCEEDED);
+    assertThat(firstFinished.blackboard().getLog())
+        .containsExactly("body started", "body started", "for first");
+    assertThat(registry.get(JabetMetrics.PERMIT_LOST).tag(JabetMetrics.TAG_NAME, SANDBOX)
+        .counter().count()).isEqualTo(1.0);
+    assertThat(podB.permitStatus(SANDBOX)).isEmpty();
+  }
+
+  private JabetRuntime clockedPod(String name) {
+    return track(JabetRuntime.builder(services)
+        .persistence(clockedStore, codec)
+        .owner(name)
+        .idleInterval(Duration.ofMinutes(1))
+        .leaseDuration(LEASE)
+        .keepRunsLoaded()
+        .recoverAutomatically(false)
+        .build()
+        .register(INTERRUPTED, interruptible, Investigation.class));
   }
 
   private List<RunId> holders(JabetRuntime runtime) {
