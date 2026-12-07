@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.3.0](https://github.com/warmuuh/jabet/compare/v0.2.0...v0.3.0) (2026-12-07)
+
+
+### ⚠ BREAKING CHANGES
+
+* RunStore has new permit methods that custom stores must implement.
+
+### Features
+
+* add a semaphore node that limits concurrent runs per key ([#71](https://github.com/warmuuh/jabet/issues/71)) ([109baf1](https://github.com/warmuuh/jabet/commit/109baf165d9e491011a04dbe07f06df168a6662f)), closes [#69](https://github.com/warmuuh/jabet/issues/69)
+
+
+### Bug Fixes
+
+* semaphore body never runs without its slot after a takeover (fixes [#72](https://github.com/warmuuh/jabet/issues/72)) ([#74](https://github.com/warmuuh/jabet/issues/74)) ([d868df6](https://github.com/warmuuh/jabet/commit/d868df6a7e6e976bf0b45580397ad34648f2e651))
+
 ## [0.2.0](https://github.com/warmuuh/jabet/compare/v0.1.1...v0.2.0) (2026-12-06)
 
 
