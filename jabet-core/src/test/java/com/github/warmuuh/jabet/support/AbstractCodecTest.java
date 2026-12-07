@@ -20,6 +20,8 @@ import com.github.warmuuh.jabet.core.JabetRepeat.RepeatMemory;
 import com.github.warmuuh.jabet.core.JabetRepeatWhile.RepeatWhileMemory;
 import com.github.warmuuh.jabet.core.JabetRetry.RetryMemory;
 import com.github.warmuuh.jabet.core.JabetSelector.SelectorMemory;
+import com.github.warmuuh.jabet.core.JabetSemaphore.ResolvedPermit;
+import com.github.warmuuh.jabet.core.JabetSemaphore.SemaphoreMemory;
 import com.github.warmuuh.jabet.core.JabetSequence.SequenceMemory;
 import com.github.warmuuh.jabet.core.JabetTimeout.TimeoutMemory;
 import com.github.warmuuh.jabet.core.JabetWithLocal.LocalMemory;
@@ -85,7 +87,13 @@ public abstract class AbstractCodecTest {
         Map.entry(new NodeId("root/23"), new LocalMemory(List.of(new Hypothesis("one", 0.1, List.of()),
             new Hypothesis("two", 0.2, List.of("b"))))),
         Map.entry(new NodeId("root/24"), new ForEachMemory(0, null)),
-        Map.entry(new NodeId("root/25"), new ForEachMemory(1, "chapter")));
+        Map.entry(new NodeId("root/25"), new ForEachMemory(1, "chapter")),
+        Map.entry(new NodeId("root/26"), new SemaphoreMemory(List.of(
+            new ResolvedPermit(1, "repo", "warmuuh/jabet", 1), new ResolvedPermit(0, "team", "blue", 3)),
+            1, instant, instant.plusSeconds(30), 2, null, null)),
+        Map.entry(new NodeId("root/27"), new SemaphoreMemory(List.of(new ResolvedPermit(0, "team", "blue", 3)),
+            0, instant, null, 1, TickResult.FAILURE,
+            new Failure(new NodeId("root/27"), FailureKind.ERROR, "com.github.warmuuh.jabet.exception.PermitTimeoutException", "no slot"))));
     TreeState state = TreeState.restore(RunId.random(), TREE, memory);
 
     // when

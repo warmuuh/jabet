@@ -410,6 +410,40 @@ Children before the running one are ticked again on every tick, which is what yo
 conditions. Wrap actions there in `once(...)`: otherwise they run again, and an async step that
 restarts preempts the work after it.
 
+### Semaphores
+
+`semaphore` limits how many runs use a scarce resource at the same time, per key: sandboxes per
+team, one run per repository, a shared API key. The node takes a slot before it ticks its body and
+frees it on every path (body finished, cancel by a reactive guard, `timeout` or `run.cancel()`, end
+of the run):
+
+```java
+.semaphore(Permit.of("sandbox-per-team", StoryRun::getTeam, 3), body -> body
+    .subtree(worker(...)))
+
+// several slots, taken in a fixed order (by name and key), so runs can't deadlock
+.semaphore(List.of(
+        Permit.of("team", StoryRun::getTeam, bb -> limits.forTeam(bb.getTeam())), // limit from config
+        Permit.of("repo", StoryRun::getRepo, 1).acquireTimeout(Duration.ofHours(1))),
+    body -> ...)
+```
+
+- A run without a free slot **waits durably**: it holds no thread, can be unloaded, and the run
+  that releases a slot hands it straight to the oldest waiter of the key (FIFO), on any pod.
+- Keys (`String.valueOf` of the key function) and limits are read once, when the node starts. A
+  raised limit takes effect at once; a lowered one only as slots are released (holders are never
+  revoked).
+- A slot belongs to the run (and node), not to a pod: after a takeover the run keeps it. When the
+  run finishes, fails, is cancelled or deleted, the store frees everything it still holds.
+- `acquireTimeout` fails the node with a recorded `PermitTimeoutException` if it waits longer.
+- A nested semaphore on the same key in the same run takes a second slot.
+- `runtime.permitStatus(name)` lists holders and waiters per key; the wait time is the timer
+  `jabet.permit.wait`, held and waiting slots are cluster gauges ([docs/metrics.md](docs/metrics.md)).
+
+Without persistence the slots are per runtime. With persistence they live in the `RunStore`
+(Postgres: `jabet_permit*` tables), see
+[docs/runtime-and-distribution.md](docs/runtime-and-distribution.md#semaphores).
+
 ### Tree state
 
 The builder assigns path-based node IDs (`root`, `root/0`, `root/1/0`, ...), so a stored

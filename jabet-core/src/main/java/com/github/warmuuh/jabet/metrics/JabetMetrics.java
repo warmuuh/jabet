@@ -28,6 +28,8 @@ public final class JabetMetrics {
   public static final String TAG_TYPE = "type";
   public static final String TAG_PART = "part";
   public static final String TAG_OPERATION = "operation";
+  /** Name of a semaphore ({@code Permit.name()}); keys are never tags (unbounded). */
+  public static final String TAG_NAME = "name";
 
   // trees and runs (local: this runtime)
   public static final String TREES_REGISTERED = "jabet.trees.registered";
@@ -74,6 +76,9 @@ public final class JabetMetrics {
   public static final String WORKERS_BUSY = "jabet.workers.busy";
   public static final String WORKERS_CAPACITY = "jabet.workers.capacity";
 
+  // semaphores
+  public static final String PERMIT_WAIT = "jabet.permit.wait";
+
   // cluster (store queries, opt-in)
   public static final String CLUSTER_RUNS_ACTIVE = "jabet.cluster.runs.active";
   public static final String CLUSTER_RUNS_UNOWNED = "jabet.cluster.runs.unowned";
@@ -82,6 +87,8 @@ public final class JabetMetrics {
   public static final String CLUSTER_TASKS_OLDEST_PENDING = "jabet.cluster.tasks.oldest.pending";
   public static final String CLUSTER_RUNS_ORPHANED = "jabet.cluster.runs.orphaned";
   public static final String CLUSTER_TASKS_ORPHANED = "jabet.cluster.tasks.orphaned";
+  public static final String CLUSTER_PERMITS_HELD = "jabet.cluster.permits.held";
+  public static final String CLUSTER_PERMITS_WAITING = "jabet.cluster.permits.waiting";
 
   private static final MeterRegistry NO_METRICS = new CompositeMeterRegistry();
 

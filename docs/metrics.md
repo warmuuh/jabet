@@ -90,6 +90,12 @@ These describe what this runtime (pod) does. Sum them across pods for the cluste
 
 Plain `FAILURE` results (a condition that doesn't hold) record no failure and are not counted.
 
+### Semaphores
+
+| Meter | Type | Tags | Meaning |
+|---|---|---|---|
+| `jabet.permit.wait` | timer | `name` | How long a `semaphore` node waited for a slot, recorded when it got it (0 if it was free). `name` is the permit's name; keys are never tags, they can be unbounded (one per repository). |
+
 ### Tasks
 
 | Meter | Type | Tags | Meaning |
@@ -124,6 +130,8 @@ query the store.
 | `jabet.cluster.tasks.oldest.pending` | | How long the oldest pending task has been waiting; the saturation signal for workers. |
 | `jabet.cluster.runs.orphaned` | `fingerprint` | Active runs (parked ones included) of tree versions that no live pod has registered: no pod will ever resume them. |
 | `jabet.cluster.tasks.orphaned` | `fingerprint` | Pending tasks of tree versions that no live pod has registered (distributed executors only): no worker will ever claim them. |
+| `jabet.cluster.permits.held` | `name` (no tree tags) | Held semaphore slots per permit name, over all keys. Per-key holders and waiters: `runtime.permitStatus(name)`. Without persistence: this runtime's. |
+| `jabet.cluster.permits.waiting` | `name` (no tree tags) | Runs (semaphore nodes) waiting for a slot per permit name. |
 
 Enable them on one pod or deployment. Every pod that enables them reports the same values, so
 aggregate them with `max`, not `sum`. Registered trees without runs or tasks report 0.

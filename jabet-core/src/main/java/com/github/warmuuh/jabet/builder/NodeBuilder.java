@@ -31,6 +31,7 @@ import com.github.warmuuh.jabet.core.JabetRepeat;
 import com.github.warmuuh.jabet.core.JabetRepeatWhile;
 import com.github.warmuuh.jabet.core.JabetRetry;
 import com.github.warmuuh.jabet.core.JabetSelector;
+import com.github.warmuuh.jabet.core.JabetSemaphore;
 import com.github.warmuuh.jabet.core.JabetSequence;
 import com.github.warmuuh.jabet.core.JabetTimeout;
 import com.github.warmuuh.jabet.core.JabetWithLocal;
@@ -38,6 +39,7 @@ import com.github.warmuuh.jabet.core.Local;
 import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.NodeMetadata;
 import com.github.warmuuh.jabet.core.ParallelPolicy;
+import com.github.warmuuh.jabet.core.Permit;
 import com.github.warmuuh.jabet.core.RetryPolicy;
 import com.github.warmuuh.jabet.core.SideEffect;
 import com.github.warmuuh.jabet.core.TickResult;
@@ -414,6 +416,26 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
     return kind("resource");
   }
 
+  /**
+   * Runs {@code body} while holding a slot of the semaphore {@code permit}: at most its limit of
+   * runs per key run the body at the same time, e.g. {@code semaphore(Permit.of("sandbox-per-team",
+   * StoryRun::getTeam, 3), body -> ...)}. A run without a free slot waits (durably, without a
+   * thread, FIFO per key) until a release hands it one. The slot is freed on every path: after the
+   * body, on cancel and when the run ends. See {@link JabetSemaphore}.
+   */
+  public SELF semaphore(Permit<BB> permit, Consumer<SingleNodeBuilder<BB>> body) {
+    return semaphore(List.of(permit), body);
+  }
+
+  /**
+   * Like {@link #semaphore(Permit, Consumer)} with several slots, e.g. one per team and one per
+   * repository. They are taken in a fixed order (by name and key), so that no two runs deadlock.
+   */
+  public SELF semaphore(List<Permit<BB>> permits, Consumer<SingleNodeBuilder<BB>> body) {
+    return decorator("semaphore", body, (id, node) -> new JabetSemaphore<>(id, permits,
+        services.clock(), services.meterRegistry(), node));
+  }
+
   /** Runs the child {@code times} times in a row; fails as soon as the child fails. */
   public SELF repeat(int times, Consumer<SingleNodeBuilder<BB>> child) {
     return decorator("repeat", child, (id, node) -> new JabetRepeat<>(id, times, node));
@@ -641,6 +663,14 @@ public abstract sealed class NodeBuilder<BB, SELF extends NodeBuilder<BB, SELF>>
   public <I> SELF resource(String label, Consumer<SingleNodeBuilder<BB>> acquire,
       Function<BB, I> releaseInput, Consumer<SingleNodeBuilder<BB>> use, SideEffect<I> release) {
     return labeled(label, resource(acquire, releaseInput, use, release));
+  }
+
+  public SELF semaphore(String label, Permit<BB> permit, Consumer<SingleNodeBuilder<BB>> body) {
+    return labeled(label, semaphore(permit, body));
+  }
+
+  public SELF semaphore(String label, List<Permit<BB>> permits, Consumer<SingleNodeBuilder<BB>> body) {
+    return labeled(label, semaphore(permits, body));
   }
 
   public SELF repeat(String label, int times, Consumer<SingleNodeBuilder<BB>> child) {

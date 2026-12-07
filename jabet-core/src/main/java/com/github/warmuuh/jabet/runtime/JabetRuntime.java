@@ -3,9 +3,11 @@ package com.github.warmuuh.jabet.runtime;
 import com.github.warmuuh.jabet.JabetServices;
 import com.github.warmuuh.jabet.JabetTrees;
 import com.github.warmuuh.jabet.core.Failure;
+import com.github.warmuuh.jabet.core.InMemoryPermits;
 import com.github.warmuuh.jabet.core.JabetNode;
 import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.NodeMetadata;
+import com.github.warmuuh.jabet.core.Permits;
 import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.core.TaskNode;
 import com.github.warmuuh.jabet.core.TickResult;
@@ -17,6 +19,8 @@ import com.github.warmuuh.jabet.metrics.JabetMetrics;
 import com.github.warmuuh.jabet.spi.JabetCodec;
 import com.github.warmuuh.jabet.spi.LivePod;
 import com.github.warmuuh.jabet.spi.ParkedRun;
+import com.github.warmuuh.jabet.spi.PermitAcquisition;
+import com.github.warmuuh.jabet.spi.PermitStatus;
 import com.github.warmuuh.jabet.spi.RunEventListener;
 import com.github.warmuuh.jabet.spi.RunStatus;
 import com.github.warmuuh.jabet.spi.RunStore;
@@ -106,6 +110,7 @@ public final class JabetRuntime implements AutoCloseable {
   private static final String WAKE_IDLE = "idle";
   private static final String WAKE_START = "start";
   private static final String WAKE_SWEEP = "sweep";
+  private static final String WAKE_PERMIT = "permit";
   /**
    * Stored event that asks the run's owner to cancel it ({@link #cancel}). A fixed marker instead
    * of a codec-encoded value, so that no codec setting (e.g. allowed value types) can reject it;
@@ -218,6 +223,10 @@ public final class JabetRuntime implements AutoCloseable {
       new ConcurrentHashMap<>();
   private final Thread recoveryThread;
   private final Thread parkedWakeUpThread;
+  /** Without persistence: the semaphore slots of this runtime's runs; null with persistence. */
+  private final InMemoryPermits localPermits;
+  /** The permit handle every loaded run gets ({@link TreeState#usePermits}). */
+  private final Permits permits;
 
   /** In-memory runtime without persistence. */
   public JabetRuntime(JabetServices services) {
@@ -248,6 +257,24 @@ public final class JabetRuntime implements AutoCloseable {
     this.podTimeout = builder.podTimeout != null ? builder.podTimeout
         : builder.leaseDuration.multipliedBy(DEFAULT_POD_TIMEOUT_LEASES);
     this.metrics = new RuntimeMetrics(services.meterRegistry());
+    if (persistence == null) {
+      this.localPermits = new InMemoryPermits(services.clock());
+      this.permits = localPermits.handle(this::permitGranted);
+    } else {
+      this.localPermits = null;
+      RunStore store = persistence.store();
+      this.permits = new Permits() {
+        @Override
+        public PermitAcquisition acquire(String name, String key, int limit, RunId runId, NodeId nodeId) {
+          return store.acquirePermit(name, key, limit, runId, nodeId);
+        }
+
+        @Override
+        public void release(String name, String key, RunId runId, NodeId nodeId) {
+          store.releasePermit(name, key, runId, nodeId);
+        }
+      };
+    }
     services.taskExecutor().addCompletionListener(completionListener);
     services.taskExecutor().attach(workResolver);
     if (persistence != null) {
@@ -327,6 +354,22 @@ public final class JabetRuntime implements AutoCloseable {
     }
     return runs.values().stream()
         .collect(Collectors.groupingBy(run -> run.treeState.tree(), Collectors.counting()));
+  }
+
+  /**
+   * Holders and waiters of every key of the semaphore {@code name} ({@code Permit.name()}): with
+   * persistence of all pods (from the store), without of this runtime.
+   */
+  public List<PermitStatus> permitStatus(String name) {
+    return persistence != null ? persistence.store().permitStatus(name) : localPermits.status(name);
+  }
+
+  /** Without persistence: a release handed a slot to a run of this runtime. */
+  private void permitGranted(RunId runId) {
+    Run<?> run = runs.get(runId);
+    if (run != null) {
+      run.wakeUp(WAKE_PERMIT);
+    }
   }
 
   /** Starts a new run of the latest version of the tree registered under {@code treeName}. */
@@ -907,6 +950,7 @@ public final class JabetRuntime implements AutoCloseable {
       unowned.putIfAbsent(tree, 0L);
       tasks.putIfAbsent(tree, new TaskQueueStats(0, 0, Duration.ZERO));
     });
+    metrics.clusterPermits(persistence != null ? persistence.store().countPermits() : localPermits.counts());
     metrics.clusterRuns(active, unowned);
     metrics.clusterTasks(tasks);
     metrics.clusterOrphans(runOrphans, taskOrphans);
@@ -1173,6 +1217,7 @@ public final class JabetRuntime implements AutoCloseable {
       this.leaseRenewedAt = services.clock().instant();
       this.lastActivityAt = leaseRenewedAt;
       this.savedTasks = pendingTasks(nodes, treeState);
+      treeState.usePermits(permits);
       this.outcome = result.handle((tickResult, error) -> {
         if (error != null && !(error instanceof CancellationException)) {
           throw new CompletionException(error);
@@ -1302,6 +1347,7 @@ public final class JabetRuntime implements AutoCloseable {
       if (persistence == null) {
         finishedRuns.put(id(), new LocalOutcome(
             (CompletableFuture<FinishedRun<?>>) (CompletableFuture<?>) outcome, services.clock().instant()));
+        localPermits.releaseAll(id()).forEach(JabetRuntime.this::permitGranted); // the run ended
       }
       runs.remove(id(), this);
     }
@@ -1350,7 +1396,8 @@ public final class JabetRuntime implements AutoCloseable {
 
     /**
      * Moves events from the store into the inbox; they are deleted from the store on the next save.
-     * A {@link #CANCEL_REQUEST} doesn't go into the inbox but cancels the run.
+     * A {@link #CANCEL_REQUEST} doesn't go into the inbox but cancels the run;
+     * {@link RunStore#PERMIT_GRANTED} only wakes the run (its semaphore takes the slot when ticked).
      */
     private void fetchEvents() {
       if (persistence == null || !eventsPending) {
@@ -1372,6 +1419,8 @@ public final class JabetRuntime implements AutoCloseable {
         }
         if (CANCEL_REQUEST.equals(event.event())) {
           cancelRequested = true; // consumed by the CANCELLED save
+        } else if (RunStore.PERMIT_GRANTED.equals(event.event())) {
+          // nothing to deliver: consumed by the next save
         } else {
           Object decoded = persistence.codec().decodeValue(event.event());
           treeState.addEvent(decoded, services.clock().instant());

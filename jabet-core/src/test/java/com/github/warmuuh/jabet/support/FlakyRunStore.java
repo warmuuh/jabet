@@ -1,9 +1,13 @@
 package com.github.warmuuh.jabet.support;
 
+import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.spi.LivePod;
 import com.github.warmuuh.jabet.spi.ParkedRun;
+import com.github.warmuuh.jabet.spi.PermitAcquisition;
+import com.github.warmuuh.jabet.spi.PermitCount;
+import com.github.warmuuh.jabet.spi.PermitStatus;
 import com.github.warmuuh.jabet.spi.RunEventListener;
 import com.github.warmuuh.jabet.spi.RunStatus;
 import com.github.warmuuh.jabet.spi.RunStore;
@@ -37,7 +41,7 @@ public final class FlakyRunStore implements RunStore {
     failingSaves.set(count);
   }
 
-  /** Saves, loads, event reads and heartbeats fail until {@code down(false)}. */
+  /** Saves, loads, event reads, heartbeats and permit changes fail until {@code down(false)}. */
   public void down(boolean down) {
     this.down.set(down);
   }
@@ -139,6 +143,32 @@ public final class FlakyRunStore implements RunStore {
   @Override
   public List<LivePod> livePods(Duration podTimeout) {
     return delegate.livePods(podTimeout);
+  }
+
+  @Override
+  public PermitAcquisition acquirePermit(String name, String key, int limit, RunId runId, NodeId nodeId) {
+    if (down.get()) {
+      throw new IllegalStateException("store unavailable");
+    }
+    return delegate.acquirePermit(name, key, limit, runId, nodeId);
+  }
+
+  @Override
+  public void releasePermit(String name, String key, RunId runId, NodeId nodeId) {
+    if (down.get()) {
+      throw new IllegalStateException("store unavailable");
+    }
+    delegate.releasePermit(name, key, runId, nodeId);
+  }
+
+  @Override
+  public List<PermitStatus> permitStatus(String name) {
+    return delegate.permitStatus(name);
+  }
+
+  @Override
+  public Map<String, PermitCount> countPermits() {
+    return delegate.countPermits();
   }
 
   @Override

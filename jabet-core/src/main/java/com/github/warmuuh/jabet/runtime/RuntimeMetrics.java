@@ -6,6 +6,7 @@ import com.github.warmuuh.jabet.core.Failure;
 import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.core.TreeState;
 import com.github.warmuuh.jabet.metrics.JabetMetrics;
+import com.github.warmuuh.jabet.spi.PermitCount;
 import com.github.warmuuh.jabet.spi.RunStatus;
 import com.github.warmuuh.jabet.spi.TaskQueueStats;
 import io.micrometer.core.instrument.DistributionSummary;
@@ -223,6 +224,18 @@ final class RuntimeMetrics {
     setCluster(CLUSTER_TASKS_ORPHANED, tasks, Long::longValue, RuntimeMetrics::fingerprintTags);
   }
 
+  /** Held and waiting slots per semaphore name; names that disappeared go to 0. */
+  void clusterPermits(Map<String, PermitCount> counts) {
+    setByName(CLUSTER_PERMITS_HELD, counts, PermitCount::held);
+    setByName(CLUSTER_PERMITS_WAITING, counts, PermitCount::waiting);
+  }
+
+  private void setByName(String meter, Map<String, PermitCount> counts, Function<PermitCount, Long> value) {
+    Map<Tags, Long> byTags = new HashMap<>();
+    counts.forEach((name, count) -> byTags.put(Tags.of(TAG_NAME, name), value.apply(count)));
+    setGauges(meter, byTags);
+  }
+
   private static Tags fingerprintTags(TreeRef tree) {
     return treeTags(tree).and(TAG_FINGERPRINT, tree.fingerprint());
   }
@@ -236,6 +249,10 @@ final class RuntimeMetrics {
       Function<TreeRef, Tags> tagsOf) {
     Map<Tags, Long> byTags = new HashMap<>();
     values.forEach((tree, v) -> byTags.merge(tagsOf.apply(tree), value.apply(v), Long::sum));
+    setGauges(name, byTags);
+  }
+
+  private void setGauges(String name, Map<Tags, Long> byTags) {
     clusterValues.forEach((key, gauge) -> {
       if (key.name().equals(name) && !byTags.containsKey(key.tags())) {
         gauge.set(0);
