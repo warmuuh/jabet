@@ -63,7 +63,9 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   non-concrete types, but not collections and maps, so `List.of` still decodes; checked by
   `allowedValueTypes`); decoding loads named classes, so stored data must be trusted.
 - `jabet-postgres` – `PostgresRunStore`, `PostgresTaskExecutor`, `JabetPostgresSchema` (DDL in
-  `schema.sql`; pod registry in `jabet_pod` + `jabet_pod_tree`, cascade on delete), plain JDBC via the package-private `Jdbc` helper. Tests use Testcontainers
+  `schema.sql`; pod registry in `jabet_pod` + `jabet_pod_tree`, cascade on delete; semaphores in
+  `jabet_permit` (counter row per `(name, key)`, locked by every acquire / release),
+  `jabet_permit_holder`, `jabet_permit_waiter` (FIFO by `waiter_id`), both cascade with the run), plain JDBC via the package-private `Jdbc` helper. Tests use Testcontainers
   (`PostgresTestDatabase`, one shared container; needs Docker) and isolate themselves through
   unique tree names / run ids, since the tables are shared between tests.
 - `jabet-agentic` – fragments in `com.github.warmuuh.jabet.agentic`: `Human` (approval / input /
@@ -174,9 +176,12 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   (`withLocal`, #50: a `Local<T>` handle whose value lives in the node's `LocalMemory`; the handle
   owns a `ScopedValue` that the node binds while ticking its child; nodes that own a local's value
   implement the package-private sealed `LocalScope`: `JabetWithLocal`, `JabetForEach` (element) and a
-  named `JabetRepeat` (iteration), #57, and `JabetOnFailure` (the failure, #65); these locals are read-only).
+  named `JabetRepeat` (iteration), #57, and `JabetOnFailure` (the failure, #65); these locals are read-only),
+  `JabetSemaphore` (`semaphore`, #69: holds slots of `Permit`s while its child runs; `SemaphoreMemory`
+  keeps the resolved, sorted permits; see Architecture decisions).
   `TreeState` carries the run's `RunId`, its `TreeRef` (registered name, version + fingerprint), its
-  `startedAt` (persisted, for `jabet.run.duration`), a transient wake-up request for the tick
+  `startedAt` (persisted, for `jabet.run.duration`), the transient `Permits` handle of semaphore
+  nodes (`usePermits` / `permits()`, default a run-local `InMemoryPermits`), a transient wake-up request for the tick
   loop, the transient failures recorded during the tick (`takeRecordedFailures`, for metrics), plus the run's event inbox (`addEvent`, `takeEvent`, `expireEvents`; entries are
   `InboxEvent`s with a receive time, which the runtime sets and uses for `eventExpiry`). `JabetAsyncAction.execute(input)` is
   what workers call, also on other pods. `JabetAwaitEvent` (blocking) and `JabetPollEvent` (non-blocking, for guards) consume events from
@@ -189,6 +194,9 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   `TaskExecutor.queueStats()` (`TaskQueueStats` per tree; default empty, Postgres implements it).
   Pod registry (#38): `RunStore.heartbeat(owner, trees, podTimeout)` / `removePod` / `livePods`
   (`LivePod`); the runtime computes orphaned work from it (see Architecture decisions).
+  Semaphores (#69): `RunStore.acquirePermit` (→ `PermitAcquisition` `Granted` / `Waiting(position)`),
+  `releasePermit`, `permitStatus(name)` (`PermitStatus`, `PermitHolder`), `countPermits()`
+  (`PermitCount`), marker `RunStore.PERMIT_GRANTED`.
 - `runtime/` – `JabetRuntime` / `JabetRun` (`awaitResult(runId)` → `FinishedRun` from any pod; without persistence
   from finished runs kept in memory for the `runRetention`; `JabetRun` is a stateless handle (runtime + `RunId`, #51:
   `awaitResult`, `signal`, `cancel`), `runtime.run(runId)` makes one for any id, `isLoaded(runId)` tells whether the
@@ -197,7 +205,8 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   recovery, optional unloading of waiting runs (`unloadAfter`, see Architecture decisions); idle
   wake-ups recheck pending events at most every `notificationRecheck`) and dependency-free SPI implementations: `InMemoryTaskExecutor`, `InMemoryRunStore`,
   `JavaSerializationCodec`.
-- `exception/` – `JabetException` (runtime) and subtypes.
+- `exception/` – `JabetException` (runtime) and subtypes (`PermitTimeoutException` for a
+  semaphore's `acquireTimeout`).
 
 ## Conventions for node implementations
 
@@ -263,6 +272,8 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
 - `JabetAction` calls `treeState.requestPolling()` when it returns `RUNNING`: it is the only leaf
   that relies on idle ticks, and such runs are never unloaded. A new node that returns `RUNNING`
   must wait for a task, an event or a `requestWakeUpAt` deadline, or request polling.
+- Infrastructure that depends on the run (not on the tree), like the semaphore's `Permits`, is a
+  transient handle on `TreeState` that the runtime sets for every loaded run, never a node field.
 - Short-lived subtree state (loop counters, one round's input, a result only the next node reads)
   goes into `withLocal`, not into blackboard fields. Locals only work on the ticking thread inside
   their subtree (a `ScopedValue` bound by the node); task work gets values through its input.
@@ -378,6 +389,18 @@ Multi-module Maven build, groupId `com.github.warmuuh`:
   marker `JabetRuntime.CANCEL_REQUEST`, not codec-encoded, so allowed value types can't reject it):
   it wakes / reloads the run like an event, `fetchEvents` keeps it out of the inbox and sets
   `cancelRequested`, the `CANCELLED` save deletes it. No new `RunStore` method.
+- **Semaphores** (#69, `JabetSemaphore`, `.semaphore(Permit | List<Permit>, body)`): slots live
+  in the `RunStore` (not a separate SPI), so the end of a run releases them in its terminal `save`
+  transaction (and `deleteFinishedRuns`); nodes reach them through the transient `Permits` handle on
+  `TreeState`. Without persistence the runtime has its own `InMemoryPermits` (per runtime only).
+  Holder = `(runId, nodeId)`, acquire is idempotent (that is how a woken node and a new owner after
+  takeover learn they hold the slot). Strict FIFO handoff: a release gives the slot to the oldest
+  waiter in the same transaction and appends the fixed marker `RunStore.PERMIT_GRANTED` to its run,
+  which wakes / reloads it like any event; `fetchEvents` keeps it out of the inbox. The limit of a
+  handoff is the one stored by the key's latest acquire; lowered limits never revoke. Several permits
+  are sorted by `(name, key)` (no deadlocks); slots taken stay held while waiting for the next.
+  Store errors keep the node `RUNNING` (retry after 1 s); a release failing in `cancel` is left to
+  the run's end. Metrics are tagged with the permit `name` only, never the key.
 - **`jabet-agentic` module:** primitives are factories returning fragments (`Fragment<BB>`)
   composed from core nodes, used via `.subtree(...)`: static for `Human`, instance methods for
   `Llm` (so the client and tools aren't passed to every call). Their

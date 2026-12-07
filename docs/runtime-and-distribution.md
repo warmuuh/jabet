@@ -90,6 +90,7 @@ together therefore cause one tick, not ten. A run wakes up for these reasons:
 |---|---|
 | A task of the run finished (on any pod), unless it is fire-and-forget (`skipNotify`) | `TaskCompletionListener` → `run.wakeUp()` |
 | An event was signalled (from any pod) | `RunEventListener` → `run.eventsArrived()` |
+| A semaphore slot was handed to the run (from any pod) | the store appends `RunStore.PERMIT_GRANTED`, which wakes the run like an event; without persistence the runtime wakes it directly |
 | Without persistence: `signal` / `cancel`; on close: `handOver` | mailbox entry |
 | A node's deadline (`Timeout`, `Retry` backoff, end of a `Cooldown` or `Delay`) | `requestWakeUpAt` shortens the wait |
 | Nothing happened | idle interval / lease renewal timeout |
@@ -379,6 +380,35 @@ stateDiagram-v2
   every `pollInterval` (1 s) in case a notification was missed. After a reconnect of the listener,
   and when a resolver attaches, all workers wake once to catch up.
 
+## Semaphores
+
+A `semaphore` node keeps its slots in the `RunStore` (`acquirePermit` / `releasePermit`), reached
+through a transient handle the runtime puts on every loaded run's `TreeState`
+(`TreeState.usePermits`; nodes never see the store itself). The holder is `(runId, nodeId)`.
+
+- **Acquire** is atomic per `(name, key)`: Postgres locks the key's counter row in `jabet_permit`
+  (an upsert that also stores the current limit), so two pods can't both take the last slot. A
+  holder that asks again gets `Granted` again, a waiter its position; that is how the node checks
+  its grant, and how a new owner after a takeover finds the slots of the run.
+- **Handoff:** a release gives the slot to the oldest waiter of the key in the same transaction
+  (`jabet_permit_waiter`, FIFO by `waiter_id`) and appends the internal event
+  `RunStore.PERMIT_GRANTED` to that run. Like `CANCEL_REQUEST` it is a fixed marker, not
+  codec-encoded; `fetchEvents` keeps it out of the inbox and the next save deletes it. So the grant
+  reaches the waiter like any event: the `jabet_run_event` notification wakes it on its pod, a
+  parked run is reloaded by the pod that parked it, and `findParkedRuns` (pending events = due) is
+  the fallback. A waiting node neither polls nor requests a wake-up (except for its
+  `acquireTimeout`), so waiting runs are unloaded like runs waiting for a human.
+- **Strict FIFO** means a fresh run never takes a slot while others wait, and an orphaned run at the
+  head of the queue holds its promoted slot until a pod takes it over.
+- **Release on every path:** the node releases when its body finished and in `cancel`; a terminal
+  `save` (`SUCCEEDED`, `FAILED`, `CANCELLED`) releases everything the run still holds or waits for
+  in the same transaction (keys locked in `(name, key)` order), and `deleteFinishedRuns` too. Slots
+  of runs that are no longer active are also cleaned up whenever their key is acquired or released.
+- **Store errors** are transient: an acquire or release that fails keeps the node `RUNNING` and
+  retries after a second (`requestWakeUpAt`). A release that fails in `cancel` can't be retried; the
+  slot is freed when the run ends.
+- Unused counter rows are deleted, so unbounded keys (one per repository) don't pile up.
+
 ## Notifications between pods
 
 All cross-pod communication is "write a row, then `NOTIFY` in the same transaction". Postgres
@@ -391,7 +421,7 @@ and a periodic poll covers lost notifications.
 | `jabet_task_new` | `submit` | task id | idle workers on all pods try to claim | workers poll every `pollInterval` |
 | `jabet_task_done` | `finish` | `runId taskId` | the run's owner wakes up (others ignore it) | the owner's idle tick polls the task |
 | `jabet_task_cancel` | `cancel` | task id | the pod running the task interrupts it | none: the task finishes, and its result is discarded |
-| `jabet_run_event` | `appendEvent` | run id | the run's owner fetches events | idle wake-up rechecks the store |
+| `jabet_run_event` | `appendEvent`, a semaphore handoff | run id | the run's owner fetches events | idle wake-up rechecks the store |
 | `jabet_run_released` | `release` | run id | pods with automatic recovery try to take the run over | the recovery poll |
 | `jabet_run_finished` | `save` with a terminal status | run id | pods waiting in `awaitResult` read the run's status and blackboard | `awaitResult` polls every `notificationRecheck` |
 
@@ -439,7 +469,9 @@ sequenceDiagram
 ## Without persistence
 
 `JabetRuntime(services)` without `.persistence(...)` keeps the same loop, but nothing is saved,
-there are no leases and no recovery thread, and `signal` delivers through the mailbox. If the JVM
+there are no leases and no recovery thread, and `signal` delivers through the mailbox. Semaphore
+slots live in the runtime (`InMemoryPermits`), so they only limit the runs of this runtime; a
+release wakes the next waiter directly, and a run's end frees its slots. If the JVM
 dies, its runs are gone. Use this mode for tests, demos and single-process apps.
 
 ## Sharp edges

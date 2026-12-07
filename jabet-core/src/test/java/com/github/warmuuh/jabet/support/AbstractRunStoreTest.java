@@ -2,12 +2,18 @@ package com.github.warmuuh.jabet.support;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 
+import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.exception.RunConflictException;
 import com.github.warmuuh.jabet.spi.LivePod;
 import com.github.warmuuh.jabet.spi.ParkedRun;
+import com.github.warmuuh.jabet.spi.PermitAcquisition;
+import com.github.warmuuh.jabet.spi.PermitCount;
+import com.github.warmuuh.jabet.spi.PermitHolder;
+import com.github.warmuuh.jabet.spi.PermitStatus;
 import com.github.warmuuh.jabet.spi.RunEventListener;
 import com.github.warmuuh.jabet.spi.RunStatus;
 import com.github.warmuuh.jabet.spi.RunStore;
@@ -17,6 +23,8 @@ import com.github.warmuuh.jabet.spi.TaskId;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -572,6 +580,235 @@ public abstract class AbstractRunStoreTest {
 
   private Optional<LivePod> livePod(String owner) {
     return store.livePods(LEASE).stream().filter(pod -> pod.owner().equals(owner)).findFirst();
+  }
+
+  // --- semaphores
+
+  private static final NodeId NODE = new NodeId("root/0");
+
+  private static String permitName() {
+    return "sem-" + UUID.randomUUID();
+  }
+
+  private List<String> events(RunId run) {
+    return store.pendingEvents(run).stream().map(StoredEvent::event).toList();
+  }
+
+  @Test
+  void grantsPermitsUpToTheLimitThenQueues() {
+    // given
+    String name = permitName();
+    RunId a = createRun();
+    RunId b = createRun();
+    RunId c = createRun();
+
+    // when
+    PermitAcquisition first = store.acquirePermit(name, "team-1", 1, a, NODE);
+    PermitAcquisition second = store.acquirePermit(name, "team-1", 1, b, NODE);
+    PermitAcquisition third = store.acquirePermit(name, "team-1", 1, c, NODE);
+    PermitAcquisition otherKey = store.acquirePermit(name, "team-2", 1, c, NODE);
+
+    // then
+    assertThat(first).isEqualTo(PermitAcquisition.granted());
+    assertThat(second).isEqualTo(PermitAcquisition.waiting(1));
+    assertThat(third).isEqualTo(PermitAcquisition.waiting(2));
+    assertThat(otherKey).isEqualTo(PermitAcquisition.granted());
+  }
+
+  @Test
+  void acquireIsIdempotentForTheSameHolder() {
+    // given
+    String name = permitName();
+    RunId a = createRun();
+    RunId b = createRun();
+    store.acquirePermit(name, "k", 1, a, NODE);
+    store.acquirePermit(name, "k", 1, b, NODE);
+
+    // when / then
+    assertThat(store.acquirePermit(name, "k", 1, a, NODE)).isEqualTo(PermitAcquisition.granted());
+    assertThat(store.acquirePermit(name, "k", 1, b, NODE)).isEqualTo(PermitAcquisition.waiting(1));
+    assertThat(store.acquirePermit(name, "k", 1, a, new NodeId("root/1")))
+        .as("another node of the same run takes another slot")
+        .isEqualTo(PermitAcquisition.waiting(2));
+  }
+
+  @Test
+  void releaseHandsTheSlotToTheOldestWaiter() throws InterruptedException {
+    // given
+    String name = permitName();
+    RunId a = createRun();
+    RunId b = createRun();
+    RunId c = createRun();
+    store.acquirePermit(name, "k", 1, a, NODE);
+    store.acquirePermit(name, "k", 1, b, NODE);
+    store.acquirePermit(name, "k", 1, c, NODE);
+    List<RunId> notified = new CopyOnWriteArrayList<>();
+    store.addEventListener(notified::add);
+
+    // when
+    store.releasePermit(name, "k", a, NODE);
+
+    // then
+    assertThat(events(b)).containsExactly(RunStore.PERMIT_GRANTED);
+    assertThat(events(c)).isEmpty();
+    assertThat(store.acquirePermit(name, "k", 1, b, NODE)).isEqualTo(PermitAcquisition.granted());
+    assertThat(store.acquirePermit(name, "k", 1, c, NODE)).isEqualTo(PermitAcquisition.waiting(1));
+    for (int i = 0; i < 250 && !notified.contains(b); i++) {
+      Thread.sleep(20);
+    }
+    assertThat(notified).contains(b);
+  }
+
+  @Test
+  void newHolderDoesNotJumpTheQueue() {
+    // given: limit 1 taken, b waits
+    String name = permitName();
+    RunId a = createRun();
+    RunId b = createRun();
+    RunId c = createRun();
+    store.acquirePermit(name, "k", 1, a, NODE);
+    store.acquirePermit(name, "k", 1, b, NODE);
+
+    // when: a releases, then c tries before b ticks again
+    store.releasePermit(name, "k", a, NODE);
+    PermitAcquisition late = store.acquirePermit(name, "k", 1, c, NODE);
+
+    // then
+    assertThat(late).isEqualTo(PermitAcquisition.waiting(1));
+    assertThat(store.acquirePermit(name, "k", 1, b, NODE)).isEqualTo(PermitAcquisition.granted());
+  }
+
+  @Test
+  void releasingAWaiterLeavesTheQueue() {
+    // given
+    String name = permitName();
+    RunId a = createRun();
+    RunId b = createRun();
+    RunId c = createRun();
+    store.acquirePermit(name, "k", 1, a, NODE);
+    store.acquirePermit(name, "k", 1, b, NODE);
+    store.acquirePermit(name, "k", 1, c, NODE);
+
+    // when
+    store.releasePermit(name, "k", b, NODE);
+    store.releasePermit(name, "k", RunId.random(), NODE); // neither holds nor waits: no-op
+
+    // then
+    assertThat(store.acquirePermit(name, "k", 1, c, NODE)).isEqualTo(PermitAcquisition.waiting(1));
+    assertThat(events(b)).isEmpty();
+  }
+
+  @Test
+  void raisedLimitGrantsWaitersAndLoweredLimitRevokesNothing() {
+    // given: limit 1, a holds, b and c wait
+    String name = permitName();
+    RunId a = createRun();
+    RunId b = createRun();
+    RunId c = createRun();
+    store.acquirePermit(name, "k", 1, a, NODE);
+    store.acquirePermit(name, "k", 1, b, NODE);
+    store.acquirePermit(name, "k", 1, c, NODE);
+
+    // when: c acquires again with limit 3
+    PermitAcquisition raised = store.acquirePermit(name, "k", 3, c, NODE);
+
+    // then: b got a slot (woken by an event), c too (it learns it from the result)
+    assertThat(raised).isEqualTo(PermitAcquisition.granted());
+    assertThat(events(b)).containsExactly(RunStore.PERMIT_GRANTED);
+    assertThat(events(c)).isEmpty();
+
+    // when: limit lowered to 1, a releases
+    RunId d = createRun();
+    assertThat(store.acquirePermit(name, "k", 1, d, NODE)).isEqualTo(PermitAcquisition.waiting(1));
+    store.releasePermit(name, "k", a, NODE);
+
+    // then: b and c keep their slots, d still waits
+    assertThat(store.acquirePermit(name, "k", 1, d, NODE)).isEqualTo(PermitAcquisition.waiting(1));
+    assertThat(store.permitStatus(name)).singleElement()
+        .satisfies(status -> assertThat(status.holders()).extracting(PermitHolder::runId)
+            .containsExactlyInAnyOrder(b, c));
+  }
+
+  @Test
+  void terminalSaveReleasesAllPermitsOfTheRun() {
+    // given: the run holds k1 and waits for k2
+    String name = permitName();
+    RunId other = createRun();
+    RunId waiter = createRun();
+    create("pod-a", LEASE);
+    store.acquirePermit(name, "k1", 1, runId, NODE);
+    store.acquirePermit(name, "k2", 1, other, NODE);
+    store.acquirePermit(name, "k2", 1, runId, NODE);
+    store.acquirePermit(name, "k1", 1, waiter, NODE);
+
+    // when
+    store.save(runId, 0, "pod-a", "state-1", "bb-1", RunStatus.SUCCEEDED, LEASE, List.of());
+
+    // then
+    assertThat(events(waiter)).containsExactly(RunStore.PERMIT_GRANTED);
+    assertThat(store.acquirePermit(name, "k1", 1, waiter, NODE)).isEqualTo(PermitAcquisition.granted());
+    assertThat(store.permitStatus(name))
+        .allSatisfy(status -> {
+          assertThat(status.holders()).extracting(PermitHolder::runId).doesNotContain(runId);
+          assertThat(status.waiters()).extracting(PermitHolder::runId).doesNotContain(runId);
+        });
+  }
+
+  @Test
+  void reportsHoldersAndWaiters() {
+    // given
+    String name = permitName();
+    RunId a = createRun();
+    RunId b = createRun();
+    store.acquirePermit(name, "k", 1, a, NODE);
+    store.acquirePermit(name, "k", 1, b, NODE);
+
+    // when
+    List<PermitStatus> status = store.permitStatus(name);
+    Map<String, PermitCount> counts = store.countPermits();
+
+    // then
+    assertThat(status).singleElement().satisfies(s -> {
+      assertThat(s.key()).isEqualTo("k");
+      assertThat(s.limit()).isEqualTo(1);
+      assertThat(s.holders()).extracting(PermitHolder::runId, PermitHolder::nodeId).containsExactly(tuple(a, NODE));
+      assertThat(s.waiters()).extracting(PermitHolder::runId).containsExactly(b);
+      assertThat(s.holders().getFirst().since()).isNotNull();
+    });
+    assertThat(counts).containsEntry(name, new PermitCount(1, 1));
+  }
+
+  @Test
+  void neverGrantsTheLastSlotTwice() throws Exception {
+    // given
+    String name = permitName();
+    List<RunId> runs = new java.util.ArrayList<>();
+    for (int i = 0; i < 8; i++) {
+      runs.add(createRun());
+    }
+
+    // when: all acquire at once
+    List<PermitAcquisition> results;
+    try (var pool = java.util.concurrent.Executors.newFixedThreadPool(8)) {
+      var start = new java.util.concurrent.CountDownLatch(1);
+      List<java.util.concurrent.Future<PermitAcquisition>> futures = runs.stream()
+          .map(run -> pool.submit(() -> {
+            start.await();
+            return store.acquirePermit(name, "k", 2, run, NODE);
+          }))
+          .toList();
+      start.countDown();
+      results = new java.util.ArrayList<>();
+      for (var future : futures) {
+        results.add(future.get());
+      }
+    }
+
+    // then
+    assertThat(results).filteredOn(PermitAcquisition.Granted.class::isInstance).hasSize(2);
+    assertThat(results).filteredOn(PermitAcquisition.Waiting.class::isInstance)
+        .extracting(result -> ((PermitAcquisition.Waiting) result).position())
+        .containsExactlyInAnyOrder(1, 2, 3, 4, 5, 6);
   }
 
   private RunId createRun() {

@@ -1,11 +1,16 @@
 package com.github.warmuuh.jabet.runtime;
 
+import com.github.warmuuh.jabet.core.InMemoryPermits;
+import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.exception.JabetException;
 import com.github.warmuuh.jabet.exception.RunConflictException;
 import com.github.warmuuh.jabet.spi.LivePod;
 import com.github.warmuuh.jabet.spi.ParkedRun;
+import com.github.warmuuh.jabet.spi.PermitAcquisition;
+import com.github.warmuuh.jabet.spi.PermitCount;
+import com.github.warmuuh.jabet.spi.PermitStatus;
 import com.github.warmuuh.jabet.spi.RunEventListener;
 import com.github.warmuuh.jabet.spi.RunStatus;
 import com.github.warmuuh.jabet.spi.RunStore;
@@ -31,7 +36,7 @@ import java.util.stream.Collectors;
 /**
  * {@link RunStore} in this JVM; several runtimes sharing one instance behave like several pods. Its
  * {@link Clock} measures leases, when runs finished (for {@link #deleteFinishedRuns}) and pod
- * heartbeats.
+ * heartbeats. Semaphore slots live in an {@link InMemoryPermits}.
  */
 public final class InMemoryRunStore implements RunStore {
 
@@ -49,6 +54,7 @@ public final class InMemoryRunStore implements RunStore {
   private final Map<String, LivePod> pods = new HashMap<>();
   private final List<RunEventListener> listeners = new CopyOnWriteArrayList<>();
   private final Clock clock;
+  private final InMemoryPermits permits;
   private long nextEventId = 1;
 
   public InMemoryRunStore() {
@@ -57,6 +63,7 @@ public final class InMemoryRunStore implements RunStore {
 
   public InMemoryRunStore(Clock clock) {
     this.clock = clock;
+    this.permits = new InMemoryPermits(clock);
   }
 
   @Override
@@ -79,7 +86,12 @@ public final class InMemoryRunStore implements RunStore {
     long version = saveLocked(runId, expectedVersion, owner, state, blackboard, status, lease,
         consumedEventIds);
     if (status != RunStatus.ACTIVE) {
-      listeners.forEach(listener -> listener.runFinished(runId)); // outside the lock
+      List<RunId> granted;
+      synchronized (this) {
+        granted = appendGrants(permits.releaseAll(runId));
+      }
+      notifyAppended(granted); // outside the lock
+      listeners.forEach(listener -> listener.runFinished(runId));
     }
     return version;
   }
@@ -209,17 +221,72 @@ public final class InMemoryRunStore implements RunStore {
   }
 
   @Override
-  public synchronized List<RunId> deleteFinishedRuns(Duration retention) {
-    Instant cutoff = clock.instant().minus(retention);
-    List<RunId> finished = runs.values().stream()
-        .filter(entry -> entry.run().status() != RunStatus.ACTIVE && !entry.updatedAt().isAfter(cutoff))
-        .map(entry -> entry.run().runId())
-        .toList();
-    finished.forEach(runId -> {
-      runs.remove(runId);
-      events.remove(runId);
-    });
+  public List<RunId> deleteFinishedRuns(Duration retention) {
+    List<RunId> finished;
+    List<RunId> granted = new ArrayList<>();
+    synchronized (this) {
+      Instant cutoff = clock.instant().minus(retention);
+      finished = runs.values().stream()
+          .filter(entry -> entry.run().status() != RunStatus.ACTIVE && !entry.updatedAt().isAfter(cutoff))
+          .map(entry -> entry.run().runId())
+          .toList();
+      finished.forEach(runId -> {
+        runs.remove(runId);
+        events.remove(runId);
+        granted.addAll(appendGrants(permits.releaseAll(runId)));
+      });
+    }
+    notifyAppended(granted);
     return finished;
+  }
+
+  @Override
+  public PermitAcquisition acquirePermit(String name, String key, int limit, RunId runId, NodeId nodeId) {
+    InMemoryPermits.Outcome outcome;
+    List<RunId> granted;
+    synchronized (this) {
+      outcome = permits.acquire(name, key, limit, runId, nodeId);
+      granted = appendGrants(outcome.granted());
+    }
+    notifyAppended(granted);
+    return outcome.acquisition();
+  }
+
+  @Override
+  public void releasePermit(String name, String key, RunId runId, NodeId nodeId) {
+    List<RunId> granted;
+    synchronized (this) {
+      granted = appendGrants(permits.release(name, key, runId, nodeId));
+    }
+    notifyAppended(granted);
+  }
+
+  @Override
+  public List<PermitStatus> permitStatus(String name) {
+    return permits.status(name);
+  }
+
+  @Override
+  public Map<String, PermitCount> countPermits() {
+    return permits.counts();
+  }
+
+  /** Appends {@link #PERMIT_GRANTED} to the active runs among {@code runIds}; call with the lock held. */
+  private List<RunId> appendGrants(List<RunId> runIds) {
+    List<RunId> appended = new ArrayList<>();
+    for (RunId runId : runIds) {
+      Entry entry = runs.get(runId);
+      if (entry != null && entry.run().status() == RunStatus.ACTIVE) {
+        events.computeIfAbsent(runId, id -> new ArrayList<>())
+            .add(new StoredEvent(nextEventId++, PERMIT_GRANTED));
+        appended.add(runId);
+      }
+    }
+    return appended;
+  }
+
+  private void notifyAppended(List<RunId> runIds) {
+    runIds.forEach(runId -> listeners.forEach(listener -> listener.eventAppended(runId)));
   }
 
   @Override

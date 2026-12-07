@@ -206,6 +206,57 @@ class PostgresMultiPodTest {
     return new Hypothesis("bad deploy of " + incidentId, 0.8, List.of());
   }
 
+  @Test
+  void releaseOnOnePodWakesTheParkedWaiterOnAnother() throws Exception {
+    // given: one slot; pod A's run holds it until it gets an event, pod B's run waits and is unloaded
+    String permit = "sandbox-" + UUID.randomUUID();
+    String limitedTree = treeName + "-limited";
+    List<JabetRuntime> pods = new ArrayList<>();
+    for (String name : List.of("pod-a", "pod-b")) {
+      JabetRuntime pod = JabetRuntime.builder(JabetServices.defaults()
+              .withTaskExecutor(new com.github.warmuuh.jabet.runtime.InMemoryTaskExecutor()))
+          .persistence(store, codec)
+          .owner(name)
+          .idleInterval(Duration.ofMinutes(1))
+          .unloadAfter(Duration.ofMillis(200))
+          .recoverAutomatically(false)
+          .build()
+          .register(limitedTree, Jabet.<Investigation>tree(root -> root
+              .semaphore(com.github.warmuuh.jabet.core.Permit.of(permit, bb -> "repo-1", 1), body -> body
+                  .selector(steps -> steps
+                      .condition(bb -> bb.getIncidentId().startsWith("quick"))
+                      .awaitEvent(String.class, (bb, event) -> bb.getLog().add(event))))),
+              Investigation.class);
+      closeables.add(pod);
+      pods.add(pod);
+    }
+    JabetRuntime podA = pods.get(0);
+    JabetRuntime podB = pods.get(1);
+    JabetRun<Investigation> holder = podA.start(limitedTree, new Investigation("INC-7"));
+    awaitCondition(() -> !podA.permitStatus(permit).isEmpty());
+    JabetRun<Investigation> waiter = podB.start(limitedTree, new Investigation("quick-8"));
+    awaitCondition(() -> podB.permitStatus(permit).stream().anyMatch(status -> !status.waiters().isEmpty()));
+    awaitCondition(() -> !podB.isLoaded(waiter.id()));
+
+    // when
+    holder.signal("done");
+
+    // then
+    assertThat(holder.awaitResult().get(20, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
+    assertThat(waiter.awaitResult().get(20, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.SUCCEEDED);
+    assertThat(podA.permitStatus(permit)).isEmpty();
+  }
+
+  private static void awaitCondition(java.util.function.BooleanSupplier condition) throws InterruptedException {
+    for (int i = 0; i < 1000; i++) {
+      if (condition.getAsBoolean()) {
+        return;
+      }
+      Thread.sleep(20);
+    }
+    throw new AssertionError("condition not met within 20 seconds");
+  }
+
   private void awaitTaskRunning() throws InterruptedException {
     Jdbc jdbc = new Jdbc(dataSource);
     for (int i = 0; i < 500; i++) {

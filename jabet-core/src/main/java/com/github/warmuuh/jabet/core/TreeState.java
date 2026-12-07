@@ -25,7 +25,8 @@ import java.util.function.Predicate;
  * <p>Besides that, nodes can leave a wake-up request for the tick loop (e.g. a timeout deadline).
  * It is only a hint for the current tick and is not part of the persisted state, just like the
  * failures recorded during the tick, which the runtime takes for its metrics
- * ({@link #takeRecordedFailures}).
+ * ({@link #takeRecordedFailures}). The {@link #permits() permit handle} of semaphore nodes is
+ * transient too: the runtime sets it for every run it loads.
  */
 public class TreeState implements Serializable {
 
@@ -47,6 +48,7 @@ public class TreeState implements Serializable {
   private transient Instant wakeUpAt;
   private transient boolean polling;
   private transient List<Failure> recordedFailures;
+  private transient Permits permits;
 
   /** State for a new run of an unregistered tree with a random {@link RunId}, e.g. for manual ticking. */
   public TreeState() {
@@ -259,5 +261,25 @@ public class TreeState implements Serializable {
     boolean result = polling;
     polling = false;
     return result;
+  }
+
+  /**
+   * Where semaphore nodes take their slots; set by the runtime (backed by its {@code RunStore} or
+   * its in-process table). Not persisted.
+   */
+  public void usePermits(Permits permits) {
+    this.permits = permits;
+  }
+
+  /**
+   * The permit handle set with {@link #usePermits}; without one (a tree ticked without runtime) an
+   * own in-memory table, which only limits the semaphores of this run. Share one
+   * {@link InMemoryPermits} via {@code usePermits} to limit several manually ticked runs.
+   */
+  public Permits permits() {
+    if (permits == null) {
+      permits = new InMemoryPermits().handle(runId -> {});
+    }
+    return permits;
   }
 }

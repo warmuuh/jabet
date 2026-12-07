@@ -90,3 +90,37 @@ create table if not exists jabet_pod_tree (
     tree_fingerprint text not null,
     primary key (owner, tree_name, tree_version, tree_fingerprint)
 );
+
+-- semaphores (RunStore.acquirePermit): one counter row per (name, key) with the current limit, locked
+-- by every acquire / release of the key; the slots' holders, and the waiters in FIFO order (waiter_id)
+create table if not exists jabet_permit (
+    name         text not null,
+    key          text not null,
+    permit_limit int  not null,
+    primary key (name, key)
+);
+
+create table if not exists jabet_permit_holder (
+    name        text        not null,
+    key         text        not null,
+    run_id      text        not null references jabet_run (run_id) on delete cascade,
+    node_id     text        not null,
+    acquired_at timestamptz not null default now(),
+    primary key (name, key, run_id, node_id)
+);
+
+create index if not exists jabet_permit_holder_run on jabet_permit_holder (run_id);
+
+create table if not exists jabet_permit_waiter (
+    waiter_id     bigserial primary key,
+    name          text        not null,
+    key           text        not null,
+    run_id        text        not null references jabet_run (run_id) on delete cascade,
+    node_id       text        not null,
+    waiting_since timestamptz not null default now(),
+    unique (name, key, run_id, node_id)
+);
+
+create index if not exists jabet_permit_waiter_queue on jabet_permit_waiter (name, key, waiter_id);
+
+create index if not exists jabet_permit_waiter_run on jabet_permit_waiter (run_id);

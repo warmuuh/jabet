@@ -1,5 +1,6 @@
 package com.github.warmuuh.jabet.spi;
 
+import com.github.warmuuh.jabet.core.NodeId;
 import com.github.warmuuh.jabet.core.RunId;
 import com.github.warmuuh.jabet.core.TreeRef;
 import com.github.warmuuh.jabet.exception.RunConflictException;
@@ -27,8 +28,18 @@ import java.util.Set;
  * <p>Finally it keeps a registry of live pods ({@link #heartbeat}, {@link #livePods}): which runtimes
  * are alive and which trees they have registered, so that runs and tasks of trees no pod has can be
  * told apart from a deployment where pods deliberately run different trees.
+ *
+ * <p>It also keeps the slots of semaphores ({@link #acquirePermit}): who holds a slot of a key and
+ * who waits for one, in FIFO order.
  */
 public interface RunStore extends AutoCloseable {
+
+  /**
+   * Event the store appends to a run whose semaphore node got a slot handed over
+   * ({@link #releasePermit}). A fixed marker, not codec-encoded; it only wakes the run, which takes
+   * the slot by calling {@link #acquirePermit} again. The runtime keeps it out of the inbox.
+   */
+  String PERMIT_GRANTED = "jabet:permit-granted";
 
   /** Stores a new run with version 0, leased to {@code owner} for {@code lease}. */
   void create(StoredRun run, String owner, Duration lease);
@@ -131,6 +142,35 @@ public interface RunStore extends AutoCloseable {
 
   /** Pods whose last heartbeat is less than {@code podTimeout} ago (store time), with their trees. */
   List<LivePod> livePods(Duration podTimeout);
+
+  /**
+   * Takes a slot of the semaphore {@code name} for {@code key}, held by the node {@code nodeId} of
+   * the run, or queues the node as waiter. Atomic for each {@code (name, key)}: two holders can
+   * never both take the last slot. Idempotent for the same holder: a holder gets
+   * {@link PermitAcquisition.Granted} again, a waiter its current position. A new holder only gets
+   * a free slot if nobody waits (strict FIFO).
+   *
+   * <p>{@code limit} becomes the key's current limit (also for later handoffs). A raised limit
+   * hands the new slots to the waiters right away; a lowered one never revokes a slot, it only takes
+   * effect as slots are released.
+   */
+  PermitAcquisition acquirePermit(String name, String key, int limit, RunId runId, NodeId nodeId);
+
+  /**
+   * Frees the holder's slot or removes it from the queue (no-op if it has neither). A freed slot is
+   * handed to the oldest waiter of the key in the same transaction, which gets a
+   * {@link #PERMIT_GRANTED} event (and so a notification, like {@link #appendEvent}).
+   *
+   * <p>A {@link #save} with a terminal status and {@link #deleteFinishedRuns} release everything the
+   * run holds or waits for in the same way.
+   */
+  void releasePermit(String name, String key, RunId runId, NodeId nodeId);
+
+  /** Holders and waiters of every key of the semaphore {@code name} that has any, e.g. for a dashboard. */
+  List<PermitStatus> permitStatus(String name);
+
+  /** Held and waiting slots per semaphore name (only names that have any), e.g. for gauges. */
+  Map<String, PermitCount> countPermits();
 
   void addEventListener(RunEventListener listener);
 
