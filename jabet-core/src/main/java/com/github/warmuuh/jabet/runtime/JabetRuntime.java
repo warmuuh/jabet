@@ -1310,20 +1310,19 @@ public final class JabetRuntime implements AutoCloseable {
           awaitNextTick(wakeUpAt, unloadAt);
         }
       } catch (RunConflictException e) {
-        // another runtime owns the run now; leave the saved tasks running for the new owner, but
-        // cancel those of the lost tick, which the new owner doesn't know about
-        Set<TaskId> unsaved = pendingTasks(nodes, treeState);
-        unsaved.removeAll(savedTasks);
-        unsaved.forEach(this::cancelQuietly);
-        metrics.runLost(treeState.tree(), lostReason);
-        detach();
-        result.completeExceptionally(e);
+        abandon(lostReason, e); // another runtime owns the run now
       } catch (InterruptedException e) {
-        tree.cancel(treeState);
-        recordFailures();
-        finished(RunStatus.CANCELLED);
-        detach();
-        result.cancel(false);
+        if (persistence != null) {
+          // the saved state stays the truth: the run is taken over once its lease expires (no
+          // release, that would be a store call on an interrupted thread)
+          abandon("interrupted", new JabetException("run " + id() + " was interrupted"));
+        } else {
+          tree.cancel(treeState);
+          recordFailures();
+          finished(RunStatus.CANCELLED);
+          detach();
+          result.cancel(false);
+        }
         Thread.currentThread().interrupt();
       } catch (RuntimeException e) {
         tree.cancel(treeState);
@@ -1334,6 +1333,20 @@ public final class JabetRuntime implements AutoCloseable {
         detach();
         result.completeExceptionally(e);
       }
+    }
+
+    /**
+     * Stops the run locally without cancelling its tree, so that its saved state (and the tasks and
+     * slots it holds) is left to the next owner. Only the tasks of the unsaved tick are cancelled:
+     * the next owner doesn't know about them.
+     */
+    private void abandon(String reason, JabetException error) {
+      Set<TaskId> unsaved = pendingTasks(nodes, treeState);
+      unsaved.removeAll(savedTasks);
+      unsaved.forEach(this::cancelQuietly);
+      metrics.runLost(treeState.tree(), reason);
+      detach();
+      result.completeExceptionally(error);
     }
 
     /**

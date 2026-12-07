@@ -244,6 +244,7 @@ The resumed run continues from the **last saved state**:
 | Graceful shutdown (`runtime.close()`) | Each run saves, **releases** its lease and stops; tasks keep running. The release is announced (`jabet_run_released`), and other pods with automatic recovery take the run over right away; the recovery round is the fallback. | about a notification round trip; ≤ `leaseDuration / 2` (15 s) if it is lost |
 | Pod crash / network partition | The lease expires, then the next recovery round of another pod takes the run over. | ≤ `leaseDuration` + `leaseDuration / 2` (45 s) |
 | Owner stalls (long GC pause) but comes back | Another pod may take the run over. The stalled owner's next save fails with a conflict and it stops. | n/a |
+| Run thread interrupted (with persistence) | The run stops locally like on a conflict: no `tree.cancel`, the saved state, its tasks and its slots stay as they are, only the tasks of the unsaved tick are cancelled (`jabet.runs.lost{reason=interrupted}`). The lease isn't released (no store call on an interrupted thread), so the run is taken over once it expired. Without persistence an interrupted run is cancelled. | ≤ `leaseDuration` + `leaseDuration / 2` (45 s) |
 | Store unavailable longer than the lease | The owner retries its save until the lease would expire, then stops locally without cancelling the saved tasks; another pod takes over once the store is back. | ≤ `leaseDuration` + `leaseDuration / 2` after the store is back |
 
 A released lease is announced to all pods (`RunEventListener.leaseReleased`). Every pod with
@@ -404,6 +405,13 @@ through a transient handle the runtime puts on every loaded run's `TreeState`
   `save` (`SUCCEEDED`, `FAILED`, `CANCELLED`) releases everything the run still holds or waits for
   in the same transaction (keys locked in `(name, key)` order), and `deleteFinishedRuns` too. Slots
   of runs that are no longer active are also cleaned up whenever their key is acquired or released.
+- **Check after a load:** a saved state can claim a slot the store no longer gives the run (it was
+  freed after the save, e.g. the body finished and released, then the pod crashed before the
+  terminal save). So on its first tick after each load the node acquires the slots it holds once
+  more (idempotent; a transient set on `TreeState` makes it once per load). If one is lost, the
+  limit wins: the node cancels the body, frees the later slots (sorted order stays intact), waits
+  for the lost slot with a new acquire timeout and starts the body from scratch once it has all
+  slots again (`jabet.permit.lost`).
 - **Store errors** are transient: an acquire or release that fails keeps the node `RUNNING` and
   retries after a second (`requestWakeUpAt`). A release that fails in `cancel` can't be retried; the
   slot is freed when the run ends.

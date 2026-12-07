@@ -31,6 +31,11 @@ import java.util.List;
  *   <li><b>Acquire timeout</b> (per permit): measured from when the node started to wait for that
  *       permit; then the node frees its slots and fails with a recorded
  *       {@link PermitTimeoutException}.</li>
+ *   <li><b>Resume:</b> on its first tick after the run was loaded, the node acquires the slots
+ *       it holds once more, as the saved state may claim a slot the store no longer gives it. If a
+ *       slot is lost, the limit wins: the node cancels the body, frees the later slots, waits for
+ *       the lost one again (with a new acquire timeout) and then starts the body from scratch;
+ *       {@code jabet.permit.lost} counts this.</li>
  *   <li><b>Store errors</b> are transient: the node stays {@code RUNNING} and tries again after
  *       {@link #STORE_RETRY}. A release that fails on cancel is left to the run's end.</li>
  * </ul>
@@ -126,9 +131,22 @@ public final class JabetSemaphore<BB> extends JabetDecorator<BB, SemaphoreMemory
       } catch (Exception e) {
         return fail(treeState, e);
       }
+      treeState.markPermitsChecked(getNodeId()); // it takes its slots now
     }
     if (memory.bodyResult() != null) {
       return release(memory, treeState, now);
+    }
+    if (!treeState.permitsChecked(getNodeId())) {
+      boolean lost;
+      try {
+        lost = checkHeld(memory, treeState, now);
+      } catch (RuntimeException e) {
+        return retryLater(memory, treeState, now); // checks again on the next tick
+      }
+      treeState.markPermitsChecked(getNodeId());
+      if (lost) {
+        return TickResult.RUNNING; // waits for the lost slot again
+      }
     }
     while (memory.acquired() < memory.permits().size()) {
       ResolvedPermit permit = memory.permits().get(memory.acquired());
@@ -164,6 +182,44 @@ public final class JabetSemaphore<BB> extends JabetDecorator<BB, SemaphoreMemory
       return TickResult.RUNNING;
     }
     return release(memory.releasing(result, null), treeState, now);
+  }
+
+  /**
+   * Checks after a load that the node still holds the slots its memory says it holds (acquire is
+   * idempotent). A slot can be lost under a saved state, e.g. when the run was cancelled locally or
+   * crashed after its body released but before the terminal save. On the first lost slot the node
+   * cancels the body if it ran, frees the later slots (so permits stay taken in sorted order) and
+   * waits for the lost one again; the body starts from scratch once it has all slots.
+   *
+   * @return whether a slot was lost; the memory is updated then
+   */
+  private boolean checkHeld(SemaphoreMemory memory, TreeState treeState, Instant now) {
+    List<ResolvedPermit> sorted = memory.permits();
+    for (int i = 0; i < memory.acquired(); i++) {
+      ResolvedPermit permit = sorted.get(i);
+      PermitAcquisition acquisition = treeState.permits().acquire(permit.name(), permit.key(),
+          permit.limit(), treeState.runId(), getNodeId());
+      if (acquisition instanceof PermitAcquisition.Waiting waiting) {
+        List<ResolvedPermit> taken = memory.taken();
+        for (ResolvedPermit later : taken.subList(i + 1, taken.size())) {
+          treeState.permits().release(later.name(), later.key(), treeState.runId(), getNodeId());
+        }
+        if (memory.acquired() == sorted.size()) {
+          child.cancel(treeState);
+        }
+        Duration timeout = permits.get(permit.index()).acquireTimeout();
+        Instant deadline = timeout == null ? null : now.plus(timeout);
+        setMemory(treeState, new SemaphoreMemory(sorted, i, null, null, 0, null, null)
+            .waiting(now, deadline, waiting.position()));
+        if (deadline != null) {
+          treeState.requestWakeUpAt(deadline);
+        }
+        meterRegistry.counter(JabetMetrics.PERMIT_LOST, JabetMetrics.treeTags(treeState.tree())
+            .and(JabetMetrics.TAG_NAME, permit.name())).increment();
+        return true;
+      }
+    }
+    return false;
   }
 
   private List<ResolvedPermit> resolve(BB blackboard) {

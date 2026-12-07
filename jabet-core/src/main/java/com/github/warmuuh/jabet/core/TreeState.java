@@ -4,10 +4,12 @@ import java.io.Serializable;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Predicate;
 
 /**
@@ -26,7 +28,8 @@ import java.util.function.Predicate;
  * It is only a hint for the current tick and is not part of the persisted state, just like the
  * failures recorded during the tick, which the runtime takes for its metrics
  * ({@link #takeRecordedFailures}). The {@link #permits() permit handle} of semaphore nodes is
- * transient too: the runtime sets it for every run it loads.
+ * transient too: the runtime sets it for every run it loads. So is the set of semaphore nodes that
+ * have checked their slots since the state was loaded.
  */
 public class TreeState implements Serializable {
 
@@ -49,6 +52,7 @@ public class TreeState implements Serializable {
   private transient boolean polling;
   private transient List<Failure> recordedFailures;
   private transient Permits permits;
+  private transient Set<NodeId> permitsChecked;
 
   /** State for a new run of an unregistered tree with a random {@link RunId}, e.g. for manual ticking. */
   public TreeState() {
@@ -281,5 +285,21 @@ public class TreeState implements Serializable {
       permits = new InMemoryPermits().handle(runId -> {});
     }
     return permits;
+  }
+
+  /** Whether the semaphore node checked its slots since this state was created or loaded. */
+  boolean permitsChecked(NodeId nodeId) {
+    return permitsChecked != null && permitsChecked.contains(nodeId);
+  }
+
+  /**
+   * Notes that the semaphore node checked its slots (or took them itself) in this load. Not
+   * persisted, so every loaded state starts unchecked.
+   */
+  void markPermitsChecked(NodeId nodeId) {
+    if (permitsChecked == null) {
+      permitsChecked = new HashSet<>();
+    }
+    permitsChecked.add(nodeId);
   }
 }

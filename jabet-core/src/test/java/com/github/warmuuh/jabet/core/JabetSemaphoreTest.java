@@ -18,6 +18,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 class JabetSemaphoreTest {
@@ -29,6 +30,7 @@ class JabetSemaphoreTest {
     boolean abort;
     TickResult result = TickResult.RUNNING;
     int bodyTicks;
+    int bodyStarts;
   }
 
   private final MutableClock clock = new MutableClock();
@@ -425,6 +427,181 @@ class JabetSemaphoreTest {
     var timer = registry.get(JabetMetrics.PERMIT_WAIT).tag(JabetMetrics.TAG_NAME, "sandbox").timer();
     assertThat(timer.count()).isEqualTo(2);
     assertThat(timer.max(java.util.concurrent.TimeUnit.SECONDS)).isEqualTo(5.0);
+  }
+
+  /** A body with memory: a step that counts starts, then one that returns {@code bb.result}. */
+  private final JabetNode<Job, ?> restartable = Jabet.tree(services, root -> root.semaphore(
+      Permit.of("sandbox", (Job bb) -> bb.team, 1).acquireTimeout(Duration.ofMinutes(1)),
+      body -> body.sequence(steps -> steps
+          .action(bb -> bb.bodyStarts++)
+          .actionWithResult(bb -> {
+            bb.bodyTicks++;
+            return bb.result;
+          }))));
+
+  /** The state as a new owner loads it: same memory, transient parts reset. */
+  private TreeState reload(TreeState run, Permits handle) {
+    TreeState loaded = TreeState.restore(run.runId(), run.tree(), run.memorySnapshot());
+    loaded.usePermits(handle);
+    return loaded;
+  }
+
+  /** Counts the acquire calls on top of the shared table. */
+  private Permits counting(AtomicInteger acquires) {
+    Permits delegate = permits.handle(granted::add);
+    return new Permits() {
+      @Override
+      public PermitAcquisition acquire(String name, String key, int limit, RunId runId, NodeId nodeId) {
+        acquires.incrementAndGet();
+        return delegate.acquire(name, key, limit, runId, nodeId);
+      }
+
+      @Override
+      public void release(String name, String key, RunId runId, NodeId nodeId) {
+        delegate.release(name, key, runId, nodeId);
+      }
+    };
+  }
+
+  @Test
+  void checksTheHeldSlotOnceAfterALoad() {
+    // given
+    Job job = new Job();
+    TreeState run = newRun();
+    AtomicInteger acquires = new AtomicInteger();
+    tree.onTick(job, run);
+    TreeState loaded = reload(run, counting(acquires));
+
+    // when
+    TickResult first = tree.onTick(job, loaded);
+    TickResult second = tree.onTick(job, loaded);
+
+    // then
+    assertThat(first).isEqualTo(TickResult.RUNNING);
+    assertThat(second).isEqualTo(TickResult.RUNNING);
+    assertThat(acquires).as("one check per load, not per tick").hasValue(1);
+    assertThat(job.bodyTicks).isEqualTo(3);
+    assertThat(status("sandbox", "team-1").holders()).extracting(PermitHolder::runId)
+        .containsExactly(run.runId());
+    assertThat(registry.find(JabetMetrics.PERMIT_LOST).counter()).isNull();
+  }
+
+  @Test
+  void doesNotCheckSlotsItTookInTheSameLoad() {
+    // given
+    Job job = new Job();
+    AtomicInteger acquires = new AtomicInteger();
+    TreeState run = new TreeState();
+    run.usePermits(counting(acquires));
+
+    // when
+    tree.onTick(job, run);
+    tree.onTick(job, run);
+
+    // then
+    assertThat(acquires).hasValue(1);
+    assertThat(job.bodyTicks).isEqualTo(2);
+  }
+
+  @Test
+  void lostSlotCancelsTheBodyAndWaitsForTheSlotAgain() {
+    // given: the saved state holds the slot, but the store gave it to another run
+    Job job = new Job();
+    TreeState run = newRun();
+    restartable.onTick(job, run);
+    permits.release("sandbox", "team-1", run.runId(), NodeId.root());
+    Job other = new Job();
+    TreeState otherRun = newRun();
+    restartable.onTick(other, otherRun);
+    clock.advance(Duration.ofMinutes(5));
+    TreeState loaded = reload(run, permits.handle(granted::add));
+
+    // when
+    TickResult waiting = restartable.onTick(job, loaded);
+    var memoryWhileWaiting = loaded.memorySnapshot();
+    var wakeUp = loaded.takeWakeUpRequest();
+    int startsWhileWaiting = job.bodyStarts;
+    other.result = TickResult.SUCCESS;
+    restartable.onTick(other, otherRun);
+    TickResult restarted = restartable.onTick(job, loaded);
+
+    // then
+    assertThat(waiting).isEqualTo(TickResult.RUNNING);
+    assertThat(memoryWhileWaiting).as("the body's memory is gone").containsOnlyKeys(NodeId.root());
+    assertThat(memoryWhileWaiting.get(NodeId.root()))
+        .hasToString("waiting for slot sandbox=team-1, position 1");
+    assertThat(wakeUp).as("a new acquire timeout").isEqualTo(clock.instant().plus(Duration.ofMinutes(1)));
+    assertThat(startsWhileWaiting).isEqualTo(1);
+    assertThat(restarted).isEqualTo(TickResult.RUNNING);
+    assertThat(job.bodyStarts).as("the body starts from scratch").isEqualTo(2);
+    assertThat(status("sandbox", "team-1").holders()).extracting(PermitHolder::runId)
+        .containsExactly(run.runId());
+    assertThat(registry.get(JabetMetrics.PERMIT_LOST).tag(JabetMetrics.TAG_NAME, "sandbox").counter()
+        .count()).isEqualTo(1.0);
+  }
+
+  @Test
+  void lostEarlierSlotWhileWaitingFallsBackToIt() {
+    // given: the node holds the team slot and waits for the repo slot; then it loses the team slot
+    JabetNode<Job, ?> both = Jabet.tree(services, root -> root.semaphore(List.of(
+            Permit.of("a-team", bb -> bb.team, 1),
+            Permit.of("b-repo", bb -> bb.repo, 1)),
+        body -> body.actionWithResult(bb -> bb.result)));
+    permits.acquire("b-repo", "repo-1", 1, RunId.random(), NodeId.root());
+    TreeState run = newRun();
+    both.onTick(new Job(), run);
+    permits.release("a-team", "team-1", run.runId(), NodeId.root());
+    permits.acquire("a-team", "team-1", 1, RunId.random(), NodeId.root());
+    TreeState loaded = reload(run, permits.handle(granted::add));
+
+    // when
+    TickResult result = both.onTick(new Job(), loaded);
+
+    // then
+    assertThat(result).isEqualTo(TickResult.RUNNING);
+    assertThat(loaded.get(NodeId.root(), (SemaphoreMemory) null))
+        .hasToString("waiting for slot a-team=team-1, position 1");
+    assertThat(status("a-team", "team-1").waiters()).extracting(PermitHolder::runId)
+        .containsExactly(run.runId());
+    assertThat(status("b-repo", "repo-1").waiters()).as("left the later queue").isEmpty();
+  }
+
+  @Test
+  void checksAgainOnTheNextTickWhenTheStoreFails() {
+    // given
+    Job job = new Job();
+    TreeState run = newRun();
+    tree.onTick(job, run);
+    AtomicBoolean down = new AtomicBoolean(true);
+    Permits delegate = permits.handle(granted::add);
+    TreeState loaded = reload(run, new Permits() {
+      @Override
+      public PermitAcquisition acquire(String name, String key, int limit, RunId runId, NodeId nodeId) {
+        if (down.get()) {
+          throw new IllegalStateException("store unavailable");
+        }
+        return delegate.acquire(name, key, limit, runId, nodeId);
+      }
+
+      @Override
+      public void release(String name, String key, RunId runId, NodeId nodeId) {
+        delegate.release(name, key, runId, nodeId);
+      }
+    });
+
+    // when
+    TickResult failing = tree.onTick(job, loaded);
+    var retryAt = loaded.takeWakeUpRequest();
+    int bodyTicksWhileDown = job.bodyTicks;
+    down.set(false);
+    TickResult checked = tree.onTick(job, loaded);
+
+    // then
+    assertThat(failing).isEqualTo(TickResult.RUNNING);
+    assertThat(retryAt).isEqualTo(clock.instant().plus(JabetSemaphore.STORE_RETRY));
+    assertThat(bodyTicksWhileDown).as("the body waits for the check").isEqualTo(1);
+    assertThat(checked).isEqualTo(TickResult.RUNNING);
+    assertThat(job.bodyTicks).isEqualTo(2);
   }
 
   @Test
